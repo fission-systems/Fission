@@ -26,6 +26,31 @@ use fission_midend_prehir::{PreHirExpr, PreHirStmt};
 
 use crate::HashMap;
 
+/// What the caller proved about calls that never return, beyond the library
+/// names this file lists.
+///
+/// The name list is the floor for a target nothing else is known about. On a
+/// stripped binary it sees nothing, because the function that leaves is a
+/// `sub_XXXX` wrapper around `exit`; and a name cannot decide a function that
+/// leaves only for some arguments. Both are facts about the binary, so the
+/// caller states them.
+#[derive(Clone, Copy)]
+pub struct ProvenNoReturn<'a> {
+    /// Whether the binary's own no-return fixpoint proved this callee.
+    pub callee: &'a dyn Fn(&str) -> bool,
+    /// Whether the call at this instruction address is proven not to return by
+    /// what it is and what it is passed, as an imported `error(1, ...)` is.
+    pub call_site: &'a dyn Fn(u64) -> bool,
+}
+
+impl ProvenNoReturn<'static> {
+    /// Nothing proven: only the name list applies.
+    pub const NONE: Self = Self {
+        callee: &|_| false,
+        call_site: &|_| false,
+    };
+}
+
 /// Library functions that never return to their caller.
 ///
 /// A call to one of these ends the path as surely as a `return` does, and the
@@ -33,16 +58,6 @@ use crate::HashMap;
 /// same set (it prints `WARNING: Subroutine does not return` there). Kept to
 /// names whose non-returning contract is part of the C standard or POSIX, so
 /// no binary-specific knowledge enters this file.
-/// Whether a call to `target` never comes back.
-///
-/// `proven` is what the binary's own no-return fixpoint established. The
-/// name list below is the floor for a target it had nothing to say about;
-/// on a stripped binary the list alone sees nothing, because the function
-/// that leaves is a `sub_XXXX` wrapper around `exit`.
-fn call_never_returns_with(target: &str, proven: &dyn Fn(&str) -> bool) -> bool {
-    proven(target) || call_never_returns(target)
-}
-
 fn call_never_returns(target: &str) -> bool {
     matches!(
         target.trim_start_matches('_'),
@@ -62,21 +77,8 @@ fn call_never_returns(target: &str) -> bool {
     )
 }
 
-fn call_args_never_return(target: &str, args: &[PreHirExpr]) -> bool {
-    if !matches!(target, "error" | "error_at_line") {
-        return false;
-    }
-    let Some(mut first) = args.first() else {
-        return false;
-    };
-    while let PreHirExpr::Cast { expr, .. } = first {
-        first = expr;
-    }
-    matches!(first, PreHirExpr::Const(status, _) if (*status as i32) != 0)
-}
-
 /// Whether `stmt` is a call to a function that never returns.
-fn is_diverging_call_with(stmt: &PreHirStmt, proven: &dyn Fn(&str) -> bool) -> bool {
+fn is_diverging_call_with(stmt: &PreHirStmt, proven: ProvenNoReturn<'_>) -> bool {
     let expr = match stmt {
         PreHirStmt::Expr(expr, _) => expr,
         PreHirStmt::Assign { rhs, .. } => rhs,
@@ -84,14 +86,16 @@ fn is_diverging_call_with(stmt: &PreHirStmt, proven: &dyn Fn(&str) -> bool) -> b
     };
     matches!(
         expr,
-        PreHirExpr::Call { target, args, .. }
-            if call_never_returns_with(target, proven) || call_args_never_return(target, args)
+        PreHirExpr::Call { target, origin, .. }
+            if call_never_returns(target)
+                || (proven.callee)(target)
+                || origin.is_some_and(|site| (proven.call_site)(site.instruction_address))
     )
 }
 
 /// [`is_diverging_call_with`] with only the name list to go on.
 pub(super) fn is_diverging_call(stmt: &PreHirStmt) -> bool {
-    is_diverging_call_with(stmt, &|_| false)
+    is_diverging_call_with(stmt, ProvenNoReturn::NONE)
 }
 
 /// Whether control can continue past `stmt` to the next statement.
@@ -101,14 +105,15 @@ pub(super) fn is_diverging_call(stmt: &PreHirStmt) -> bool {
 /// `Break` and `Continue` do leave, but they leave *to* somewhere inside an
 /// enclosing construct, and this only ever trims a tail within the same
 /// statement list, which is exactly where their target is not.
-fn diverges(stmt: &PreHirStmt) -> bool {
+fn diverges(stmt: &PreHirStmt, proven: ProvenNoReturn<'_>) -> bool {
+    let any_diverges = |body: &[PreHirStmt]| body.iter().any(|stmt| diverges(stmt, proven));
     match stmt {
         PreHirStmt::Return(_, _)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
         | PreHirStmt::Continue => true,
-        _ if is_diverging_call(stmt) => true,
-        PreHirStmt::Block(body) => body.iter().any(diverges),
+        _ if is_diverging_call_with(stmt, proven) => true,
+        PreHirStmt::Block(body) => any_diverges(body),
         PreHirStmt::If {
             then_body,
             else_body,
@@ -117,14 +122,14 @@ fn diverges(stmt: &PreHirStmt) -> bool {
             // Both arms must leave, and an absent arm is a fall-through path.
             !then_body.is_empty()
                 && !else_body.is_empty()
-                && then_body.iter().any(diverges)
-                && else_body.iter().any(diverges)
+                && any_diverges(then_body)
+                && any_diverges(else_body)
         }
         PreHirStmt::Switch { cases, default, .. } => {
             // A switch without a default has a path that matches no case.
             !default.is_empty()
-                && default.iter().any(diverges)
-                && cases.iter().all(|case| case.body.iter().any(diverges))
+                && any_diverges(default)
+                && cases.iter().all(|case| any_diverges(&case.body))
         }
         // A loop may exit by its condition, and `While`/`For` may not run at
         // all. `DoWhile` runs once but can still leave by its condition. None
@@ -173,6 +178,7 @@ fn defined_labels(stmts: &[PreHirStmt], out: &mut Vec<String>) {
 pub fn drop_unreachable_tails(
     body: Vec<PreHirStmt>,
     referenced: &HashMap<String, usize>,
+    proven: ProvenNoReturn<'_>,
 ) -> (Vec<PreHirStmt>, bool) {
     let mut changed = false;
     let mut out: Vec<PreHirStmt> = Vec::with_capacity(body.len());
@@ -191,8 +197,8 @@ pub fn drop_unreachable_tails(
             changed = true;
             continue;
         }
-        let stmt = recurse(stmt, referenced, &mut changed);
-        left = diverges(&stmt);
+        let stmt = recurse(stmt, referenced, proven, &mut changed);
+        left = diverges(&stmt, proven);
         out.push(stmt);
     }
     (out, changed)
@@ -201,19 +207,21 @@ pub fn drop_unreachable_tails(
 fn recurse(
     stmt: PreHirStmt,
     referenced: &HashMap<String, usize>,
+    proven: ProvenNoReturn<'_>,
     changed: &mut bool,
 ) -> PreHirStmt {
     fn body_of(
         body: &std::rc::Rc<Vec<PreHirStmt>>,
         referenced: &HashMap<String, usize>,
+        proven: ProvenNoReturn<'_>,
         changed: &mut bool,
     ) -> std::rc::Rc<Vec<PreHirStmt>> {
-        let (next, did) = drop_unreachable_tails(body.as_ref().clone(), referenced);
+        let (next, did) = drop_unreachable_tails(body.as_ref().clone(), referenced, proven);
         *changed |= did;
         std::rc::Rc::new(next)
     }
     match stmt {
-        PreHirStmt::Block(body) => PreHirStmt::Block(body_of(&body, referenced, changed)),
+        PreHirStmt::Block(body) => PreHirStmt::Block(body_of(&body, referenced, proven, changed)),
         PreHirStmt::If {
             cond,
             then_body,
@@ -222,17 +230,17 @@ fn recurse(
         } => PreHirStmt::If {
             origin,
             cond,
-            then_body: body_of(&then_body, referenced, changed),
-            else_body: body_of(&else_body, referenced, changed),
+            then_body: body_of(&then_body, referenced, proven, changed),
+            else_body: body_of(&else_body, referenced, proven, changed),
         },
         PreHirStmt::While { cond, body, origin } => PreHirStmt::While {
             origin,
             cond,
-            body: body_of(&body, referenced, changed),
+            body: body_of(&body, referenced, proven, changed),
         },
         PreHirStmt::DoWhile { body, cond, origin } => PreHirStmt::DoWhile {
             origin,
-            body: body_of(&body, referenced, changed),
+            body: body_of(&body, referenced, proven, changed),
             cond,
         },
         PreHirStmt::For {
@@ -246,7 +254,7 @@ fn recurse(
             init,
             cond,
             update,
-            body: body_of(&body, referenced, changed),
+            body: body_of(&body, referenced, proven, changed),
         },
         PreHirStmt::Switch {
             expr,
@@ -259,11 +267,11 @@ fn recurse(
             cases: cases
                 .into_iter()
                 .map(|mut case| {
-                    case.body = body_of(&case.body, referenced, changed);
+                    case.body = body_of(&case.body, referenced, proven, changed);
                     case
                 })
                 .collect(),
-            default: body_of(&default, referenced, changed),
+            default: body_of(&default, referenced, proven, changed),
         },
         other => other,
     }
@@ -297,19 +305,19 @@ fn recurse(
 /// removing either one by itself still scores 6; removing both scores 0,
 /// which is what Ghidra emits for that function.
 pub fn unwrap_else_after_diverging_then(body: Vec<PreHirStmt>) -> (Vec<PreHirStmt>, bool) {
-    unwrap_else_after_diverging_then_with(body, &|_| false)
+    unwrap_else_after_diverging_then_with(body, ProvenNoReturn::NONE)
 }
 
 /// [`unwrap_else_after_diverging_then`], told which local calls never return.
 pub fn unwrap_else_after_diverging_then_with(
     body: Vec<PreHirStmt>,
-    proven_no_return: &dyn Fn(&str) -> bool,
+    proven: ProvenNoReturn<'_>,
 ) -> (Vec<PreHirStmt>, bool) {
     let mut changed = false;
     let mut out: Vec<PreHirStmt> = Vec::with_capacity(body.len());
 
     for stmt in body {
-        let stmt = unwrap_recurse(stmt, proven_no_return, &mut changed);
+        let stmt = unwrap_recurse(stmt, proven, &mut changed);
         let PreHirStmt::If {
             cond,
             then_body,
@@ -333,7 +341,7 @@ pub fn unwrap_else_after_diverging_then_with(
         }
         let leaves = |body: &std::rc::Rc<Vec<PreHirStmt>>| {
             body.last()
-                .is_some_and(|last| is_diverging_call_with(last, proven_no_return))
+                .is_some_and(|last| is_diverging_call_with(last, proven))
         };
         // Whichever arm leaves is the guard; the other one is the tail that
         // belongs after the `if`. Structuring picks the condition's polarity
@@ -365,23 +373,18 @@ pub fn unwrap_else_after_diverging_then_with(
     (out, changed)
 }
 
-fn unwrap_recurse(
-    stmt: PreHirStmt,
-    proven_no_return: &dyn Fn(&str) -> bool,
-    changed: &mut bool,
-) -> PreHirStmt {
+fn unwrap_recurse(stmt: PreHirStmt, proven: ProvenNoReturn<'_>, changed: &mut bool) -> PreHirStmt {
     fn body_of(
         body: &std::rc::Rc<Vec<PreHirStmt>>,
-        proven_no_return: &dyn Fn(&str) -> bool,
+        proven: ProvenNoReturn<'_>,
         changed: &mut bool,
     ) -> std::rc::Rc<Vec<PreHirStmt>> {
-        let (next, did) =
-            unwrap_else_after_diverging_then_with(body.as_ref().clone(), proven_no_return);
+        let (next, did) = unwrap_else_after_diverging_then_with(body.as_ref().clone(), proven);
         *changed |= did;
         std::rc::Rc::new(next)
     }
     match stmt {
-        PreHirStmt::Block(body) => PreHirStmt::Block(body_of(&body, proven_no_return, changed)),
+        PreHirStmt::Block(body) => PreHirStmt::Block(body_of(&body, proven, changed)),
         PreHirStmt::If {
             cond,
             then_body,
@@ -390,17 +393,17 @@ fn unwrap_recurse(
         } => PreHirStmt::If {
             origin,
             cond,
-            then_body: body_of(&then_body, proven_no_return, changed),
-            else_body: body_of(&else_body, proven_no_return, changed),
+            then_body: body_of(&then_body, proven, changed),
+            else_body: body_of(&else_body, proven, changed),
         },
         PreHirStmt::While { cond, body, origin } => PreHirStmt::While {
             origin,
             cond,
-            body: body_of(&body, proven_no_return, changed),
+            body: body_of(&body, proven, changed),
         },
         PreHirStmt::DoWhile { body, cond, origin } => PreHirStmt::DoWhile {
             origin,
-            body: body_of(&body, proven_no_return, changed),
+            body: body_of(&body, proven, changed),
             cond,
         },
         PreHirStmt::For {
@@ -414,7 +417,7 @@ fn unwrap_recurse(
             init,
             cond,
             update,
-            body: body_of(&body, proven_no_return, changed),
+            body: body_of(&body, proven, changed),
         },
         PreHirStmt::Switch {
             expr,
@@ -424,13 +427,13 @@ fn unwrap_recurse(
             ..
         } => {
             for case in &mut cases {
-                case.body = body_of(&case.body, proven_no_return, changed);
+                case.body = body_of(&case.body, proven, changed);
             }
             PreHirStmt::Switch {
                 origin,
                 expr,
                 cases,
-                default: body_of(&default, proven_no_return, changed),
+                default: body_of(&default, proven, changed),
             }
         }
         other => other,
@@ -472,7 +475,7 @@ mod tests {
         }
     }
     fn run(body: Vec<PreHirStmt>) -> (Vec<PreHirStmt>, bool) {
-        drop_unreachable_tails(body, &HashMap::default())
+        drop_unreachable_tails(body, &HashMap::default(), ProvenNoReturn::NONE)
     }
 
     /// The measured shape: both arms return, and the exit block follows anyway.
@@ -525,7 +528,7 @@ mod tests {
             PreHirStmt::Label("L".into()),
             ret(2),
         ];
-        let (out, _) = drop_unreachable_tails(body, &referenced);
+        let (out, _) = drop_unreachable_tails(body, &referenced, ProvenNoReturn::NONE);
         assert_eq!(out.len(), 3, "label target and its body must survive");
     }
 
@@ -645,31 +648,48 @@ mod tests {
         assert_eq!(body.len(), 2, "{body:?}");
     }
 
+    /// `error(1, ...)` leaves and `error(0, ...)` comes back, and a program may
+    /// define an `error` of its own that always does, so neither the name nor
+    /// the argument ends a path here: only the call the caller proved.
     #[test]
-    fn conditional_noreturn_error_drops_unreachable_tail_only_when_nonzero() {
-        let call_with = |status: i64| {
+    fn only_a_proven_error_call_ends_the_path() {
+        let status = fission_midend_core::ir::NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let error_at = |instruction_address: u64| {
             PreHirStmt::Expr(
                 PreHirExpr::Call {
-                    origin: None,
+                    origin: Some(fission_midend_core::ir::CallOrigin {
+                        instruction_address,
+                        pcode_sequence: 0,
+                    }),
                     target: "error".to_string(),
-                    args: vec![PreHirExpr::Const(
-                        status,
-                        fission_midend_core::ir::NirType::Int {
-                            bits: 32,
-                            signed: true,
-                        },
-                    )],
+                    args: vec![PreHirExpr::Const(1, status.clone())],
                     ty: fission_midend_core::ir::NirType::Unknown,
                 },
                 Default::default(),
             )
         };
-        let (nonzero, changed) = run(vec![call_with(1), ret(0)]);
-        assert!(changed);
-        assert_eq!(nonzero.len(), 1);
+        let proven = ProvenNoReturn {
+            call_site: &|address| address == 0x1010,
+            ..ProvenNoReturn::NONE
+        };
+        let run = |body| drop_unreachable_tails(body, &HashMap::default(), proven);
 
-        let (zero, changed) = run(vec![call_with(0), ret(0)]);
+        let (out, changed) = run(vec![error_at(0x1010), ret(0)]);
+        assert!(changed);
+        assert_eq!(out.len(), 1, "{out:?}");
+
+        let (out, changed) = run(vec![error_at(0x2020), assign(), ret(0)]);
         assert!(!changed);
-        assert_eq!(zero.len(), 2);
+        assert_eq!(out.len(), 3, "{out:?}");
+
+        // The same call is what lets the `else` unwrap.
+        let arms = |address| vec![if_both(vec![error_at(address)], vec![assign()])];
+        let (out, _) = unwrap_else_after_diverging_then_with(arms(0x1010), proven);
+        assert_eq!(out.len(), 2, "{out:?}");
+        let (out, _) = unwrap_else_after_diverging_then_with(arms(0x2020), proven);
+        assert_eq!(out.len(), 1, "{out:?}");
     }
 }

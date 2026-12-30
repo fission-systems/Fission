@@ -608,31 +608,28 @@ fn is_conditional_noreturn_symbol(name: &str) -> bool {
     matches!(name, "error" | "error_at_line")
 }
 
+/// Whether the address `call` goes to is the import named `target`.
+///
+/// Decided by that address alone. Another address in the same binary carrying
+/// the import says nothing about this one: a program can link the library's
+/// `error` and define a static `error` of its own.
 fn is_import_locked_call_target(
     call: &crate::pcode::PcodeOp,
     target: &str,
     type_context: Option<&PreviewTypeContext>,
 ) -> bool {
-    let Some(ctx) = type_context else {
+    let (Some(ctx), Some(target_vn)) = (type_context, call.inputs.first()) else {
         return false;
     };
-    if let Some(target_vn) = call.inputs.first() {
-        let addr = if target_vn.is_constant {
-            target_vn.constant_val as u64
-        } else {
-            target_vn.offset
-        };
-        if let Some(target_ref) = ctx.call_target_refs.get(&addr) {
-            return target_ref.symbol == target && target_ref.is_import_locked();
-        }
-    }
+    let addr = if target_vn.is_constant {
+        target_vn.constant_val as u64
+    } else {
+        target_vn.offset
+    };
     ctx.call_target_refs
-        .values()
-        .any(|r| r.symbol == target && r.is_import_locked())
-        || ctx
-            .iat_target_refs
-            .values()
-            .any(|r| r.symbol == target && r.is_import_locked())
+        .get(&addr)
+        .or_else(|| ctx.iat_target_refs.get(&addr))
+        .is_some_and(|target_ref| target_ref.symbol == target && target_ref.is_import_locked())
 }
 
 fn register_int_status_arg_constant_before_call(
@@ -662,9 +659,16 @@ fn register_int_status_arg_constant_before_call(
             k_end <= offset || k_off >= end
         });
     };
+    // The instruction that has branched inside itself: what it writes from
+    // there on is written on one path only (`cmovne edi, edx`, `movne r0, #1`).
+    let mut branched_at = None;
     for op in &block.ops[..call_idx] {
         if op.opcode.is_call() || op.opcode == PcodeOpcode::CallOther {
             consts.clear();
+            continue;
+        }
+        if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            branched_at = Some(op.address);
             continue;
         }
         let Some(output) = op.output.as_ref() else {
@@ -673,7 +677,11 @@ fn register_int_status_arg_constant_before_call(
         if !crate::midend::is_register_space_id(output.space_id) {
             continue;
         }
-        let value = status_constant(op, output, &consts);
+        let value = if branched_at == Some(op.address) {
+            None
+        } else {
+            status_constant(op, output, &consts)
+        };
         clear_overlapping(&mut consts, output.offset, output.size);
         if let Some(val) = value {
             consts.insert((output.offset, output.size), val);
@@ -705,14 +713,39 @@ pub(super) fn block_op_proven_conditional_noreturn_call(
     else {
         return false;
     };
-    if !is_conditional_noreturn_symbol(&target) {
+    if !is_conditional_noreturn_symbol(&target)
+        || !is_import_locked_call_target(call, &target, type_context)
+    {
         return false;
     }
-    if !is_import_locked_call_target(call, &target, type_context) {
+    // A predicated call (`blne error`) leaves only when its condition holds.
+    let predicated = block.ops[..call_idx]
+        .iter()
+        .rev()
+        .take_while(|op| op.address == call.address)
+        .any(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch));
+    if predicated {
         return false;
     }
     register_int_status_arg_constant_before_call(block, call_idx, options)
         .is_some_and(|status| status != 0)
+}
+
+/// The instruction addresses of the calls that rule proves, for the layout
+/// cleanup: it drops the `return` a lifter emits behind a call that leaves.
+pub(super) fn proven_conditional_noreturn_call_sites(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+) -> HashSet<u64> {
+    let mut sites = HashSet::default();
+    for block in &pcode.blocks {
+        sites.extend((0..block.ops.len()).filter_map(|idx| {
+            block_op_proven_conditional_noreturn_call(block, idx, options, type_context)
+                .then(|| block.ops[idx].address)
+        }));
+    }
+    sites
 }
 
 /// Truncate blocks at the first proven conditional-noreturn call (e.g.
@@ -2157,6 +2190,76 @@ mod lsda_extra_edges_tests {
             .is_none(),
             "non-import function named error must not be treated as glibc error()"
         );
+
+        // The program links the library's `error` too, at another address.
+        // This call goes to its own, known here by name only.
+        let mut both_ctx = import_ctx.clone();
+        let mut elsewhere = both_ctx.call_target_refs.remove(&target_addr).unwrap();
+        elsewhere.address = Some(0x6000);
+        both_ctx.call_target_refs.insert(0x6000, elsewhere);
+        assert!(
+            truncate_blocks_at_proven_conditional_noreturn_calls(
+                &nonzero,
+                &options,
+                Some(&both_ctx)
+            )
+            .is_none(),
+            "an import at another address says nothing about this call"
+        );
+
+        let skip = |address: u64, seq_num: u32| PcodeOp {
+            asm_mnemonic: None,
+            seq_num,
+            opcode: PcodeOpcode::CBranch,
+            address,
+            output: None,
+            inputs: vec![
+                Varnode::constant(1, 8),
+                Varnode {
+                    space_id: 1,
+                    offset: 0x80,
+                    size: 1,
+                    is_constant: false,
+                    constant_val: 0,
+                },
+            ],
+        };
+        // `mov edi, 0; cmovne edi, <1>`: the status is 1 on one path only.
+        let mut selected = make_fn(Some(1));
+        let mut cleared = selected.blocks[0].ops[0].clone();
+        cleared.address = 0x1000;
+        cleared.inputs[0].constant_val = 0;
+        let ops = &mut selected.blocks[0].ops;
+        ops.splice(0..0, [cleared, skip(0x1008, 1)]);
+        assert!(
+            truncate_blocks_at_proven_conditional_noreturn_calls(
+                &selected,
+                &options,
+                Some(&import_ctx)
+            )
+            .is_none(),
+            "a status written under a condition is not a constant"
+        );
+
+        // `blne error`: the call itself happens on one path only.
+        let mut predicated = make_fn(Some(1));
+        let call_idx = predicated.blocks[0]
+            .ops
+            .iter()
+            .position(|op| op.opcode == PcodeOpcode::Call)
+            .unwrap();
+        predicated.blocks[0]
+            .ops
+            .insert(call_idx, skip(call_addr, 2));
+        assert!(
+            truncate_blocks_at_proven_conditional_noreturn_calls(
+                &predicated,
+                &options,
+                Some(&import_ctx)
+            )
+            .is_none(),
+            "a predicated call falls through when its condition is false"
+        );
     }
 
     fn eh_options() -> MlilPreviewOptions {
@@ -3106,28 +3209,6 @@ fn register_spaces(pcode: &PcodeFunction) -> Vec<u64> {
     }
     reg_spaces
 }
-fn add_return_registers(options: &MlilPreviewOptions, mut add: impl FnMut(u64, u32)) {
-    let namer = crate::midend::cspec::RegisterNamer::from_options(options);
-    let outputs = options
-        .cspec_return_live_outs
-        .as_deref()
-        .unwrap_or_default();
-    let declared = outputs.iter().copied().filter(|(off, _)| {
-        !options.cspec_unaffected_offsets.contains(off)
-            && options.cspec_stack_pointer_offset != Some(*off)
-    });
-    let registers = namer.return_registers();
-    let inferred = registers
-        .iter()
-        .filter(|ret| {
-            !ret.is_constant && fission_pcode_ir::space::is_register_space_id(ret.space_id)
-        })
-        .map(|ret| (ret.offset, ret.size));
-    for (offset, size) in declared.chain(inferred) {
-        add(offset, size);
-    }
-}
-
 fn status_constant(
     op: &PcodeOp,
     output: &Varnode,

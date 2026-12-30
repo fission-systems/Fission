@@ -18,6 +18,7 @@ mod join_layout;
 
 /// Dropping statements control cannot reach.
 mod unreachable_tail;
+pub use unreachable_tail::ProvenNoReturn;
 
 /// Dropping the branch `-fstack-protector` inserted.
 mod stack_protector;
@@ -87,10 +88,10 @@ pub fn finalize_post_layout_body(
     body: Vec<PreHirStmt>,
     layout: BlockLayout,
 ) -> Vec<PreHirStmt> {
-    finalize_post_layout_body_with(protected, body, layout, &|_| false)
+    finalize_post_layout_body_with(protected, body, layout, ProvenNoReturn::NONE)
 }
 
-/// [`finalize_post_layout_body`], told which local calls never return.
+/// [`finalize_post_layout_body`], told which calls never return.
 ///
 /// The `else`-unwrap below fires on an arm that leaves by a non-returning
 /// call. On a stripped binary that call is a `sub_XXXX` wrapper around
@@ -99,7 +100,7 @@ pub fn finalize_post_layout_body_with(
     protected: &HashSet<String>,
     body: Vec<PreHirStmt>,
     layout: BlockLayout,
-    proven_no_return: &dyn Fn(&str) -> bool,
+    proven: ProvenNoReturn<'_>,
 ) -> Vec<PreHirStmt> {
     // Each rewrite can expose the shape another one matches: the finalizer's
     // goto rule and terminal-tail duplication both reshape the layout after
@@ -124,7 +125,7 @@ pub fn finalize_post_layout_body_with(
             break;
         }
     }
-    settle_finished_body(body, protected, proven_no_return)
+    settle_finished_body(body, protected, proven)
 }
 
 /// The rewrites that change where blocks stand, or how often.
@@ -153,7 +154,7 @@ fn rearrange_blocks(
 fn settle_finished_body(
     body: Vec<PreHirStmt>,
     protected: &HashSet<String>,
-    proven_no_return: &dyn Fn(&str) -> bool,
+    proven: ProvenNoReturn<'_>,
 ) -> Vec<PreHirStmt> {
     let mut referenced = collect_referenced_label_counts(&body);
     // Landing-pad labels are live entries with no textual `Goto` in the body;
@@ -162,7 +163,16 @@ fn settle_finished_body(
     for label in protected {
         referenced.entry(label.clone()).or_insert(1);
     }
-    let (body, _) = unreachable_tail::drop_unreachable_tails(body, &referenced);
+    let (body, _) = unreachable_tail::drop_unreachable_tails(
+        body,
+        &referenced,
+        // A callee the fixpoint proved keeps the `return` behind it, as it
+        // always has; only a proof about the call itself ends the path here.
+        ProvenNoReturn {
+            call_site: proven.call_site,
+            ..ProvenNoReturn::NONE
+        },
+    );
     // The check `-fstack-protector` inserted is not in the source, but every
     // rewrite in the loop should see the body the compiler actually produced,
     // so it goes here. It goes before the `else` unwrap, though: that pass
@@ -171,7 +181,7 @@ fn settle_finished_body(
     let (body, _) = stack_protector::drop_stack_protector_guards(body);
     // After the dead tail is gone, and not before: an `else` is only
     // unwrappable once the `then` arm's real last statement is visible.
-    let (body, _) = unreachable_tail::unwrap_else_after_diverging_then_with(body, proven_no_return);
+    let (body, _) = unreachable_tail::unwrap_else_after_diverging_then_with(body, proven);
     body
 }
 

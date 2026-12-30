@@ -435,6 +435,8 @@ fn render_mlil_preview_with_binary_and_context_output(
         type_context,
     );
     let pcode = cond_noreturn.as_ref().unwrap_or(pcode);
+    let noreturn_call_sites =
+        super::cfg::proven_conditional_noreturn_call_sites(pcode, &effective_options, type_context);
     let landing_pads =
         super::cfg::with_landing_pad_entry_definitions(pcode, binary, &effective_options);
     let (pcode, options) = match &landing_pads {
@@ -762,7 +764,10 @@ fn render_mlil_preview_with_binary_and_context_output(
         &protected,
         body,
         builder.structuring.block_layout,
-        &proven_no_return,
+        fission_midend_structuring::cleanup::ProvenNoReturn {
+            callee: &proven_no_return,
+            call_site: &|address| noreturn_call_sites.contains(&address),
+        },
     );
     // Layout cleanup copies a join's tail into each arm of the branch above
     // it; a value the join merged per path is a select on that branch, which
