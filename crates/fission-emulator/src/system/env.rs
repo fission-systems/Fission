@@ -299,6 +299,23 @@ impl OsEnvironment for SystemEnv {
                 emu.callother_result = 0;
                 Ok(HleResult::Continue)
             }
+            "segment" => {
+                // Real Mode segmented addressing: (seg << 4) + offset, respecting A20.
+                let seg = arg(0) & 0xFFFF;
+                let off = arg(1);
+                let mut lin = (seg << 4).wrapping_add(off);
+                let a20 = {
+                    let m = self.machine.lock().expect("PcMachine lock poisoned");
+                    m.bus
+                        .device::<crate::system::devices::Ps2Controller>(m.ps2)
+                        .is_none_or(|p| p.a20_enabled())
+                };
+                if !a20 {
+                    lin &= !(1u64 << 20);
+                }
+                emu.callother_result = lin;
+                Ok(HleResult::Continue)
+            }
             "swapgs" => {
                 let new_gs = {
                     let mut m = self.machine.lock().expect("PcMachine lock poisoned");
@@ -405,6 +422,23 @@ impl OsEnvironment for SystemEnv {
                     profile.xcr0 = xcr0_reg;
                 }
                 let res = query_cpuid(&profile, leaf, subleaf);
+                if emu.state.system_ram.is_some() {
+                    // Bypass SLEIGH's anonymous `scratch_bytes` pointer when backed by
+                    // `SystemBusRamAdapter`: write architectural registers directly
+                    // and advance past the 2-byte `0F A2` opcode so full-system guests
+                    // never read unmapped memory or depend on paging state.
+                    for (r64, r32, val) in [
+                        ("RAX", "EAX", u64::from(res.eax)),
+                        ("RBX", "EBX", u64::from(res.ebx)),
+                        ("RCX", "ECX", u64::from(res.ecx)),
+                        ("RDX", "EDX", u64::from(res.edx)),
+                    ] {
+                        if emu.write_register_u64(r64, val).is_err() {
+                            let _ = emu.write_register_u64(r32, val);
+                        }
+                    }
+                    return Ok(HleResult::JumpTo(emu.pc.wrapping_add(2)));
+                }
                 let Some(ptr) = emu.scratch_bytes(16) else {
                     return Ok(HleResult::Continue);
                 };
