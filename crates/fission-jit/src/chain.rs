@@ -20,24 +20,48 @@ struct InstalledBlock {
     chain_entry_offset: usize,
 }
 
+/// Encoding used to patch direct TB-chain jumps inside [`CodeSlab`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainEncoding {
+    X86Rel32,
+    AArch64B26,
+}
+
 /// Manages compiled translation blocks in a W^X [`CodeSlab`] and patches
-/// direct `jmp rel32` links between hot blocks (eliminating dispatcher overhead).
+/// direct branch links between hot blocks (eliminating dispatcher overhead).
 pub struct BlockRegistry {
     slab: CodeSlab,
+    encoding: ChainEncoding,
     blocks: HashMap<u64, InstalledBlock>,
-    /// `target_pc` -> pending `(slab_disp_offset)` waiting to link once compiled.
+    /// `target_pc` -> pending patch offsets waiting to link once compiled.
     pending_links: HashMap<u64, Vec<usize>>,
     links_patched: u64,
 }
 
 impl BlockRegistry {
     pub fn new(slab_bytes: usize) -> Result<Self, ExecMemError> {
+        Self::with_encoding(slab_bytes, ChainEncoding::X86Rel32)
+    }
+
+    pub fn with_encoding(slab_bytes: usize, encoding: ChainEncoding) -> Result<Self, ExecMemError> {
         Ok(Self {
             slab: CodeSlab::allocate(slab_bytes)?,
+            encoding,
             blocks: HashMap::new(),
             pending_links: HashMap::new(),
             links_patched: 0,
         })
+    }
+
+    fn patch_link(
+        &mut self,
+        patch_offset: usize,
+        target_offset: usize,
+    ) -> Result<(), ExecMemError> {
+        match self.encoding {
+            ChainEncoding::X86Rel32 => self.slab.patch_rel32(patch_offset, target_offset),
+            ChainEncoding::AArch64B26 => self.slab.patch_b26(patch_offset, target_offset),
+        }
     }
 
     pub fn block_count(&self) -> usize {
@@ -72,7 +96,7 @@ impl BlockRegistry {
         // Link any earlier blocks waiting on `block.entry_pc`.
         if let Some(waiters) = self.pending_links.remove(&block.entry_pc) {
             for disp_off in waiters {
-                self.slab.patch_rel32(disp_off, chain_entry)?;
+                self.patch_link(disp_off, chain_entry)?;
                 self.links_patched = self.links_patched.saturating_add(1);
             }
         }
@@ -81,7 +105,8 @@ impl BlockRegistry {
         for slot in &block.chain_slots {
             let disp_off = slab_offset + slot.patch_offset;
             if let Some(target) = self.blocks.get(&slot.target_pc) {
-                self.slab.patch_rel32(disp_off, target.chain_entry_offset)?;
+                let target_entry = target.chain_entry_offset;
+                self.patch_link(disp_off, target_entry)?;
                 self.links_patched = self.links_patched.saturating_add(1);
             } else {
                 self.pending_links
@@ -92,6 +117,11 @@ impl BlockRegistry {
         }
 
         Ok(slab_offset)
+    }
+
+    /// Byte offset inside the slab for direct execution of `guest_pc`.
+    pub fn slab_offset(&self, guest_pc: u64) -> Option<usize> {
+        self.blocks.get(&guest_pc).map(|b| b.slab_offset)
     }
 
     /// Entry pointer for calling block at `guest_pc` directly from Rust.
