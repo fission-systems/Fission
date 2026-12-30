@@ -12,7 +12,10 @@ use crate::system::env::{pack_live_rflags, unpack_live_rflags};
 #[cfg(feature = "jit")]
 use crate::system::jit::JitSession;
 use crate::system::machine::PcMachine;
-use crate::system::x86::{InterruptRegs, X86Mode, deliver_interrupt, iret_64, iret_real, rflags};
+use crate::system::mode_switch::ModeSwitcher;
+use crate::system::x86::{
+    InterruptRegs, X86Mode, deliver_interrupt, iret_64, iret_real, rflags, vector,
+};
 
 /// Outcome and telemetry returned by [`SystemRunner::run`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,6 +37,7 @@ pub struct SystemRunner {
     pub machine: Arc<Mutex<PcMachine>>,
     pub cycles_per_instruction: u64,
     pub uefi: Option<Arc<Mutex<UefiFirmware>>>,
+    pub mode_switcher: Option<Arc<Mutex<ModeSwitcher>>>,
     #[cfg(feature = "jit")]
     pub jit: Option<Arc<Mutex<JitSession>>>,
 }
@@ -44,6 +48,7 @@ impl SystemRunner {
             machine,
             cycles_per_instruction: 1000,
             uefi: None,
+            mode_switcher: None,
             #[cfg(feature = "jit")]
             jit: None,
         }
@@ -51,6 +56,11 @@ impl SystemRunner {
 
     pub fn with_uefi(mut self, fw: Arc<Mutex<UefiFirmware>>) -> Self {
         self.uefi = Some(fw);
+        self
+    }
+
+    pub fn with_mode_switcher(mut self, switcher: Arc<Mutex<ModeSwitcher>>) -> Self {
+        self.mode_switcher = Some(switcher);
         self
     }
 
@@ -106,7 +116,14 @@ impl SystemRunner {
         {
             m.cpu.xcr0 = v;
         }
+        let mode = m.cpu.mode();
         drop(m);
+        if let Some(ms_arc) = &self.mode_switcher {
+            let _ = ms_arc
+                .lock()
+                .expect("ModeSwitcher lock poisoned")
+                .ensure_mode(emu, mode);
+        }
         #[cfg(feature = "jit")]
         if flush_jit && let Some(jit_arc) = &self.jit {
             let _ = jit_arc
@@ -442,18 +459,71 @@ impl SystemRunner {
 
                     let ticked_insns = jit_stepped.unwrap_or(1).max(1);
                     if jit_stepped.is_none() {
-                        let keep_going = emu.step_single_instruction()?;
-                        stats.instructions = stats.instructions.saturating_add(1);
-                        if is_sti {
-                            self.machine
-                                .lock()
-                                .expect("PcMachine lock poisoned")
-                                .cpu
-                                .interrupt_shadow = true;
+                        let fault_rip = emu.pc;
+                        let fault_rsp = emu.read_register_u64("RSP").unwrap_or(0);
+                        let fault_rflags = pack_live_rflags(emu);
+                        {
+                            let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                            m.last_page_fault = None;
+                            m.current_rflags = fault_rflags;
                         }
-                        self.sync_control_regs(emu);
-                        if !keep_going {
-                            break;
+                        match emu.step_single_instruction() {
+                            Ok(keep_going) => {
+                                stats.instructions = stats.instructions.saturating_add(1);
+                                if is_sti {
+                                    self.machine
+                                        .lock()
+                                        .expect("PcMachine lock poisoned")
+                                        .cpu
+                                        .interrupt_shadow = true;
+                                }
+                                self.sync_control_regs(emu);
+                                if !keep_going {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                let delivered = {
+                                    let mut m =
+                                        self.machine.lock().expect("PcMachine lock poisoned");
+                                    if let Some(fault) = m.last_page_fault.take() {
+                                        let regs = InterruptRegs {
+                                            rip: fault_rip,
+                                            rsp: fault_rsp,
+                                            rflags: fault_rflags,
+                                        };
+                                        let m_ref = &mut *m;
+                                        match deliver_interrupt(
+                                            &mut m_ref.cpu,
+                                            &mut m_ref.mmu,
+                                            &mut m_ref.bus,
+                                            regs,
+                                            vector::PAGE_FAULT,
+                                            Some(fault.error_code),
+                                            true,
+                                        ) {
+                                            Ok(outcome) => Some(Ok(outcome)),
+                                            Err(_) => {
+                                                stats.triple_faulted = m_ref.cpu.triple_faulted;
+                                                Some(Err(()))
+                                            }
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                };
+                                match delivered {
+                                    Some(Ok(outcome)) => {
+                                        emu.pc = outcome.new_rip;
+                                        let _ = emu.write_register_u64("RSP", outcome.new_rsp);
+                                        unpack_live_rflags(emu, outcome.new_rflags);
+                                        stats.interrupts_delivered =
+                                            stats.interrupts_delivered.saturating_add(1);
+                                    }
+                                    Some(Err(())) => break,
+                                    None => return Err(err),
+                                }
+                            }
                         }
                     }
                     // Advance platform timers proportionally to the executed burst.
@@ -613,6 +683,7 @@ mod tests {
             machine: Arc::clone(&shared),
             cycles_per_instruction: 1,
             uefi: None,
+            mode_switcher: None,
             #[cfg(feature = "jit")]
             jit: None,
         };
@@ -1436,5 +1507,104 @@ mod tests {
         assert_ne!(saved_r11 & (1 << 6), 0, "R11 must capture live ZF=1");
         assert_eq!(emu.read_register_u64("IF").unwrap(), 1);
         assert_eq!(emu.read_register_u64("ZF").unwrap(), 1);
+    }
+
+    #[test]
+    fn demand_paging_page_fault_delivers_to_idt_maps_page_and_resumes() {
+        // Real x86-64 demand-paging flow under 4-level PML4 paging (CR0.PG=1):
+        //   - VA 0x0000_0000..0x0020_0000 is identity-mapped (2 MiB page).
+        //   - VA 0x0020_0000..0x0020_1000 uses PT at PA 0x4000 (initially NOT PRESENT).
+        //   - Guest executes `mov eax, [0x200000]` -> #PF vector 14!
+        //   - Handler records error code (R15), maps PT[0] = 0x300000 | 0x03, pops error code,
+        //     and executes `iretq`.
+        //   - Faulting `mov eax, [0x200000]` retries, reads 0xCAFEBABE from PA 0x300000 -> R8,
+        //     and powers off via ACPI PM1a S5.
+        let mut code = vec![0x90u8; 0x180];
+        #[rustfmt::skip]
+        let main: &[u8] = &[
+            0xB9, 0x00, 0x00, 0x20, 0x00,                   // mov ecx, 0x200000
+            0x44, 0x8B, 0x01,                               // mov r8d, [rcx] (faults first time!)
+            0x66, 0xBA, 0x04, 0x06,                         // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,                         // mov ax, 0x2000
+            0x66, 0xEF,                                     // out dx, ax
+            0xF4,                                           // hlt
+        ];
+        #[rustfmt::skip]
+        let pf_handler: &[u8] = &[
+            0x41, 0x5F,                                     // pop r15 (error code)
+            0x51,                                           // push rcx (preserve caller RCX!)
+            0xB9, 0x00, 0x40, 0x00, 0x00,                   // mov ecx, 0x4000 (PT[0])
+            0x48, 0xC7, 0x01, 0x03, 0x00, 0x30, 0x00,       // mov qword [rcx], 0x300003
+            0x59,                                           // pop rcx
+            0x48, 0xCF,                                     // iretq (retries faulting load!)
+        ];
+        code[..main.len()].copy_from_slice(main);
+        code[0x100..0x100 + pf_handler.len()].copy_from_slice(pf_handler);
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        let pml4 = 0x1000u64;
+        let pdpt = 0x2000u64;
+        let pd = 0x3000u64;
+        let pt = 0x4000u64;
+        let idt = 0x5000u64;
+        machine.bus.write_phys_u64(pml4, pdpt | 0x03);
+        machine.bus.write_phys_u64(pdpt, pd | 0x03);
+        machine.bus.write_phys_u64(pd, 0x0000_0000 | 0x83); // 0..2 MiB identity
+        machine.bus.write_phys_u64(pd + 8, pt | 0x03); // 2..4 MiB -> PT (initially empty!)
+        machine.bus.write_phys_u32(0x0030_0000, 0xCAFE_BABE);
+        machine.bus.load_phys_bytes(CODE_BASE, &code).unwrap();
+
+        let haddr = CODE_BASE + 0x100;
+        let lo =
+            (haddr & 0xFFFF) | (0x10u64 << 16) | (0x8Eu64 << 40) | ((haddr & 0xFFFF_0000) << 32);
+        machine.bus.write_phys_u64(idt + 14 * 16, lo);
+        machine.bus.write_phys_u64(idt + 14 * 16 + 8, haddr >> 32);
+        machine.cpu = crate::system::x86::X86SystemState::long_mode_flat(pml4);
+        machine.cpu.idtr.base = idt;
+        machine.cpu.idtr.limit = 0x0FFF;
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("pf.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        // Keep stack inside identity-mapped 0..2 MiB window.
+        emu.write_register_u64("RSP", 0x0018_0000).unwrap();
+
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .run(&mut emu, 64)
+            .unwrap();
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
+        assert_eq!(stats.interrupts_delivered, 1);
+        assert_eq!(emu.read_register_u64("R15").unwrap(), 0); // #PF not-present read error code
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0xCAFE_BABE);
+        assert_eq!(shared.lock().unwrap().cpu.cr2, 0x0020_0000);
     }
 }

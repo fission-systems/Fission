@@ -20,6 +20,12 @@ pub struct PcMachine {
     pub cpu: X86SystemState,
     pub mmu: X86Mmu,
     pub cpuid: CpuidProfile,
+    /// Last `#PF` captured by `read_virt_bytes` / `write_virt_bytes` so
+    /// `SystemRunner` can deliver vector 14 to the guest IDT.
+    pub last_page_fault: Option<crate::system::x86::PageWalkFault>,
+    /// Live architectural `RFLAGS` mirrored from the vCPU before each step
+    /// (used for `CR4.SMAP` + `RFLAGS.AC` checks inside `SystemBusRamAdapter`).
+    pub current_rflags: u64,
     pub acpi_layout: Option<AcpiLayout>,
     pub com1: DeviceId,
     pub pic: DeviceId,
@@ -114,6 +120,8 @@ impl PcMachine {
             cpu: X86SystemState::long_mode_flat(0),
             mmu: X86Mmu::new(),
             cpuid: CpuidProfile::default(),
+            last_page_fault: None,
+            current_rflags: crate::system::x86::rflags::RESERVED1,
             acpi_layout,
             com1,
             pic,
@@ -385,13 +393,15 @@ impl SystemBusRamAdapter {
 impl crate::pcode::state::SystemRamAccess for SystemBusRamAdapter {
     fn read_ram(&self, addr: u64, buf: &mut [u8]) -> anyhow::Result<()> {
         let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-        m.read_virt_bytes(addr, buf, 0)
+        let rf = m.current_rflags;
+        m.read_virt_bytes(addr, buf, rf)
             .map_err(|fault| anyhow::anyhow!("{fault}"))
     }
 
     fn write_ram(&self, addr: u64, data: &[u8]) -> anyhow::Result<()> {
         let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-        m.write_virt_bytes(addr, data, 0)
+        let rf = m.current_rflags;
+        m.write_virt_bytes(addr, data, rf)
             .map_err(|fault| anyhow::anyhow!("{fault}"))
     }
 }
@@ -469,6 +479,7 @@ impl PcMachine {
                 Ok(t) => t,
                 Err(fault) => {
                     self.cpu.cr2 = fault.linear_addr;
+                    self.last_page_fault = Some(fault);
                     return Err(fault);
                 }
             };
@@ -510,6 +521,7 @@ impl PcMachine {
                 Ok(t) => t,
                 Err(fault) => {
                     self.cpu.cr2 = fault.linear_addr;
+                    self.last_page_fault = Some(fault);
                     return Err(fault);
                 }
             };
