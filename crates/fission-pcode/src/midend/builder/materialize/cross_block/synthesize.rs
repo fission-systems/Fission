@@ -592,7 +592,12 @@ impl<'a> PreviewBuilder<'a> {
         if read.is_empty() || !self.assigned_on_the_way(site, edge, &read) {
             return Some(rhs);
         }
-        let name = self.name_kept_for_definition(site.block as usize, op, true)?;
+        let Some(name) = self.name_kept_for_definition(site.block as usize, op, true) else {
+            // An arm lowered without a variable for the value never assigns
+            // one: a merge left without a binding would read a register no arm
+            // writes. An SSA plan has its own variable for the merge.
+            return (!self.ssa_emission_is_active()).then_some(rhs);
+        };
         let own = HashSet::from_iter([name.clone()]);
         (!self.assigned_on_the_way(site, edge, &own)).then_some(PreHirExpr::Var(name))
     }
@@ -685,6 +690,50 @@ impl<'a> PreviewBuilder<'a> {
                 .any(|&arm| self.assigns_one_of(arm, 0..usize::MAX, &read))
     }
 
+    /// Whether no variable can hold what the two arms leave in `output`: they
+    /// have been lowered, and their last writes of it went to two variables or
+    /// one of them to none. Without a binding their merge would then be read as
+    /// a variable that is not assigned on some way there. An SSA plan has its
+    /// own variable for the merge.
+    pub(super) fn arms_share_no_variable(&self, output: &Varnode, arms: [usize; 2]) -> bool {
+        if self.ssa_emission_is_active() {
+            return false;
+        }
+        let mut assigned = Vec::new();
+        for arm in arms {
+            let Some(block) = self.pcode.blocks.get(arm) else {
+                return false;
+            };
+            let end = self
+                .block_terminator_index(block)
+                .unwrap_or(block.ops.len());
+            let Some((_, op)) = self.last_register_redefinition_before(block, end, output) else {
+                return false;
+            };
+            // A read of the merge makes a zero the initial value of the
+            // variable the other arm assigns.
+            if self.register_redefinition_is_zero(block, end, op) {
+                return false;
+            }
+            let key = op
+                .output
+                .as_ref()
+                .map(|written| MaterializedVarnodeKey::new(written, op));
+            match key.and_then(|key| self.materialized_vns.get(&key)) {
+                Some(name) => assigned.push(name),
+                None if self
+                    .lowered_block_stmts_cache
+                    .contains_key(&self.pcode_block_idx(arm)) =>
+                {
+                    return true;
+                }
+                // Its statement takes the name of what reads it.
+                None => {}
+            }
+        }
+        matches!(assigned[..], [one, other] if one != other)
+    }
+
     fn synthesize_explicit_merge_select(
         &mut self,
         merge_block_idx: usize,
@@ -757,7 +806,10 @@ impl<'a> PreviewBuilder<'a> {
                     return None;
                 };
 
-                if self.condition_is_stale_after(&cond, &[pred_idx_a, pred_idx_b]) {
+                let arms = [pred_idx_a, pred_idx_b];
+                if self.condition_is_stale_after(&cond, &arms)
+                    && !self.arms_share_no_variable(output, arms)
+                {
                     return None;
                 }
 
