@@ -781,7 +781,11 @@ pub fn dispatch_uefi_call(
             if bus.read_phys_bytes(rdx, &mut guid).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
+            const MAX_NVRAM_VALUE_BYTES: usize = 1024 * 1024;
             let data_size = r9 as usize;
+            if data_size > MAX_NVRAM_VALUE_BYTES {
+                return EFI_INVALID_PARAMETER;
+            }
             let data_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
             let mut data = vec![0u8; data_size];
             if data_size > 0 && bus.read_phys_bytes(data_ptr, &mut data).is_err() {
@@ -903,10 +907,17 @@ pub fn dispatch_uefi_call(
             }
         }
         UefiServiceId::BlockIoWriteBlocks => {
+            const MAX_BLOCK_IO_BYTES: usize = 16 * 1024 * 1024;
             let buf_addr = bus.read_phys_u64(rsp.wrapping_add(0x28));
             let len = r9 as usize;
+            if len == 0 || !len.is_multiple_of(512) {
+                return crate::system::boot::uefi_services::EFI_BAD_BUFFER_SIZE;
+            }
+            if len > MAX_BLOCK_IO_BYTES {
+                return EFI_INVALID_PARAMETER;
+            }
             let mut data = vec![0u8; len];
-            if len > 0 && bus.read_phys_bytes(buf_addr, &mut data).is_err() {
+            if bus.read_phys_bytes(buf_addr, &mut data).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
             fw.block_write(rdx as u32, r8, &data)
@@ -3296,5 +3307,69 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         bus.map_ram(0, 0x40_0000).unwrap();
         let loaded = load_pe32_plus_image(&mut bus, &img, 0x10_0000).unwrap();
         assert_eq!(loaded.entry_point, 0x10_0100);
+    }
+
+    #[test]
+    fn uefi_set_variable_and_block_write_reject_oversized_buffers_without_oom() {
+        use crate::system::boot::uefi_services::EFI_BAD_BUFFER_SIZE;
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let (_env, mut fw) = install_uefi_dispatch_env(
+            &mut bus,
+            0xE1000,
+            0xE0000,
+            0x20_0000,
+            0x10_0000,
+            GopMode::default_1024x768(0xE000_0000),
+        )
+        .unwrap();
+
+        let name: Vec<u8> = "Var\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bus.write_phys_bytes(0x19_0000, &name).unwrap();
+        bus.write_phys_bytes(0x19_0100, &[0u8; 16]).unwrap();
+
+        // SetVariable with huge data_size fails cleanly before allocating.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsSetVariable,
+                0x19_0000,
+                0x19_0100,
+                0,
+                usize::MAX as u64,
+                0x18_0000,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+
+        // BlockIoWriteBlocks rejects unaligned/zero and oversized lengths before allocating.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BlockIoWriteBlocks,
+                0,
+                1,
+                0,
+                513,
+                0x18_0000,
+            ),
+            EFI_BAD_BUFFER_SIZE
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BlockIoWriteBlocks,
+                0,
+                1,
+                0,
+                (usize::MAX & !511) as u64,
+                0x18_0000,
+            ),
+            EFI_INVALID_PARAMETER
+        );
     }
 }
