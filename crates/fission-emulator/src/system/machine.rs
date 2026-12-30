@@ -240,6 +240,13 @@ impl PcMachine {
     ) -> Result<(Self, ModernDeviceIds, UefiInstalledEnv, UefiFirmware), BusError> {
         let mut m = Self::new(ram_bytes)?;
         m.cpuid.logical_cpus = cpu_count.clamp(1, 255) as u8;
+        if ram_bytes >= 0xE1000 {
+            m.acpi_layout = Some(install_acpi_tables(
+                &mut m.bus,
+                0xE0000,
+                cpu_count.clamp(1, 16) as u8,
+            )?);
+        }
         let fw_cfg = m.attach_fw_cfg(FwCfgDevice::new(ram_bytes, cpu_count))?;
         let ahci = m.attach_ahci(Box::new(MemoryDisk::new(disk_sectors)), 10)?;
         let nvme = m.attach_nvme(Box::new(MemoryDisk::new(disk_sectors)), 11)?;
@@ -318,8 +325,25 @@ mod tests {
         let (mut m, ids, uefi_env, uefi_fw) =
             PcMachine::standard_modern(0x80_0000, 2, 128).unwrap();
         let _ = (ids, uefi_fw);
-        // ACPI tables + UEFI SystemTable.
-        assert!(m.acpi_layout.is_some());
+        // ACPI tables + MADT must match requested cpu_count (2) + UEFI SystemTable.
+        let acpi = m.acpi_layout.expect("ACPI layout present");
+        let madt_len = m.bus.read_phys_u32(acpi.madt + 4) as usize;
+        let mut madt = vec![0u8; madt_len];
+        m.bus.read_phys_bytes(acpi.madt, &mut madt).unwrap();
+        let mut off = 44usize;
+        let mut lapic_entries = 0u16;
+        while off + 2 <= madt.len() {
+            let ty = madt[off];
+            let elen = madt[off + 1] as usize;
+            if elen == 0 {
+                break;
+            }
+            if ty == 0 {
+                lapic_entries += 1;
+            }
+            off += elen;
+        }
+        assert_eq!(lapic_entries, 2);
         assert_eq!(
             m.bus.read_phys_u64(uefi_env.system_table),
             crate::system::boot::EFI_SYSTEM_TABLE_SIG
