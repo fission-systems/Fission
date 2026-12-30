@@ -129,21 +129,25 @@ fn frv_sethi_and_setlo_in_one_packet_write_a_half_each() {
     );
 }
 
-/// Of two branches in a packet the first one taken decides; one not taken leaves the other.
+/// Of two branches in a packet the first one taken decides, one not taken leaves the other, and
+/// the slot between them runs either way.
 #[test]
 fn frv_first_taken_branch_of_a_packet_wins() {
     for (flags, expected) in [(4, 1), (0, 0)] {
         let mut emu = frv_machine(&[
             frv::setlos(EXIT as u16, 10),
-            frv::packed(frv::beq(2)),
+            frv::packed(frv::beq(3)),
+            frv::packed(frv::setlos(7, 9)),
             frv::jmpl(false, 10),
             frv::setlos(1, 8),
             frv::jmpl(false, 10),
         ]);
         emu.write_register_u64("icc0", flags).unwrap();
         emu.write_register_u64("gr8", 0).unwrap();
+        emu.write_register_u64("gr9", 0).unwrap();
         run(&mut emu);
-        assert_eq!(read(&mut emu, "gr8"), expected, "icc0={flags}");
+        let registers = (read(&mut emu, "gr8"), read(&mut emu, "gr9"));
+        assert_eq!(registers, (expected, 7), "icc0={flags}");
     }
 }
 
@@ -245,16 +249,18 @@ fn m32r_skip_on_condition_cancels_the_other_slot() {
     }
 }
 
-/// Both write queues drain in slot order, as in the GNU simulator.
+/// Both slots read the old value of a register they both write, and the second write stays: the
+/// write queues drain in slot order, as in the GNU simulator.
 #[test]
 fn m32r_second_slot_wins_a_register_both_write() {
     let mut emu = m32r_machine(&[
-        0x1182, 0x9183, // mv r1,r2 || mv r1,r3
+        0x01a2, 0x81a3, // add r1,r2 || add r1,r3
         0x1fce, 0x7000, // jmp lr -> nop
     ]);
+    emu.write_register_u64("r1", 10).unwrap();
     emu.write_register_u64("r2", 2).unwrap();
     emu.write_register_u64("r3", 3).unwrap();
     emu.write_register_u64("lr", EXIT).unwrap();
     run(&mut emu);
-    assert_eq!(read(&mut emu, "r1"), 3);
+    assert_eq!(read(&mut emu, "r1"), 13);
 }
