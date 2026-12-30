@@ -349,14 +349,13 @@ impl OsEnvironment for SystemEnv {
                 Ok(HleResult::Continue)
             }
             "xrstor" | "xrstor64" | "xrstors" | "xrstors64" => {
+                // Per Intel SDM Vol. 1 §13.8, `XRSTOR` restores component state selected by
+                // `xstate_bv` in the header (`[addr + 512]`); it must never overwrite `XCR0`,
+                // which is controlled solely by `XSETBV`.
                 let addr = arg(0);
-                let ram = emu.state.ram_space();
-                if let Ok(hdr) = emu.state.read_space(ram, addr + 512, 8) {
-                    let bv = u64::from_le_bytes([
-                        hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7],
-                    ]);
-                    let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-                    m.cpu.xcr0 = (bv & 0x07) | 1;
+                if let Some(hdr_addr) = addr.checked_add(512) {
+                    let ram = emu.state.ram_space();
+                    let _ = emu.state.read_space(ram, hdr_addr, 8);
                 }
                 Ok(HleResult::Continue)
             }
@@ -732,6 +731,22 @@ mod tests {
         let xstate_bv = u64::from_le_bytes(hdr.try_into().unwrap());
         assert_eq!(xstate_bv, 0x3);
         assert_eq!(emu.metrics.unhandled_userops.len(), 0);
+
+        // XRSTOR64 from a zeroed buffer (`xstate_bv == 0`) must NOT clear XCR0.SSE/AVX.
+        #[rustfmt::skip]
+        let xrstor_zero_code: &[u8] = &[
+            0x31, 0xC9,                                     // xor ecx, ecx
+            0xB8, 0x07, 0x00, 0x00, 0x00,                   // mov eax, 7 (x87|SSE|AVX)
+            0x31, 0xD2,                                     // xor edx, edx
+            0x0F, 0x01, 0xD1,                               // xsetbv
+            0xBB, 0x00, 0x10, 0x30, 0x00,                   // mov ebx, 0x301000 (zeroed XSAVE area)
+            0x48, 0x0F, 0xAE, 0x2B,                         // xrstor64 [rbx]
+            0x0F, 0x01, 0xD0,                               // xgetbv
+        ];
+        let (mut emu2, shared2) = run_x64_kernel_snippet(xrstor_zero_code);
+        assert_eq!(shared2.lock().unwrap().cpu.xcr0, 0x7);
+        assert_eq!(emu2.read_register_u64("RAX").unwrap(), 0x7);
+        assert_eq!(emu2.metrics.unhandled_userops.len(), 0);
     }
 
     #[test]
