@@ -8,6 +8,8 @@ use anyhow::Result;
 use crate::core::Emulator;
 use crate::system::boot::{UefiFirmware, UefiServiceId, dispatch_uefi_call};
 use crate::system::devices::{AcpiPmDevice, Ps2Controller};
+#[cfg(feature = "jit")]
+use crate::system::jit::JitSession;
 use crate::system::machine::PcMachine;
 use crate::system::x86::{InterruptRegs, deliver_interrupt, rflags};
 
@@ -17,6 +19,7 @@ pub struct SystemRunStats {
     pub instructions: u64,
     pub interrupts_delivered: u64,
     pub uefi_calls: u64,
+    pub jit_blocks_run: u64,
     pub triple_faulted: bool,
     pub powered_off: bool,
     pub reset_requested: bool,
@@ -24,11 +27,14 @@ pub struct SystemRunStats {
 }
 
 /// System-mode driver stepping an [`Emulator`] with synchronized [`PcMachine`]
-/// timers, IRQ delivery, optional UEFI Win64 trap dispatch, and power/reset handling.
+/// timers, IRQ delivery, optional UEFI Win64 trap dispatch, optional JIT
+/// acceleration (`--features jit`), and power/reset handling.
 pub struct SystemRunner {
     pub machine: Arc<Mutex<PcMachine>>,
     pub cycles_per_instruction: u64,
     pub uefi: Option<Arc<Mutex<UefiFirmware>>>,
+    #[cfg(feature = "jit")]
+    pub jit: Option<Arc<Mutex<JitSession>>>,
 }
 
 impl SystemRunner {
@@ -37,11 +43,19 @@ impl SystemRunner {
             machine,
             cycles_per_instruction: 1000,
             uefi: None,
+            #[cfg(feature = "jit")]
+            jit: None,
         }
     }
 
     pub fn with_uefi(mut self, fw: Arc<Mutex<UefiFirmware>>) -> Self {
         self.uefi = Some(fw);
+        self
+    }
+
+    #[cfg(feature = "jit")]
+    pub fn with_jit(mut self, session: Arc<Mutex<JitSession>>) -> Self {
+        self.jit = Some(session);
         self
     }
 
@@ -212,11 +226,69 @@ impl SystemRunner {
                         .halted = true;
                     stats.instructions = stats.instructions.saturating_add(1);
                 } else {
-                    let keep_going = emu.step_single_instruction()?;
-                    stats.instructions = stats.instructions.saturating_add(1);
-                    self.sync_control_regs(emu);
-                    if !keep_going {
-                        break;
+                    #[cfg(feature = "jit")]
+                    let ran_jit = if let Some(jit_arc) = &self.jit
+                        && JitSession::can_accelerate(
+                            emu.shadow_mode == crate::observe::ShadowMode::Off,
+                            emu.observers.is_empty(),
+                        )
+                        && emu.state.system_ram.is_none()
+                    {
+                        let mut session = jit_arc.lock().expect("JitSession lock poisoned");
+                        let hot = session.record_hit(emu.pc);
+                        if hot
+                            && let Ok(bytes) = emu.state.read_space_readonly(ram, emu.pc, 15)
+                            && let Ok((ops, len, _)) = emu
+                                .sleigh
+                                .decode_and_lift_with_context_override(&bytes, emu.pc, None)
+                            && len > 0
+                            && !ops.iter().any(|op| {
+                                matches!(
+                                    op.opcode,
+                                    fission_pcode_ir::ir::PcodeOpcode::Branch
+                                        | fission_pcode_ir::ir::PcodeOpcode::CBranch
+                                        | fission_pcode_ir::ir::PcodeOpcode::BranchInd
+                                        | fission_pcode_ir::ir::PcodeOpcode::Return
+                                        | fission_pcode_ir::ir::PcodeOpcode::Call
+                                        | fission_pcode_ir::ir::PcodeOpcode::CallInd
+                                        | fission_pcode_ir::ir::PcodeOpcode::CallOther
+                                        | fission_pcode_ir::ir::PcodeOpcode::Load
+                                        | fission_pcode_ir::ir::PcodeOpcode::Store
+                                )
+                            })
+                        {
+                            let fallthrough = emu.pc.wrapping_add(len);
+                            if let Ok(next_pc) = session.execute_block_hybrid(
+                                &mut emu.state,
+                                emu.pc,
+                                &ops,
+                                fallthrough,
+                                1024,
+                            ) {
+                                emu.pc = next_pc;
+                                stats.instructions = stats.instructions.saturating_add(1);
+                                stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
+                                self.sync_control_regs(emu);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    #[cfg(not(feature = "jit"))]
+                    let ran_jit = false;
+
+                    if !ran_jit {
+                        let keep_going = emu.step_single_instruction()?;
+                        stats.instructions = stats.instructions.saturating_add(1);
+                        self.sync_control_regs(emu);
+                        if !keep_going {
+                            break;
+                        }
                     }
                 }
             }
@@ -369,6 +441,8 @@ mod tests {
             machine: Arc::clone(&shared),
             cycles_per_instruction: 1,
             uefi: None,
+            #[cfg(feature = "jit")]
+            jit: None,
         };
         let stats = runner.run(&mut emu, 64).unwrap();
         assert!(
@@ -723,5 +797,69 @@ mod tests {
         let mut m = shared.lock().unwrap();
         assert_eq!(m.bus.read_phys_u64(0x12_1020), env.gop_protocol);
         assert_eq!(m.bus.read_phys_u64(0x12_2000), 0x20_0000);
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn system_runner_with_jit_matches_interpreter_on_x64_loop() {
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        // Real x86-64 loop computing sum of arithmetic updates then ACPI S5 poweroff:
+        //   mov eax, 10
+        //   mov ebx, 7
+        //   mov ecx, 5
+        // loop:
+        //   add rax, rbx
+        //   xor rax, 3
+        //   dec rcx
+        //   jnz loop
+        //   mov dx, 0x604; mov ax, 0x2000; out dx, ax; hlt
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB8, 0x0A, 0x00, 0x00, 0x00, // mov eax, 10
+            0xBB, 0x07, 0x00, 0x00, 0x00, // mov ebx, 7
+            0xB9, 0x05, 0x00, 0x00, 0x00, // mov ecx, 5
+            // loop @ +15:
+            0x48, 0x01, 0xD8,             // add rax, rbx
+            0x48, 0x83, 0xF0, 0x03,       // xor rax, 3
+            0x48, 0xFF, 0xC9,             // dec rcx
+            0x75, 0xF4,                   // jnz -12 (back to +15)
+            0x66, 0xBA, 0x04, 0x06,       // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,       // mov ax, 0x2000
+            0x66, 0xEF,                   // out dx, ax
+            0xF4,                         // hlt
+        ];
+
+        // 1) Pure interpreter baseline.
+        let (mut emu_interp, sh_interp) = make_emu(code);
+        let stats_interp = SystemRunner::new(Arc::clone(&sh_interp))
+            .run(&mut emu_interp, 128)
+            .unwrap();
+        assert!(stats_interp.powered_off);
+        assert_eq!(stats_interp.jit_blocks_run, 0);
+
+        // 2) JIT-accelerated run (hot_threshold = 2 promotes loop body on iteration 2).
+        let (mut emu_jit, sh_jit) = make_emu(code);
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu_jit.state, 128 * 1024, 2).unwrap(),
+        ));
+        let stats_jit = SystemRunner::new(Arc::clone(&sh_jit))
+            .with_jit(Arc::clone(&session))
+            .run(&mut emu_jit, 128)
+            .unwrap();
+        assert!(stats_jit.powered_off);
+        assert!(
+            stats_jit.jit_blocks_run > 0,
+            "expected SystemRunner to execute hot x86-64 instructions via JIT"
+        );
+        assert_eq!(
+            emu_jit.read_register_u64("RAX").unwrap(),
+            emu_interp.read_register_u64("RAX").unwrap()
+        );
+        assert_eq!(
+            emu_jit.read_register_u64("RCX").unwrap(),
+            emu_interp.read_register_u64("RCX").unwrap()
+        );
     }
 }
