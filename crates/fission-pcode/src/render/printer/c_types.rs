@@ -420,6 +420,27 @@ impl Printed {
         self
     }
 
+    /// For a cast to `ty`, which an unsigned load has to fill with zeros. Up to
+    /// a register's width the cast may be the lift's own (a 32-bit write clears
+    /// the rest of a 64-bit register), and the declared pointee knows better;
+    /// no write reaches past one, so a wider cast is there to do it.
+    pub(super) fn zero_filled_for(mut self, ty: &NirType, node: &HirExpr) -> Self {
+        let wide = matches!(ty, NirType::Int { bits, signed: false } if *bits > 64);
+        let (HirExpr::Load { ty: tag, .. }
+        | HirExpr::Index { elem_ty: tag, .. }
+        | HirExpr::FieldAccess { ty: tag, .. }) = node
+        else {
+            return self;
+        };
+        if wide
+            && matches!(tag, NirType::Int { signed: false, .. })
+            && let Some(value) = &mut self.scalar
+        {
+            value.sign = Some(false);
+        }
+        self
+    }
+
     /// For a consumer that reads more bits than the value has: C has to extend
     /// it the way the IR does.
     pub(super) fn for_widening(self) -> Self {

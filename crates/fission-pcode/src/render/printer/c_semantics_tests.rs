@@ -299,6 +299,37 @@ fn a_signed_load_overrides_the_declared_pointee_and_an_unsigned_one_does_not() {
     assert_eq!(load_through(true, false), "w = *p;");
 }
 
+/// A cast past a register's width is no by-product of a register write: the
+/// half of a pair loaded through a `long long *` once became `(unsigned
+/// __int128)*p`, whose sign filled the other half.
+#[test]
+fn an_unsigned_load_fills_a_cast_wider_than_a_register_with_zeros() {
+    let cast = |pointee_signed, load_signed, to: NirType| {
+        let load = HirExpr::Load {
+            ptr: Box::new(var("p")),
+            ty: int(64, load_signed),
+        };
+        let value = HirExpr::Cast {
+            ty: to.clone(),
+            expr: Box::new(load),
+        };
+        let pointer = NirType::Ptr(Box::new(int(64, pointee_signed)));
+        printed(&[("p", pointer), ("w", to)], assign("w", value))
+    };
+    let wide = |signed| int(128, signed);
+    assert_eq!(
+        cast(true, false, wide(false)),
+        "w = (unsigned __int128)(unsigned long long)*p;"
+    );
+    assert_eq!(
+        cast(false, false, wide(false)),
+        "w = (unsigned __int128)*p;"
+    );
+    // A signed cast extends the sign, and so does a signed load.
+    assert_eq!(cast(true, false, wide(true)), "w = (__int128)*p;");
+    assert_eq!(cast(true, true, wide(false)), "w = (unsigned __int128)*p;");
+}
+
 /// Where C's result has bits the node does not, the node's own tag says how to
 /// extend the truncated value, whatever the operands are.
 #[test]

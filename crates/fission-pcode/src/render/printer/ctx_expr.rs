@@ -323,7 +323,9 @@ fn print_demanded(
                     NirType::Int { bits, .. } => Some(*bits),
                     _ => None,
                 };
-                let inner = print_demanded(expr, demand, depth + 1, ctx).extended_by(expr);
+                let inner = print_demanded(expr, demand, depth + 1, ctx)
+                    .extended_by(expr)
+                    .zero_filled_for(ty, expr);
                 // A widening, or a conversion to a float or a pointer, reads
                 // the operand by its C type.
                 let inner = match (ty, inner.scalar) {

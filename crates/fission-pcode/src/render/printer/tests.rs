@@ -1909,6 +1909,14 @@ fn a_widened_unsigned_constant_is_not_spelled_as_a_negative_number() {
             },
             "(undefined32)0xffffffffffffffffULL",
         ),
+        // The dividend of `cqo; idiv` with a constant in rax.
+        (
+            NirType::Int {
+                bits: 128,
+                signed: true,
+            },
+            "(__int128)-1",
+        ),
     ] {
         let expr = cast(&ty);
         assert_eq!(print_expr_prec(&expr, 0, 0), expected);

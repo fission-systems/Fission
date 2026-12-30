@@ -7,7 +7,8 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 /// The literal of an unsigned 64-bit constant with bit 63 set under a cast to a
-/// type wider than 64 bits. Spelled `-1`, C would widen it by its sign.
+/// type wider than 64 bits. Spelled `-1`, C would widen it by its sign. That is
+/// what a cast to a signed type asks for (`INT_SEXT`), so it gets no literal.
 pub(super) fn widened_constant_literal(to: &NirType, expr: &HirExpr) -> Option<String> {
     let HirExpr::Const(
         value,
@@ -19,8 +20,9 @@ pub(super) fn widened_constant_literal(to: &NirType, expr: &HirExpr) -> Option<S
     else {
         return None;
     };
+    let zero_extends = !matches!(to, NirType::Int { signed: true, .. });
     let wider = type_byte_size(to).is_some_and(|size| size > 8);
-    (*value < 0 && wider).then(|| format!("0x{:x}ULL", *value as u64))
+    (*value < 0 && wider && zero_extends).then(|| format!("0x{:x}ULL", *value as u64))
 }
 
 /// The type a relational operand is read at: its own HIR type, or for a bare
