@@ -60,7 +60,7 @@ These were merged into `main` between #3215 and #3374 and gave a guest wrong res
 | `XSAVE`, `XRSTOR`, `XCR0` and AVX state (#3321, #3356, #3363) | `XSAVE` stored a header and zeroes in place of the registers, and `XRSTOR` restored nothing | Not advertised; the instructions raise `#UD` |
 | More than one processor (#3317) | The other processors got start-up messages and ran nothing | An error from the loader; a start-up message stops the run |
 | Changing the processor mode while running, and 32-bit and PAE paging | The decoder changed, but code outside 64-bit mode ran without segment bases and limits | The run stops |
-| 32-bit interrupts that change the privilege level (#3374) | `IRETD` to ring 3 went on without a look at the descriptors, and an interrupt from ring 3 stayed on the stack of ring 3 | The run stops. The rest of 32-bit delivery is here, with the checks of gates and segments that it lacked (`tests/integration/system_x86/flat32.rs`, of which no test passed on `main`) |
+| 32-bit interrupts that change the privilege level (#3374) | `IRETD` to ring 3 went on without a look at the descriptors, and an interrupt from ring 3 stayed on the stack of ring 3 | The run stops. The rest of 32-bit delivery is here, with the checks of gates and segments that it lacked (`tests/integration/system_x86/flat32.rs`; seven of its eight tests were run on `main`, and none passed) |
 
 ## Next, when a guest needs it
 
