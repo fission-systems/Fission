@@ -165,6 +165,7 @@ pub fn find_esp(disk: &dyn BlockBackend) -> Result<GptPartition, EspError> {
 /// Read-only FAT32 volume of a partition.
 #[derive(Clone, Copy, Debug)]
 pub struct Fat32Volume {
+    /// First sector of the active FAT.
     fat_lba: u64,
     data_lba: u64,
     sectors_per_cluster: u32,
@@ -222,6 +223,7 @@ impl Fat32Volume {
         let fat_size_16 = u16::from_le_bytes(field(&bpb, 22));
         let total_sectors = u32::from_le_bytes(field(&bpb, 32));
         let fat_size = u32::from_le_bytes(field(&bpb, 36));
+        let ext_flags = u16::from_le_bytes(field(&bpb, 40));
         let root_cluster = u32::from_le_bytes(field(&bpb, 44));
         if fat_size_16 != 0 {
             return Err(EspError::BadFat32("FAT12 or FAT16 volume"));
@@ -232,6 +234,16 @@ impl Fat32Volume {
             || fat_size == 0
         {
             return Err(EspError::BadFat32("unsupported BPB geometry"));
+        }
+        // With mirroring off (bit 7), only the FAT that bits 0..=3 name is kept
+        // up to date.
+        let active_fat = if ext_flags & 0x80 != 0 {
+            (ext_flags & 0x0F) as u8
+        } else {
+            0
+        };
+        if active_fat >= num_fats {
+            return Err(EspError::BadFat32("BPB_ExtFlags names a missing FAT"));
         }
 
         let before_data = u64::from(reserved_sectors) + u64::from(num_fats) * u64::from(fat_size);
@@ -246,7 +258,9 @@ impl Fat32Volume {
             .min(u64::from(fat_size) * 128 - 2)
             .min(FAT32_MAX_CLUSTERS) as u32;
         let volume = Self {
-            fat_lba: part_lba + u64::from(reserved_sectors),
+            fat_lba: part_lba
+                + u64::from(reserved_sectors)
+                + u64::from(active_fat) * u64::from(fat_size),
             data_lba: part_lba + before_data,
             sectors_per_cluster,
             cluster_count,
@@ -809,6 +823,44 @@ mod tests {
             set_fat(&mut disk, 6, next);
             let image = CountingDisk::new(disk);
             assert_eq!(read_all(&image, BOOTX64), Err(EspError::BadClusterChain));
+        }
+    }
+
+    /// With mirroring off, one FAT is kept up to date and the others are stale.
+    /// The first was read whatever `BPB_ExtFlags` said, and a file came back
+    /// with its clusters in an order it once had.
+    #[test]
+    fn the_active_fat_is_the_one_that_is_read() {
+        let file: Vec<u8> = (1..=3u8).flat_map(|n| [n; SECTOR_SIZE]).collect();
+        let mut disk = build_disk(&file, 1);
+        let fat = (ESP_LBA + 1) * SECTOR_SIZE;
+        let fat_bytes = cluster_offset(&disk, 2) - fat;
+        // A second FAT behind the first, which then goes on to say 6, 8, 7.
+        let second = disk[fat..fat + fat_bytes].to_vec();
+        disk.splice(fat + fat_bytes..fat + fat_bytes, second);
+        for (cluster, next) in [(6, 8), (8, 7), (7, 0x0FFF_FFFF)] {
+            set_fat(&mut disk, cluster, next);
+        }
+        let bpb = ESP_LBA * SECTOR_SIZE;
+        disk[bpb + 16] = 2;
+        let read = |ext_flags: u16| {
+            let mut disk = disk.clone();
+            put(&mut disk, bpb + 40, &ext_flags.to_le_bytes());
+            let disk = MemoryDisk::from_bytes(disk);
+            let volume = Fat32Volume::mount(&disk, ESP_LBA as u64)?;
+            volume.read_path(&disk, BOOTX64, u64::MAX)
+        };
+        let stale: Vec<u8> = [1, 3, 2]
+            .into_iter()
+            .flat_map(|n| [n; SECTOR_SIZE])
+            .collect();
+        assert_eq!(read(0x0081), Ok(file));
+        // The FAT number means nothing while the FATs are mirrored.
+        for ext_flags in [0x0000, 0x0001, 0x0080] {
+            assert_eq!(read(ext_flags), Ok(stale.clone()), "0x{ext_flags:04X}");
+        }
+        for ext_flags in [0x0082, 0x008F] {
+            assert!(matches!(read(ext_flags), Err(EspError::BadFat32(_))));
         }
     }
 
