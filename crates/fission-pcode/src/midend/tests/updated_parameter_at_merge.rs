@@ -17,6 +17,14 @@ fn render_arm(words: &[u32]) -> String {
     render_mlil_preview(&pcode, "merged", BASE, &options).expect("renders")
 }
 
+fn render_x86_64(code: &[u8]) -> String {
+    let pcode = lift_x86_64(code, BASE);
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.image_base = 0;
+    options.sections = vec![(BASE, BASE + 0x1000)];
+    render_mlil_preview(&pcode, "merged", BASE, &options).expect("renders")
+}
+
 /// Asserts that `update` (`x -= y;`) is a statement of `code` and that nothing
 /// prints `again`, the expression it computes, a second time.
 fn assert_updated_once(code: &str, update: &str, again: &str) {
@@ -257,33 +265,26 @@ fn an_ssa_plan_keeps_the_merges_of_updated_parameters() {
 /// `r`, and what the arm assigns after its `r` is not on it.
 #[test]
 fn an_update_in_one_arm_does_not_take_the_value_of_the_way_around_it() {
-    let pcode = lift_x86_64(
-        &[
-            0x41, 0x89, 0xf0, // mov    r8d, esi
-            0x31, 0xc9, // xor    ecx, ecx
-            0x31, 0xc0, // xor    eax, eax
-            0x09, 0xf8, // 1: or  eax, edi
-            0xf7, 0xc7, 0x08, 0x00, 0x00, 0x00, // test   edi, 8
-            0x74, 0x06, // je     2f
-            0x44, 0x09, 0xc0, // or     eax, r8d
-            0x41, 0x31, 0xf0, // xor    r8d, esi
-            0x01, 0xd0, // 2: add eax, edx
-            0x41, 0x89, 0xc1, // mov    r9d, eax
-            0x45, 0x31, 0xc1, // xor    r9d, r8d
-            0x85, 0xf6, // test   esi, esi
-            0x41, 0x0f, 0x4e, 0xc1, // cmovle eax, r9d
-            0x83, 0xc1, 0x01, // add    ecx, 1
-            0x83, 0xf9, 0x07, // cmp    ecx, 7
-            0x75, 0xda, // jne    1b
-            0x44, 0x31, 0xc0, // xor    eax, r8d
-            0xc3, // ret
-        ],
-        BASE,
-    );
-    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
-    options.image_base = 0;
-    options.sections = vec![(BASE, BASE + 0x1000)];
-    let code = render_mlil_preview(&pcode, "merged", BASE, &options).expect("renders");
+    let code = render_x86_64(&[
+        0x41, 0x89, 0xf0, // mov    r8d, esi
+        0x31, 0xc9, // xor    ecx, ecx
+        0x31, 0xc0, // xor    eax, eax
+        0x09, 0xf8, // 1: or  eax, edi
+        0xf7, 0xc7, 0x08, 0x00, 0x00, 0x00, // test   edi, 8
+        0x74, 0x06, // je     2f
+        0x44, 0x09, 0xc0, // or     eax, r8d
+        0x41, 0x31, 0xf0, // xor    r8d, esi
+        0x01, 0xd0, // 2: add eax, edx
+        0x41, 0x89, 0xc1, // mov    r9d, eax
+        0x45, 0x31, 0xc1, // xor    r9d, r8d
+        0x85, 0xf6, // test   esi, esi
+        0x41, 0x0f, 0x4e, 0xc1, // cmovle eax, r9d
+        0x83, 0xc1, 0x01, // add    ecx, 1
+        0x83, 0xf9, 0x07, // cmp    ecx, 7
+        0x75, 0xda, // jne    1b
+        0x44, 0x31, 0xc0, // xor    eax, r8d
+        0xc3, // ret
+    ]);
     let (before, arm) = code
         .split_once("if (param_1 & 8) {\n")
         .unwrap_or_else(|| panic!("no arm:\n{code}"));
@@ -293,5 +294,60 @@ fn an_update_in_one_arm_does_not_take_the_value_of_the_way_around_it() {
     assert!(
         before.contains(&format!("{value} = ")),
         "`{value}` is assigned on the way through the arm only:\n{code}"
+    );
+}
+
+/// `if (c < 5) { if ((a ^ c) < 20) c += 3; G = a; if (b & 7) b = 33; } else
+/// { if (b > 0) c += b; G = b; b = c; } return (c + b) * 17;`: the compiler puts
+/// `c + b` in `r0` on one guard and `c` on the other, then moves it to `c`. What
+/// the first guard skips past is `c + b` of before the move.
+#[test]
+fn a_value_kept_over_a_guard_is_not_computed_from_a_parameter_assigned_after_it() {
+    let code = render_arm(&[
+        0xe352_0004, // cmp   r2, #4
+        0xca00_000b, // bgt   1f
+        0xe022_3000, // eor   r3, r2, r0
+        0xe353_0013, // cmp   r3, #19
+        0xd282_2003, // addle r2, r2, #3
+        0xe301_3ec4, // movw  r3, #7876
+        0xe340_3003, // movt  r3, #3
+        0xe583_0000, // str   r0, [r3]
+        0xe311_0007, // tst   r1, #7
+        0x01a0_0001, // moveq r0, r1
+        0x13a0_0021, // movne r0, #33
+        0xe080_0002, // 2: add r0, r0, r2
+        0xe080_0200, // add   r0, r0, r0, lsl #4
+        0xe12f_ff1e, // bx    lr
+        0xe351_0000, // 1: cmp r1, #0
+        0xc082_0001, // addgt r0, r2, r1
+        0xd1a0_0002, // movle r0, r2
+        0xe301_3ec4, // movw  r3, #7876
+        0xe340_3003, // movt  r3, #3
+        0xe583_1000, // str   r1, [r3]
+        0xe1a0_2000, // mov   r2, r0
+        0xeaff_fff4, // b     2b
+    ]);
+    assert_computed_only_before(&code, "param_3 + param_2", "param_3 = param_1;");
+}
+
+/// `r = 0; if (r & 8) r = c; else r = a; if (a >= 2) r = a; return r;`: the
+/// copy of `a` is lowered without a variable, so a merge that is not selected
+/// has none to read, although the other arm assigns what the condition tests.
+#[test]
+fn a_merge_whose_arms_share_no_variable_reads_none_that_is_unassigned() {
+    let code = render_x86_64(&[
+        0x31, 0xc0, // xor    eax, eax
+        0xa8, 0x08, // test   al, 8
+        0x75, 0x04, // jne    1f
+        0x89, 0xf8, // mov    eax, edi
+        0xeb, 0x02, // jmp    2f
+        0x89, 0xd0, // 1: mov eax, edx
+        0x83, 0xff, 0x02, // 2: cmp edi, 2
+        0x0f, 0x43, 0xc7, // cmovae eax, edi
+        0xc3, // ret
+    ]);
+    assert!(
+        code.contains("param_1 >= 2 ? param_1 : ") && !code.contains("Var"),
+        "the merged value is read from a variable no way in assigns:\n{code}"
     );
 }

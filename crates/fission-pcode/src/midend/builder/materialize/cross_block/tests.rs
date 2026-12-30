@@ -1734,45 +1734,38 @@ fn diamond_writing_r0(second: Varnode) -> PcodeFunction {
     pcode_function(vec![b0, b1, b2, b3])
 }
 
-/// Only arms that are lowered and left the merged register in two variables, or
-/// one of them in none, need the merge to select a value itself.
+/// Arms share a variable once their last writes of the merged register are
+/// known to go to one, and share none once one of them is lowered without.
 #[test]
-fn arms_with_a_variable_each_or_none_share_no_variable() {
+fn arms_share_the_variable_both_of_them_assign() {
     let r0 = register(0x0, 8);
     let arms = [1, 2];
     let options = test_options();
     let pcode = diamond_writing_r0(register(0x10, 8));
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     let write = |arm: usize| MaterializedVarnodeKey::new(&r0, &pcode.blocks[arm].ops[0]);
-    assert!(
-        !builder.arms_share_no_variable(&r0, arms),
+    assert_eq!(
+        builder.arms_share_a_variable(&r0, arms),
+        None,
         "an arm that is not lowered yet takes the name of the merge"
     );
     builder
         .materialized_vns
         .insert(write(1), "first".to_string());
+    assert_eq!(builder.arms_share_a_variable(&r0, arms), None);
     builder
         .materialized_vns
         .insert(write(2), "first".to_string());
-    assert!(!builder.arms_share_no_variable(&r0, arms));
+    assert_eq!(builder.arms_share_a_variable(&r0, arms), Some(true));
     builder
         .materialized_vns
         .insert(write(2), "second".to_string());
-    assert!(builder.arms_share_no_variable(&r0, arms));
+    assert_eq!(builder.arms_share_a_variable(&r0, arms), Some(false));
     builder.materialized_vns.remove(&write(2));
     builder
         .lowered_block_stmts_cache
         .insert(2, std::rc::Rc::new(Vec::new()));
-    assert!(builder.arms_share_no_variable(&r0, arms));
-    builder.ssa_emission.storages.insert(SsaStorageKey {
-        space_id: r0.space_id,
-        offset: r0.offset,
-        size: r0.size,
-    });
-    assert!(
-        !builder.arms_share_no_variable(&r0, arms),
-        "an SSA plan has its own variable for the merge"
-    );
+    assert_eq!(builder.arms_share_a_variable(&r0, arms), Some(false));
 }
 
 /// A read of the merge makes a zero of one arm the initial value of the
@@ -1790,5 +1783,25 @@ fn an_arm_that_leaves_a_zero_needs_no_variable_of_its_own() {
     builder
         .lowered_block_stmts_cache
         .insert(2, std::rc::Rc::new(Vec::new()));
-    assert!(!builder.arms_share_no_variable(&r0, [1, 2]));
+    assert_eq!(builder.arms_share_a_variable(&r0, [1, 2]), None);
+}
+
+/// What a merge leaves in a register is observed where it reaches the caller,
+/// not where another register only takes a copy nothing reads.
+#[test]
+fn a_merged_value_that_is_only_copied_on_is_not_observed() {
+    let r0 = register(0x0, 8);
+    let options = test_options();
+    let mut pcode = diamond_writing_r0(register(0x10, 8));
+    let flag = register(0x62, 1);
+    let copy = op(
+        5,
+        PcodeOpcode::Copy,
+        Some(register(0x68, 1)),
+        vec![flag.clone()],
+    );
+    pcode.blocks[3].ops.insert(0, copy);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(builder.is_observed_from_block_head(3, &r0));
+    assert!(!builder.is_observed_from_block_head(3, &flag));
 }
