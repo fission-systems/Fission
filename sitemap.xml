@@ -329,6 +329,10 @@
          <lastmod>2026-12-30</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0044-opt-in-pcode-jit-engine/</loc>
+         <lastmod>2026-12-30</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
          <lastmod>2026-12-30</lastmod>
     </url>

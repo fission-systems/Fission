@@ -2015,6 +2015,10 @@
 <td><a href="0043-full-system-emulation-architecture/">0043</a></td>
 <td>Cleanroom, pure-Rust full-system x86 emulation inside <code>crates/fission-emulator/src/system/</code> over the single p-code interpreter engine, delivered in split PRs (Proposed, 2026-12-30)</td>
 </tr>
+<tr>
+<td><a href="0044-opt-in-pcode-jit-engine/">0044</a></td>
+<td>Opt-in, zero-dependency custom lightweight p-code → host JIT crate (<code>fission-jit</code>) reusing <code>fission-sleigh</code> as the frontend, Windows x86-64 first, hard-gated to <code>shadow_mode == Off &amp;&amp; observers.is_empty()</code> (Accepted, 2026-12-30; amends #1607)</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>
