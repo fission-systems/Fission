@@ -5,6 +5,7 @@
 //! Port Register Set starting at `OP + 0x400`, Doorbell Array at `0x1000`).
 
 use std::any::Any;
+use std::collections::VecDeque;
 
 use crate::system::bus::{IoDevice, IrqEvent, SystemBus};
 
@@ -23,16 +24,19 @@ const OP_CONFIG: u64 = OP_BASE + 0x38;
 const OP_PORTSC_BASE: u64 = OP_BASE + 0x400;
 
 const DB_HOST: u64 = 0x1000;
+const DB_SLOT1: u64 = 0x1004;
 
 const USBCMD_RUN: u32 = 1 << 0;
 const USBCMD_HCRST: u32 = 1 << 1;
 const USBSTS_HCH: u32 = 1 << 0;
 const USBSTS_EINT: u32 = 1 << 3;
 
+const TRB_NORMAL: u32 = 1;
 const TRB_ENABLE_SLOT: u32 = 9;
 const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_NOOP_CMD: u32 = 23;
+const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_CMD_COMPLETION: u32 = 33;
 
 const RTS_BASE: u64 = 0x2000;
@@ -71,6 +75,10 @@ pub struct XhciController {
     erdp: u64,
     ev_index: u32,
     ev_cycle: u32,
+    hid_ring: u64,
+    hid_cycle: u32,
+    hid_pending: bool,
+    hid_reports: VecDeque<[u8; 8]>,
     pending_irqs: Vec<IrqEvent>,
 }
 
@@ -97,8 +105,63 @@ impl XhciController {
             erdp: 0,
             ev_index: 0,
             ev_cycle: 1,
+            hid_ring: 0,
+            hid_cycle: 1,
+            hid_pending: false,
+            hid_reports: VecDeque::new(),
             pending_irqs: Vec::new(),
         }
+    }
+
+    /// Attach a Slot 1 interrupt-IN Transfer Ring carrying 8-byte USB HID Boot Keyboard reports.
+    pub fn attach_hid_transfer_ring(&mut self, ring_gpa: u64, cycle: u32) {
+        self.hid_ring = ring_gpa & !0x0F;
+        self.hid_cycle = cycle & 1;
+    }
+
+    /// Queue an 8-byte USB HID Boot Keyboard report (`[mods, reserved, key0..key5]`).
+    pub fn push_hid_key_report(&mut self, report: [u8; 8]) {
+        self.hid_reports.push_back(report);
+    }
+
+    /// Deliver queued USB HID Boot Keyboard reports to pending `TRB_NORMAL` descriptors
+    /// on Slot 1 EP1 and emit `TRB_TRANSFER_EVENT` completions on Interrupter 0.
+    pub fn process_hid_transfers(&mut self, bus: &mut SystemBus) -> usize {
+        if !self.hid_pending || (self.usbcmd & USBCMD_RUN) == 0 || self.hid_ring == 0 {
+            return 0;
+        }
+        self.hid_pending = false;
+        let mut ptr = self.hid_ring;
+        let mut delivered = 0usize;
+
+        while let Some(report) = self.hid_reports.front().copied() {
+            let control = bus.read_phys_u32(ptr + 12);
+            if (control & 1) != self.hid_cycle || ((control >> 10) & 0x3F) != TRB_NORMAL {
+                break;
+            }
+            let buf_gpa = bus.read_phys_u64(ptr);
+            let len = (bus.read_phys_u32(ptr + 8) & 0x1_FFFF).min(8) as usize;
+            if buf_gpa == 0 || len == 0 {
+                break;
+            }
+            if bus.write_phys_bytes(buf_gpa, &report[..len]).is_err() {
+                break;
+            }
+            let _ = self.hid_reports.pop_front();
+            let residue = (8usize.saturating_sub(len)) as u32;
+            self.post_event(bus, TRB_TRANSFER_EVENT, ptr, 1, 1, residue);
+            self.usbsts |= USBSTS_EINT;
+            if self.erstsz == 0 || (self.iman & IMAN_IE) != 0 {
+                self.pending_irqs.push(IrqEvent {
+                    line: self.irq_line,
+                    asserted: true,
+                });
+            }
+            ptr = ptr.wrapping_add(16);
+            delivered += 1;
+        }
+        self.hid_ring = ptr;
+        delivered
     }
 
     pub fn last_completion(&self) -> Option<(u32, u32)> {
@@ -127,7 +190,15 @@ impl XhciController {
         self.ev_cycle = 1;
     }
 
-    fn post_cmd_event(&mut self, bus: &mut SystemBus, cmd_trb_ptr: u64, slot_id: u32, cc: u32) {
+    fn post_event(
+        &mut self,
+        bus: &mut SystemBus,
+        trb_type: u32,
+        trb_ptr: u64,
+        slot_id: u32,
+        cc: u32,
+        status_lo: u32,
+    ) {
         if self.erstsz == 0 || self.erstba == 0 {
             return;
         }
@@ -138,9 +209,9 @@ impl XhciController {
         }
         let dst = ring_base + u64::from(self.ev_index) * 16;
         let mut trb = [0u8; 16];
-        trb[0..8].copy_from_slice(&cmd_trb_ptr.to_le_bytes());
-        trb[8..12].copy_from_slice(&(cc << 24).to_le_bytes());
-        let ctrl = (TRB_CMD_COMPLETION << 10) | (slot_id << 24) | (self.ev_cycle & 1);
+        trb[0..8].copy_from_slice(&trb_ptr.to_le_bytes());
+        trb[8..12].copy_from_slice(&((cc << 24) | (status_lo & 0x00FF_FFFF)).to_le_bytes());
+        let ctrl = (trb_type << 10) | (slot_id << 24) | (self.ev_cycle & 1);
         trb[12..16].copy_from_slice(&ctrl.to_le_bytes());
         let _ = bus.write_phys_bytes(dst, &trb);
 
@@ -150,6 +221,10 @@ impl XhciController {
             self.ev_cycle ^= 1;
         }
         self.iman |= IMAN_IP;
+    }
+
+    fn post_cmd_event(&mut self, bus: &mut SystemBus, cmd_trb_ptr: u64, slot_id: u32, cc: u32) {
+        self.post_event(bus, TRB_CMD_COMPLETION, cmd_trb_ptr, slot_id, cc, 0);
     }
 
     /// Execute queued Command Ring TRBs starting at `CRCR & !0x3F`.
@@ -307,6 +382,9 @@ impl XhciController {
             DB_HOST => {
                 self.cmd_pending = true;
             }
+            DB_SLOT1 => {
+                self.hid_pending = true;
+            }
             _ => {}
         }
     }
@@ -413,5 +491,45 @@ mod tests {
         let mut m = PcMachine::new(0x40_0000).unwrap();
         assert!(m.attach_xhci(14).is_ok());
         assert_eq!(m.bus.read_phys_u32(XHCI_DEFAULT_BASE), 0x0110_0020);
+    }
+
+    #[test]
+    fn xhci_hid_keyboard_transfer_ring_delivers_report_and_event() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_0000).unwrap();
+        let mut xhci = XhciController::new(14);
+
+        let erst = 0x2000u64;
+        let ev_ring = 0x3000u64;
+        let tx_ring = 0x4000u64;
+        let kbd_buf = 0x5000u64;
+        bus.write_phys_u64(erst, ev_ring);
+        bus.write_phys_u32(erst + 8, 4);
+        xhci.mmio_write(IR0_ERSTSZ, 4, 1);
+        xhci.mmio_write(IR0_ERSTBA_LO, 8, erst);
+        xhci.mmio_write(IR0_IMAN, 4, u64::from(IMAN_IE));
+        xhci.mmio_write(OP_USBCMD, 4, u64::from(USBCMD_RUN));
+
+        // Queue one TRB_NORMAL receiving 8 bytes into `kbd_buf`.
+        bus.write_phys_u64(tx_ring, kbd_buf);
+        bus.write_phys_u32(tx_ring + 8, 8);
+        bus.write_phys_u32(tx_ring + 12, (TRB_NORMAL << 10) | 1);
+        xhci.attach_hid_transfer_ring(tx_ring, 1);
+
+        // Press 'A' (HID usage 0x04) with Left Shift (mod 0x02).
+        let report = [0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
+        xhci.push_hid_key_report(report);
+        xhci.mmio_write(DB_SLOT1, 4, 1);
+        assert_eq!(xhci.process_hid_transfers(&mut bus), 1);
+
+        let mut got = [0u8; 8];
+        bus.read_phys_bytes(kbd_buf, &mut got).unwrap();
+        assert_eq!(got, report);
+        assert_eq!(bus.read_phys_u64(ev_ring), tx_ring);
+        assert_eq!(
+            bus.read_phys_u32(ev_ring + 12),
+            (TRB_TRANSFER_EVENT << 10) | (1 << 24) | 1
+        );
+        assert_eq!(xhci.poll_irqs().len(), 1);
     }
 }
