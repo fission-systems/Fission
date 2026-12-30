@@ -16,6 +16,7 @@ mod cfg_snapshot_fixture;
 mod decode_differential;
 mod encode;
 mod implicit_state_operands;
+mod instruction_form;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
 mod subtable_context_effects;

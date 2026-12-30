@@ -57,9 +57,12 @@ pub(crate) fn precompute_walk_facts(compiled: &CompiledFrontend) {
     }
 }
 mod walker;
+mod witness;
 
 pub use feature_audit::{audit_sla_template_features, SlaTemplateFeatureAudit};
 pub use template_eval::{FlowEmitOptions, RuntimeFlowOverride};
+pub(crate) use witness::witness;
+pub use witness::{Base, Witness};
 
 use context::*;
 use display::*;
