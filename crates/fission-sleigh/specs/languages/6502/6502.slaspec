@@ -24,10 +24,12 @@ define token opbyte (8)
 define token data8 (8)
    imm8		= (0,7)
    rel		= (0,7) signed
+   imm8all	= (0,7)
 ;
 
 define token data (16)
 	imm16 = (0,15)
+	imm16lo = (0,7)
 ;
 
 macro popSR() {
@@ -46,7 +48,7 @@ macro pushSR() {
 	local ccr:1 = 0xff;
 	ccr[7,1] = N;
 	ccr[6,1] = V;
-	ccr[4,1] = B;
+	# bit 4 (B) stays set: only PHP and BRK push the status.
 	ccr[3,1] = D;
 	ccr[2,1] = I;
 	ccr[1,1] = Z;
@@ -60,13 +62,78 @@ macro resultFlags(value) {
 	N = (value s< 0);
 }
 
-macro subtraction_flags1(register, operand, result) {
-	local complement_register = ~register;
-	
-	V = ( ((register & ~operand & ~result) | (complement_register & operand & result)) & 0b10000000 ) != 0;
-	N = (result s< 0);
-	Z = (result == 0);
-	C = ( ((complement_register & operand) | (operand & result) | (result & complement_register)) & 0b10000000 ) != 0;
+# fission: mos6502-family
+# Decimal mode follows the algorithms of B. Clark, "Decimal Mode" (6502.org).
+# The NMOS part takes Z from the binary sum and N/V from the sum before the high
+# digit is corrected; the 65C02 takes N and Z from the decimal result.
+macro addWithCarry(operand) {
+	local a:1 = A;
+	local m:1 = operand;
+	local carryIn:1 = C;
+	local sum:2 = zext(a) + zext(m) + zext(carryIn);
+	local bin:1 = sum:1;
+	V = ((~(a ^ m)) & (a ^ bin) & 0x80) != 0;
+	C = sum > 0xff;
+	A = bin;
+	resultFlags(bin);
+	if (D == 0) goto <done>;
+	local lo:2 = zext(a & 0x0f) + zext(m & 0x0f) + zext(carryIn);
+	if (lo < 0x0a) goto <low_ok>;
+	lo = ((lo + 0x06) & 0x0f) + 0x10;
+	<low_ok>
+	local total:2 = zext(a & 0xf0) + zext(m & 0xf0) + lo;
+	local mid:1 = total:1;
+	V = ((~(a ^ m)) & (a ^ mid) & 0x80) != 0;
+@ifndef CMOS
+	N = (mid s< 0);
+@endif
+	if (total < 0xa0) goto <high_ok>;
+	total = total + 0x60;
+	<high_ok>
+	C = total > 0xff;
+	local dec:1 = total:1;
+	A = dec;
+@ifdef CMOS
+	resultFlags(dec);
+@endif
+	<done>
+}
+
+# C is "no borrow". The NMOS part takes all flags from the binary difference.
+macro subtractWithBorrow(operand) {
+	local a:1 = A;
+	local m:1 = operand;
+	local carryIn:1 = C;
+	local diff:2 = zext(a) - zext(m) - zext(carryIn == 0);
+	local bin:1 = diff:1;
+	V = ((a ^ m) & (a ^ bin) & 0x80) != 0;
+	C = (diff & 0xff00) == 0;
+	A = bin;
+	resultFlags(bin);
+	if (D == 0) goto <done>;
+	local lo:2 = zext(a & 0x0f) - zext(m & 0x0f) - zext(carryIn == 0);
+@ifdef CMOS
+	local total:2 = diff;
+	if (total s>= 0) goto <high_ok>;
+	total = total - 0x60;
+	<high_ok>
+	if (lo s>= 0) goto <low_ok>;
+	total = total - 0x06;
+	<low_ok>
+	local dec:1 = total:1;
+	A = dec;
+	resultFlags(dec);
+@else
+	if (lo s>= 0) goto <low_ok>;
+	lo = ((lo - 0x06) & 0x0f) - 0x10;
+	<low_ok>
+	local total:2 = zext(a & 0xf0) - zext(m & 0xf0) + lo;
+	if (total s>= 0) goto <high_ok>;
+	total = total - 0x60;
+	<high_ok>
+	A = total:1;
+@endif
+	<done>
 }
 
 
@@ -92,9 +159,10 @@ OP1: imm16,X    is bbb=7 & X; imm16		{ tmp:2 = imm16 + zext(X); export *:1 tmp; 
 # Absolute Indexed Y
 OP1: imm16,Y    is bbb=6 & Y; imm16		{ tmp:2 = imm16 + zext(Y); export *:1 tmp; }
 # Indirect X
-OP1: (imm8,X)   is bbb=0 & X; imm8		{ addr:2 = zext(imm8 + X); tmp:2 = *:2 addr; export *:1 tmp; }
+OP1: (imm8,X)   is bbb=0 & X; imm8		{ lowAt:1 = imm8 + X; highAt:1 = lowAt + 1; lowPtr:2 = zext(lowAt); highPtr:2 = zext(highAt); low:1 = *:1 lowPtr; high:1 = *:1 highPtr; tmp:2 = (zext(high) << 8) | zext(low); export *:1 tmp; }
 # Indirect Y
 OP1: (imm8),Y   is bbb=4 & Y; imm8		{ addr:2 = imm8; tmp:2 = *:2 addr; tmp = tmp + zext(Y); export *:1 tmp; }
+OP1: (imm8),Y   is bbb=4 & Y; imm8 & imm8all=0xff	{ lowAt:2 = 0xff; highAt:2 = 0; low:1 = *:1 lowAt; high:1 = *:1 highAt; tmp:2 = (zext(high) << 8) | zext(low); tmp = tmp + zext(Y); export *:1 tmp; }
 
 # Immediate
 OP2: "#"imm8    is bbb=0; imm8			{ tmp:1 = imm8; export tmp; }
@@ -119,6 +187,10 @@ OP2LD: imm16,Y  is bbb=7 & Y; imm16		{ tmp:2 = imm16 + zext(Y); export *:1 tmp; 
 ADDR8:  imm8    is imm8		{ export *:1 imm8; }
 ADDR16: imm16   is imm16   	{ export *:1 imm16; }
 ADDRI:  (imm16)   is imm16    { tmp:2 = imm16; export *:2 tmp; }
+@ifndef CMOS
+# NMOS: the high byte of a pointer at $xxFF is read from the start of the same page.
+ADDRI:  (imm16)   is imm16 & imm16lo=0xff { lowAt:2 = imm16; highAt:2 = imm16 & 0xff00; low:1 = *:1 lowAt; high:1 = *:1 highAt; tmp:2 = (zext(high) << 8) | zext(low); export tmp; }
+@endif
 
 
 # Instructions
@@ -126,15 +198,7 @@ ADDRI:  (imm16)   is imm16    { tmp:2 = imm16; export *:2 tmp; }
 
 :ADC OP1     is (cc=1 & aaa=3) ... & OP1
 {
-	local op1 = OP1;
-	local tmpC = C;
-	
-	C = carry(A, op1);
-	
-	A = A + op1 + tmpC;
-
-	resultFlags(A);
-	V = C;
+	addWithCarry(OP1);
 }
 
 :AND OP1     is (cc=1 & aaa=1) ... & OP1
@@ -192,11 +256,15 @@ ADDRI:  (imm16)   is imm16    { tmp:2 = imm16; export *:2 tmp; }
 
 :BRK   is op=0x00
 {
-	*:2 (SP - 1) = inst_next;
+	# BRK skips a signature byte: the pushed address is its own plus 2.
+	*:2 (SP - 1) = inst_next + 1;
 	SP = SP - 2;
 	B = 1;
 	pushSR();
 	I = 1;
+@ifdef CMOS
+	D = 0;
+@endif
 	local target:2 = 0xFFFE;
 	goto [*:2 target];
 }
@@ -313,7 +381,9 @@ ADDRI:  (imm16)   is imm16    { tmp:2 = imm16; export *:2 tmp; }
 
 :JSR   ADDR16    is op=0x20; ADDR16
 {
-	*:2 (SP-1) = inst_next;
+	# The pushed address is that of the last byte of JSR; RTS adds one.
+	local ret:2 = inst_next - 1;
+	*:2 (SP-1) = ret;
 	SP=SP-2; 
 	call ADDR16;
 }
@@ -417,21 +487,14 @@ ADDRI:  (imm16)   is imm16    { tmp:2 = imm16; export *:2 tmp; }
 	SP = SP+1;
 	tmp:2 = *:2 SP;
 	SP = SP+1;
+	tmp = tmp + 1;
 	
 	return [tmp];
 }
 
 :SBC OP1     is (cc=1 & aaa=7) ... & OP1
 {
-	local op1 = OP1;
-	local result = A - op1 - !C;
-	
-	subtraction_flags1(A, op1, result);
-	A = result;	
-	
-	# resultFlags(tmp);
-	# C = ((A <= op1) * C) | (A < op1);
-	# A = tmp;
+	subtractWithBorrow(OP1);
 }
 
 :SEC     is op=0x38

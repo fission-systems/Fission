@@ -166,6 +166,26 @@ impl CallingConvention for Nec78k0Cc {
     }
 }
 
+/// MOS 6502 / WDC 65C02 convention (`6502.cspec`).
+pub struct Mos6502Cc;
+impl CallingConvention for Mos6502Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
 /// Hudson Soft HuC6280 convention (`huc6280.cspec`).
 pub struct Huc6280Cc;
 impl CallingConvention for Huc6280Cc {

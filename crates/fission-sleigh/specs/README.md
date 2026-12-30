@@ -190,6 +190,7 @@ and logged here.
 | 2026-12-29 | `Loongarch/*` (4) | `fnmadd`/`fnmsub` and `vf`/`xvf` forms leave a NaN result unnegated; control: no digest outside these 4 moved | `apply_loongarch_fnmadd_nan.py` |
 | 2026-12-30 | `STM8/STM8_{large,medium}`, `HCS08/{HC05,HC08,HCS08}`, `8051/{8051,80251,80390,cip-51,mx51}` | STM8 SBC carry, SUBW H, JRH/JRNH, indexed and indirect JP/CALL; HC08 BGE, CPHX direct, DAA, TPA; MCS-51 MOVX @Ri page from P2 direct 0x81 as SP and direct 0-7 as R0-R7. `HC05`, `80251`, `80390`, `cip-51` and `mx51` change only because lines moved (the unchanged source with blank lines at the same places gives the same digests); control: unchanged source reproduced all ten pinned digests first | `apply_stm8_carry_halfcarry_indirect_flow.py`, `apply_hcs08_branch_compare_adjust.py`, `apply_mcs51_movx_page.py` |
 | 2026-12-30 | `Atmel/avr8`, `Atmel/avr8e`, `Atmel/avr8eind`, `Atmel/avr8xmega` | AVR8 return addresses are big-endian in data memory; `H` is computed; `ADIW` V uses the old pair; `LDS`/`STS` of the SPL, SPH and SREG data addresses reach them; `FMUL`/`FMULS`/`FMULSU` compute (and lose the `fracmul` name); `ELPM` decodes with a 2-byte PC, so `codebyte` is 3 bytes wide; control: the unchanged source reproduced the four pinned digests first, and only these four include the edited file | `apply_avr8_flags_stack_and_fmul.py` |
+| 2026-12-30 | `6502/6502`, `6502/65c02`, `65816/65816`, `HuC6280/huc6280` | MOS 6502 family: ADC/SBC carry, overflow and decimal mode; JSR/RTS return address; TSB/TRB and BIT #imm flags; NMOS pointer wraps; 65816 compare carry, XBA, long and absolute jump targets, program bank, pushed M/X; control: unchanged source reproduced all four pinned digests first | #3306 |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -884,6 +885,19 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   the one-byte-SP builds (MCS51, CIP51, 80390), direct address 0x81 is the `SP` register and direct
   addresses 0-7 are `R0`-`R7` (register bank 0).
   Re-apply with `scripts/sleigh/apply_mcs51_movx_page.py`.
+- `6502/`, `65816/658xx*.sinc` and `HuC6280/huc6280.slaspec`
+  (`scripts/sleigh/apply_mos6502_family.py`): upstream's 6502 `ADC` dropped the carry-in from
+  C and copied C into V, `SBC` left C inverted, and `JSR` pushed the next instruction's
+  address. Now C/V follow the manual, decimal mode is modelled (NMOS and 65C02 flags; the
+  algorithms of B. Clark, "Decimal Mode"), `JSR`/`RTS` use the pushed `PC+2`, `PHP`/`BRK` push
+  B, NMOS `JMP ($xxFF)` and zero-page pointers at `$FF` wrap, and 65C02 `TSB`/`TRB`/`BIT #`
+  set the documented flags. The 65816 compares set carry unsigned, `XBA` swaps, direct
+  `JMP`/`JML`/`JSR`/`JSL` branch to a constant target (not the offset of a temporary), and
+  `PHP` pushes M/X as decoded. A native `PLP`/`RTI` that changes M or X still calls the
+  unmodelled `unknown_native_status_pull`: the decoder cannot follow it. Evidence: cc65's
+  `sim65` for 6502/65C02 arithmetic, the WDC manual for the rest; the HuC6280's V flag in
+  decimal mode and the 65816 were not checked against a simulator.
+  Tests: `crates/fission-emulator/tests/integration/mos6502_semantics.rs`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

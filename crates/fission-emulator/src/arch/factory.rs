@@ -117,6 +117,8 @@ impl ArchInfo {
                 ArchInfo::dalvik(ArchInfo::dalvik_language_id(s).expect("checked"))
             }
             s if s.starts_with("65816:LE:16") => ArchInfo::w65816(),
+            s if s.starts_with("6502:LE:16") => ArchInfo::mos6502("6502:LE:16:default"),
+            s if s.starts_with("65C02:LE:16") => ArchInfo::mos6502("65C02:LE:16:default"),
             s if s.starts_with("HD6301:BE:16") => ArchInfo::m6800("HD6301:BE:16:default"),
             s if s.starts_with("MC6800:BE:16") => ArchInfo::m6800("MC6800:BE:16:default"),
             s if s.starts_with("MC6801:BE:16") => ArchInfo::m6800("MC6801:BE:16:default"),

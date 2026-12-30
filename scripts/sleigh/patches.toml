@@ -45,6 +45,14 @@ path = "crates/fission-sleigh/specs/languages"
 rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
 path = "crates/fission-sleigh/specs/languages"
 
+[series.imported.65816]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
+[series.imported.HuC6280]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
 [[patch]]
 id = "aarch64_w_dest_zero_extend"
 form = "in-out"
@@ -471,3 +479,8 @@ args = ["8051/8051_main.sinc"]
 id = "avr8_flags_stack_and_fmul"
 form = "in-place"
 args = ["Atmel/avr8.sinc"]
+
+[[patch]]
+id = "mos6502_family"
+form = "in-place"
+args = ["6502", "65816", "HuC6280"]

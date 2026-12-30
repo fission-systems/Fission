@@ -72,6 +72,7 @@ mod m68k_linux;
 mod mcu8_semantics;
 mod metrics_unit;
 mod mini_dynlink_closure;
+mod mos6502_semantics;
 mod observe_coverage;
 mod observe_indirect;
 mod parisc_linux;

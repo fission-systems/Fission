@@ -132,6 +132,34 @@ ABY: "$"^abs16^",Y" is abs16 { local a:2 = abs16 + zext(Y); export *:1 a; }
 DST: is tmode=0 { export A; }
 DST: "(X)," is tmode=1 { local a:2 = 0x2000 + zext(X); export *:1 a; }
 
+# fission: mos6502-family
+# Decimal mode, as on the 65C02 it extends: A, C, N and Z from the BCD result.
+# V keeps the binary overflow computed above.
+macro addDecimal(d, s, carryIn, res) {
+  local lo:2 = zext(d & 0x0f) + zext(s & 0x0f) + zext(carryIn);
+  if (lo < 0x0a) goto <low_ok>;
+  lo = ((lo + 0x06) & 0x0f) + 0x10;
+  <low_ok>
+  local total:2 = zext(d & 0xf0) + zext(s & 0xf0) + lo;
+  if (total < 0xa0) goto <high_ok>;
+  total = total + 0x60;
+  <high_ok>
+  C = total > 0xff;
+  res = total:1;
+}
+
+macro subtractDecimal(d, s, carryIn, res) {
+  local lo:2 = zext(d & 0x0f) - zext(s & 0x0f) - zext(carryIn == 0);
+  local total:2 = zext(d) - zext(s) - zext(carryIn == 0);
+  if (total s>= 0) goto <high_ok>;
+  total = total - 0x60;
+  <high_ok>
+  if (lo s>= 0) goto <low_ok>;
+  total = total - 0x06;
+  <low_ok>
+  res = total:1;
+}
+
 ################################################################
 # Group 1
 ################################################################
@@ -141,10 +169,14 @@ DST: "(X)," is tmode=1 { local a:2 = 0x2000 + zext(X); export *:1 a; }
 :EOR DST^OP1 is DST & ((cc=1 & aaa=2) ... & OP1) { local s = OP1; DST = DST ^ s; setNZ(DST); T = 0; }
 :ADC DST^OP1 is DST & ((cc=1 & aaa=3) ... & OP1) {
   local s = OP1; local d = DST;
-  local r:2 = zext(d) + zext(s) + zext(C);
+  local carryIn:1 = C;
+  local r:2 = zext(d) + zext(s) + zext(carryIn);
   local res:1 = r:1;
   V = ((~(d ^ s)) & (d ^ res) & 0x80) != 0;
   C = r > 0xff;
+  if (D == 0) goto <binary>;
+  addDecimal(d, s, carryIn, res);
+  <binary>
   DST = res; setNZ(res); T = 0;
 }
 :STA OP1 is (cc=1 & aaa=4 & bbb!=2) ... & OP1 { OP1 = A; T = 0; }
@@ -152,10 +184,14 @@ DST: "(X)," is tmode=1 { local a:2 = 0x2000 + zext(X); export *:1 a; }
 :CMP OP1 is (cc=1 & aaa=6) ... & OP1 { local s = OP1; local r = A - s; C = A >= s; setNZ(r); T = 0; }
 :SBC DST^OP1 is DST & ((cc=1 & aaa=7) ... & OP1) {
   local s = OP1; local d = DST;
-  local r:2 = zext(d) - zext(s) - zext(!C);
+  local carryIn:1 = C;
+  local r:2 = zext(d) - zext(s) - zext(!carryIn);
   local res:1 = r:1;
   V = ((d ^ s) & (d ^ res) & 0x80) != 0;
   C = (r & 0xff00) == 0;
+  if (D == 0) goto <binary>;
+  subtractDecimal(d, s, carryIn, res);
+  <binary>
   DST = res; setNZ(res); T = 0;
 }
 
@@ -164,10 +200,14 @@ DST: "(X)," is tmode=1 { local a:2 = 0x2000 + zext(X); export *:1 a; }
 :EOR DST^ZPI is DST & (op=0x52; ZPI) { local s = ZPI; DST = DST ^ s; setNZ(DST); T = 0; }
 :ADC DST^ZPI is DST & (op=0x72; ZPI) {
   local s = ZPI; local d = DST;
-  local r:2 = zext(d) + zext(s) + zext(C);
+  local carryIn:1 = C;
+  local r:2 = zext(d) + zext(s) + zext(carryIn);
   local res:1 = r:1;
   V = ((~(d ^ s)) & (d ^ res) & 0x80) != 0;
   C = r > 0xff;
+  if (D == 0) goto <binary>;
+  addDecimal(d, s, carryIn, res);
+  <binary>
   DST = res; setNZ(res); T = 0;
 }
 :STA ZPI is op=0x92; ZPI { ZPI = A; T = 0; }
@@ -175,10 +215,14 @@ DST: "(X)," is tmode=1 { local a:2 = 0x2000 + zext(X); export *:1 a; }
 :CMP ZPI is op=0xD2; ZPI { local s = ZPI; local r = A - s; C = A >= s; setNZ(r); T = 0; }
 :SBC DST^ZPI is DST & (op=0xF2; ZPI) {
   local s = ZPI; local d = DST;
-  local r:2 = zext(d) - zext(s) - zext(!C);
+  local carryIn:1 = C;
+  local r:2 = zext(d) - zext(s) - zext(!carryIn);
   local res:1 = r:1;
   V = ((d ^ s) & (d ^ res) & 0x80) != 0;
   C = (r & 0xff00) == 0;
+  if (D == 0) goto <binary>;
+  subtractDecimal(d, s, carryIn, res);
+  <binary>
   DST = res; setNZ(res); T = 0;
 }
 
@@ -330,7 +374,7 @@ BITMASK: is bitnum { local m:1 = 1 << bitnum; export m; }
 :PHA is op=0x48 { push1(A); T = 0; }
 :PHX is op=0xDA { push1(X); T = 0; }
 :PHY is op=0x5A { push1(Y); T = 0; }
-:PHP is op=0x08 { T = 0; local p:1 = 0; packP(p); push1(p); }
+:PHP is op=0x08 { T = 0; local p:1 = 0; packP(p); p = p | 0x10; push1(p); }
 :PLA is op=0x68 { pull1(A); setNZ(A); T = 0; }
 :PLX is op=0xFA { pull1(X); setNZ(X); T = 0; }
 :PLY is op=0x7A { pull1(Y); setNZ(Y); T = 0; }

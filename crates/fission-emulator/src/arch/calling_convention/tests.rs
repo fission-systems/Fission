@@ -162,7 +162,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 118] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 119] = [
             (&LoongArch32Cc, &[]),
             (&Sparc64Cc, &[]),
             (&Sparc32Cc, &[]),
@@ -239,6 +239,7 @@ mod killed_by_call_tests {
             (&Z8002Cc, &[]),
             (&Nec78k0Cc, &[]),
             (&Huc6280Cc, &[]),
+            (&Mos6502Cc, &[]),
             (&St7Cc, &[]),
             (&Melps740Cc, &[]),
             (&Stm8Cc, &[]),
@@ -581,6 +582,14 @@ mod cspec_parity_tests {
                 "78K0S:LE:16:default",
             ),
             (ArchInfo::huc6280(), "HuC6280:LE:16:default"),
+            (
+                ArchInfo::mos6502("6502:LE:16:default"),
+                "6502:LE:16:default",
+            ),
+            (
+                ArchInfo::mos6502("65C02:LE:16:default"),
+                "65C02:LE:16:default",
+            ),
             (ArchInfo::st7("ST7:BE:16:default"), "ST7:BE:16:default"),
             (ArchInfo::st7("ST72:BE:16:default"), "ST72:BE:16:default"),
             (

@@ -498,6 +498,32 @@ impl ArchInfo {
         }
     }
 
+    /// MOS 6502 and WDC 65C02.
+    pub fn mos6502(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "P", "PC", "SP", "S", "SH", "N", "V", "B", "D", "I", "Z", "C",
+            ],
+            cc: Box::new(Mos6502Cc),
+        }
+    }
+
+    /// The reset stack pointer of a processor whose stack lives in a fixed page,
+    /// where no OS image's stack address applies.
+    pub(crate) fn fixed_stack_reset(&self) -> Option<u64> {
+        // The 6502 stack is page 1; only its low byte is a register.
+        (self.name.starts_with("6502:") || self.name.starts_with("65C02:")).then_some(0x01ff)
+    }
+
     /// Hudson Soft HuC6280 (PC Engine / TurboGrafx-16).
     pub fn huc6280() -> Self {
         Self {

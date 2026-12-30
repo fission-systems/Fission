@@ -390,6 +390,8 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
 /// stays unanswered (an error under `UnansweredUseropPolicy::Fail`) until its
 /// own semantics are modeled.
 ///
+/// - HuC6280 `setClockLow`/`setClockHigh`/`st0`-`st2`: no machine state the
+///   program can observe here.
 /// - EVM `stop`: `STOP` lifts to `stop(); return [0:4];`. The userop is a
 ///   marker with no operands and no output; the termination is the `return`
 ///   that follows it, so there is nothing for the userop itself to do.
@@ -398,6 +400,14 @@ fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str, inputs: &[u
         return true;
     }
     if name == "stop" && emu.arch.name.starts_with("EVM:") {
+        emu.callother_result = 0;
+        return true;
+    }
+    // CSL/CSH change only the clock speed, which is not modelled. ST0/1/2 write
+    // the video display controller, a device the emulator does not have.
+    if emu.arch.name.starts_with("HuC6280:")
+        && matches!(name, "setClockLow" | "setClockHigh" | "st0" | "st1" | "st2")
+    {
         emu.callother_result = 0;
         return true;
     }
