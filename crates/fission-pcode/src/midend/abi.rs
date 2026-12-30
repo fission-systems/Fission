@@ -212,6 +212,8 @@ impl AbiState {
 
     pub(crate) fn param_slot_for_varnode(&self, vn: &Varnode) -> Option<usize> {
         if !self.is_64bit
+            && !(self.abi == CallingConvention::X86_32
+                && !self.effective_param_offsets().is_empty())
             && !matches!(
                 self.abi,
                 CallingConvention::Arm32
@@ -247,6 +249,8 @@ impl AbiState {
 
     pub(crate) fn param_slot_for_name(&self, name: &str) -> Option<usize> {
         if !self.is_64bit
+            && !(self.abi == CallingConvention::X86_32
+                && !self.effective_param_offsets().is_empty())
             && !matches!(
                 self.abi,
                 CallingConvention::Arm32

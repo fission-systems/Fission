@@ -76,7 +76,7 @@ fn any_graph_run_as_jumps_is_the_graph() {
     for round in 0..1_500 {
         let cfg = random_graph(&mut rng, 2 + round % 8);
         cyclic += usize::from(!cfg.is_loop_free());
-        let cert = all_gotos(&cfg);
+        let cert = all_gotos(&cfg, cfg.n());
         let stmts = emitted(&cfg, &cert);
         assert_eq!(check(&cfg, &tables(&cfg), &cert, &stmts), Ok(()), "{cfg:?}");
         assert!(follows(&cfg, &stmts, 24), "{} for {cfg:?}", shape(&stmts));
@@ -89,7 +89,7 @@ fn any_graph_run_as_jumps_is_the_graph() {
 fn a_run_tells_wrong_statements_from_the_graphs() {
     let terms = vec![Term::Cond(1, 2), Term::Br(3), Term::Br(3), Term::Ret];
     let cfg = Cfg::whole(terms, vec![0]).expect("admitted");
-    let good = emitted(&cfg, &all_gotos(&cfg));
+    let good = emitted(&cfg, &all_gotos(&cfg, cfg.n()));
     assert_eq!(
         shape(&good),
         "0 if(goto 1 | goto 2) L1: 1 goto 3 L2: 2 goto 3 L3: 3 return"
@@ -170,10 +170,10 @@ fn a_sequence_has_two_regions_or_more() {
 #[test]
 fn as_jumps_a_region_is_one_flat_list() {
     let cfg = whole(&[Term::Br(1), Term::Br(2), Term::Ret]);
-    let cert = all_gotos(&cfg);
+    let cert = all_gotos(&cfg, cfg.n());
     assert_eq!(cert[0].canon(), "S(G0>0,G1>2,R2)");
     // One block is no sequence.
-    assert_eq!(all_gotos(&whole(&[Term::Ret]))[0].canon(), "R0");
+    assert_eq!(all_gotos(&whole(&[Term::Ret]), 1)[0].canon(), "R0");
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn a_region_may_not_run_into_the_next_entry() {
 fn as_jumps_a_later_entry_is_a_region_of_its_own() {
     let terms = vec![Term::Cond(1, 2), Term::Br(3), Term::Br(0), Term::Ret];
     let cfg = Cfg::whole(terms, vec![0, 2, 1]).expect("admitted");
-    let cert = all_gotos(&cfg);
+    let cert = all_gotos(&cfg, cfg.n());
     let stmts = emitted(&cfg, &cert);
     assert_eq!(
         shape(&stmts),
@@ -533,6 +533,26 @@ fn a_sequence_of_nothing_is_refused() {
         let error = check(&cfg, &tables(&cfg), &cert, &[]).expect_err("nothing");
         assert_eq!(error.clause, Clause::Malformed, "{error:?}");
     }
+}
+
+#[test]
+fn a_short_sequence_is_not_printed() {
+    let cfg = whole(&[Term::Ret]);
+    let refused = |items| {
+        let cert = [Rc::new(Region::Sequence(items))];
+        materialize(&cfg, &cert, &tables(&cfg)).expect_err("a short sequence")
+    };
+    assert_eq!(refused(vec![returns(0)]), EmitError::SequenceOfOne);
+    assert_eq!(refused(vec![]), EmitError::EmptySequence);
+}
+
+#[test]
+fn a_loop_that_goes_on_nowhere_is_not_printed() {
+    let (cfg, cert) = endless(After::Goto(9));
+    let refused = materialize(&cfg, from_ref(&cert), &tables(&cfg));
+    assert_eq!(refused, Err(EmitError::MissingBlock(9)));
+    let e = check(&cfg, &tables(&cfg), from_ref(&cert), &[]).expect_err("nowhere");
+    assert_eq!(e.clause, Clause::Malformed, "{e:?}");
 }
 
 /// A certificate without a test, and a loop that asks one.

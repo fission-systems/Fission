@@ -9,6 +9,4 @@ pub(crate) use manager::{
     RepeatMode, validate_nir_func,
 };
 pub(crate) use store::AnalysisStore;
-pub(crate) use structuring::{
-    EarlyReturnPass, IrreducibleReductionPass, OrphanGotoRepairPass, SeseStructuringPass,
-};
+pub(crate) use structuring::add_structuring_passes;

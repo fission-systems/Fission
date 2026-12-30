@@ -263,20 +263,9 @@ impl<'a> PreviewBuilder<'a> {
         recovered_args: Option<Vec<PreHirExpr>>,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        let created_trace = if self.active_trace_id.is_none() {
-            let trace_id = self.next_trace_id();
-            self.active_trace_id = Some(trace_id);
-            self.varnode_lowering_work = 0;
-            true
-        } else {
-            false
-        };
-        let result = self.lower_call_inner(op, recovered_args, visiting);
-        if created_trace {
-            self.last_trace_id = self.active_trace_id;
-            self.active_trace_id = None;
-        }
-        result
+        self.with_lowering_trace(true, |this| {
+            this.lower_call_inner(op, recovered_args, visiting)
+        })
     }
 
     fn lower_call_inner(

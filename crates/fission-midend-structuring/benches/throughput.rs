@@ -5,7 +5,7 @@
 //! Run with: `cargo bench --profile quick-release -p fission-midend-structuring --bench throughput`
 
 use fission_midend_core::ir::{NirType, StmtOrigin};
-use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirUnaryOp};
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
 use fission_midend_structuring::bdd::GuardBdds;
 use fission_midend_structuring::boolean;
 use fission_midend_structuring::cfg_analysis::DominanceFrontier;
@@ -14,12 +14,11 @@ use fission_midend_structuring::cfg_analysis::util::{
 };
 use fission_midend_structuring::fcs::check_view::check_view;
 use fission_midend_structuring::fcs::dispatch::{Original, Widths};
-use fission_midend_structuring::fcs::host::HostConfig;
 use fission_midend_structuring::fcs::planner::{self, Nodes};
 use fission_midend_structuring::fcs::seed::all_gotos;
 use fission_midend_structuring::fcs::view::{EdgeReturns, HostTables, HostTerm, rewrite};
 use fission_midend_structuring::fcs::{
-    CaseTable, Cfg, Outcome, Tables, Term, check, materialize, plan,
+    CaseTable, Cfg, Config, Outcome, Tables, Term, check, materialize, plan,
 };
 use fission_midend_structuring::{CfgAnalysis, CfgFactCache, DomTree, PostDomTree};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -228,7 +227,8 @@ fn crossing(n: usize) -> Vec<Term> {
         .collect()
 }
 
-/// FCS planning alone, as a host run configures it (Exact, with a budget).
+/// The exhaustive planner alone (Exact, with a budget), which the one-pass
+/// planner is measured against.
 /// `work` and the outcome are part of the line: they must not move when only
 /// the speed does.
 fn fcs_planning() {
@@ -239,7 +239,10 @@ fn fcs_planning() {
         ("dispatch", dispatch),
         ("crossing", crossing),
     ];
-    let config = HostConfig::default().fcs;
+    let config = Config {
+        exact_budget: Some(200_000),
+        ..Config::default()
+    };
     for (shape, terms) in shapes {
         for n in [4usize, 6, 8, 10, 12] {
             let cfg = Cfg::new(terms(n)).expect("an admitted graph");
@@ -321,7 +324,7 @@ fn fcs_checking() {
     for (shape, terms) in shapes {
         for n in sizes {
             let cfg = Cfg::new(terms(n)).expect("an admitted graph");
-            let (tables, cert) = (numbered_tables(&cfg), all_gotos(&cfg));
+            let (tables, cert) = (numbered_tables(&cfg), all_gotos(&cfg, cfg.n()));
             let stmts = materialize(&cfg, &cert, &tables).expect("emitted");
             assert_eq!(check(&cfg, &tables, &cert, &stmts), Ok(()));
             measure_for_a_while(&format!("fcs_emit_{shape}_n{n}"), || {
@@ -332,7 +335,8 @@ fn fcs_checking() {
             });
         }
     }
-    let (own, widths) = (EdgeReturns::new(), Widths::new());
+    fcs_views(&sizes);
+    let (own, widths) = (EdgeReturns::new(), Widths::from([("x".to_string(), 32)]));
     for n in sizes {
         let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
         let tables = host_tables(&cfg);
@@ -349,6 +353,135 @@ fn fcs_checking() {
         measure_for_a_while(&format!("fcs_check_view_n{n}"), || {
             let _ = black_box(check_view(black_box(from), &view));
         });
+    }
+}
+
+/// `tests` of `x` and then `returns` blocks that return. Each test assigns a
+/// variable that nothing reads.
+fn deciding(tests: Vec<(PreHirBinaryOp, usize, Term)>, returns: usize) -> (Cfg, HostTables) {
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let constant = |value: usize| PreHirExpr::Const(value as i64, u32_ty.clone());
+    let ways = tests.iter().map(|(_, _, way)| way.clone());
+    let ways = ways.chain((0..returns).map(|_| Term::Ret));
+    let cfg = Cfg::whole(ways.collect(), vec![0]).expect("an admitted graph");
+    let mut tables = host_tables(&cfg);
+    for (b, (op, value, _)) in tests.into_iter().enumerate() {
+        let test = PreHirExpr::Binary {
+            op,
+            lhs: Box::new(var("x")),
+            rhs: Box::new(constant(value)),
+            ty: NirType::Bool,
+        };
+        tables.terms[b] = Some(HostTerm::Cond(test, StmtOrigin::NONE));
+        tables.bodies[b].push(PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(format!("t{b}")),
+            rhs: constant(1),
+            origin: StmtOrigin::NONE,
+        });
+        tables.empty[b] = false;
+    }
+    (cfg, tables)
+}
+
+/// `n` blocks: comparisons, each asked when the one before it said no, and
+/// three `return`s. Block `b` asks `x op step * (b + 1)`.
+fn comparisons(n: usize, op: PreHirBinaryOp, step: usize) -> (Cfg, HostTables) {
+    let count = n - 3;
+    let next = |b: usize| if b + 1 < count { b + 1 } else { n - 1 };
+    let asked = |b: usize| (op, step * (b + 1), Term::Cond(count + b % 2, next(b)));
+    deciding((0..count).map(asked).collect(), 3)
+}
+
+/// A balanced tree of `x < k` that tells `n` values apart, a power of two.
+fn balanced(n: usize) -> (Cfg, HostTables) {
+    let count = n - 1;
+    let to = |b: usize| {
+        if b < count {
+            b
+        } else {
+            count + (b - count) % 2
+        }
+    };
+    let asked = |b: usize| {
+        let level = (b + 1).ilog2();
+        let place = b + 1 - (1 << level);
+        let middle = (2 * place + 1) * (n >> (level + 1));
+        let way = Term::Cond(to(2 * b + 1), to(2 * b + 2));
+        (PreHirBinaryOp::Lt, middle, way)
+    };
+    deciding((0..count).map(asked).collect(), 2)
+}
+
+/// `n` blocks: a loop of comparisons, each asked when the one before it said no
+/// and the last going back to the first, and one `return`. The head also has an
+/// `if` of copies, as a loop's back edge does.
+fn looped(n: usize) -> (Cfg, HostTables) {
+    let count = n - 1;
+    let asked = |b: usize| {
+        let way = Term::Cond(count, (b + 1) % count);
+        (PreHirBinaryOp::Eq, 100_003 * (b + 1), way)
+    };
+    let (cfg, mut tables) = deciding((0..count).map(asked).collect(), 1);
+    let copies = PreHirStmt::If {
+        cond: var("x"),
+        then_body: vec![tables.bodies[1][0].clone()].into(),
+        else_body: Default::default(),
+        origin: StmtOrigin::NONE,
+    };
+    tables.bodies[0].push(copies);
+    (cfg, tables)
+}
+
+/// The view with its check, and without.
+fn fcs_views(sizes: &[usize]) {
+    use PreHirBinaryOp::{Eq, Lt};
+    let (own, widths) = (EdgeReturns::new(), Widths::from([("x".to_string(), 32)]));
+    let joined = |n| {
+        let cfg = Cfg::new(diamonds(n)).expect("an admitted graph");
+        let tables = host_tables(&cfg);
+        (cfg, tables)
+    };
+    type Shape<'a> = (&'a str, &'a [usize], &'a dyn Fn(usize) -> (Cfg, HostTables));
+    // The first two are one `switch`: the longest row that may be, half of it and
+    // a quarter; and balanced trees. The rest is none at the first block: rows
+    // that are too much work, of values next to each other, of values far apart
+    // and of short ranges, a row of ranges too long to list, and a row that is a
+    // loop.
+    let shapes: [Shape; 8] = [
+        ("row", &[93, 183, 364], &|n| comparisons(n, Eq, 100_003)),
+        ("balanced", sizes, &balanced),
+        ("diamonds", sizes, &joined),
+        ("comparisons", sizes, &|n| comparisons(n, Eq, 1)),
+        ("sparse", sizes, &|n| comparisons(n, Eq, 100_003)),
+        ("short_ranges", sizes, &|n| comparisons(n, Lt, 5)),
+        ("ranges", sizes, &|n| comparisons(n, Lt, 100_003)),
+        ("looped", sizes, &looped),
+    ];
+    for (shape, sizes, function) in shapes {
+        for &n in sizes {
+            let (cfg, tables) = function(n);
+            let from = Original {
+                cfg: &cfg,
+                tables: &tables,
+                own: &own,
+                computes_only: &vec![true; cfg.n()],
+                widths: &widths,
+            };
+            let view = rewrite(from).expect("a view");
+            assert_eq!(check_view(from, &view), Ok(()));
+            let is_switch = view.tables.cases[0].is_some();
+            assert_eq!(is_switch, ["row", "balanced"].contains(&shape));
+            measure_for_a_while(&format!("fcs_view_rewrite_{shape}_n{n}"), || {
+                let _ = black_box(rewrite(black_box(from)));
+            });
+            measure_for_a_while(&format!("fcs_view_{shape}_n{n}"), || {
+                let view = rewrite(black_box(from)).expect("a view");
+                let _ = black_box(check_view(from, &view));
+            });
+        }
     }
 }
 
