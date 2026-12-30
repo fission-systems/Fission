@@ -39,6 +39,8 @@ fn privileged_instructions_fault_in_ring_3() {
         ("rep outsb", &[0xF3, 0x6E][..]),
     ] {
         let mut guest = Guest::new(&[]);
+        // Without it SYSEXIT faults in ring 0, too.
+        guest.machine().cpu.msrs.sysenter_cs = 0x10;
         guest.enter_user(code);
         for register in ["RCX", "RSI", "RDI"] {
             guest.set(register, USER);
