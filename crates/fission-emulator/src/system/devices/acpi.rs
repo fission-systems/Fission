@@ -97,6 +97,10 @@ pub fn install_acpi_tables(
     // PM_TMR_BLK = 0x608 (len 4)
     fadt[76..80].copy_from_slice(&u32::from(ACPI_PM_TIMER_PORT).to_le_bytes());
     fadt[91] = 4;
+    // CENTURY = CMOS register 0x32 (matching `CmosRtc::regs[0x32]`).
+    fadt[108] = 0x32;
+    // IAPC_BOOT_ARCH: bit 1 = 8042 PS/2 controller present (matching `Ps2Controller`).
+    fadt[109..111].copy_from_slice(&0x0002u16.to_le_bytes());
     // Flags: WBINVD (0) | RESET_REG_SUP (10)
     fadt[112..116].copy_from_slice(&((1u32 << 0) | (1u32 << 10)).to_le_bytes());
     // RESET_REG GAS (System I/O, 8-bit, port 0xCF9)
@@ -309,6 +313,11 @@ mod tests {
         assert_eq!(sum_bytes(&bus, layout.hpet, 56), 0);
         assert_eq!(sum_bytes(&bus, layout.dsdt, 48), 0);
         assert_eq!(bus.read_phys_u64(layout.fadt + 140), layout.dsdt);
+        let mut boot_arch = [0u8; 3];
+        bus.read_phys_bytes(layout.fadt + 108, &mut boot_arch)
+            .unwrap();
+        assert_eq!(boot_arch[0], 0x32); // CENTURY
+        assert_eq!(u16::from_le_bytes([boot_arch[1], boot_arch[2]]), 0x0002); // 8042 present
         assert_eq!(
             bus.read_phys_u64(layout.fadt + 176),
             u64::from(ACPI_PM1A_CNT_PORT)
