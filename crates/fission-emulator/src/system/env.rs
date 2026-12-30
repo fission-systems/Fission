@@ -85,6 +85,71 @@ impl SystemEnv {
     }
 }
 
+impl SystemEnv {
+    /// Recover the effective linear address of `LGDT m` / `LIDT m` (SLEIGH passes
+    /// the loaded qword `*:N Mem` rather than the pointer), then read the full
+    /// 6-byte (16/32-bit) or 10-byte (64-bit) pseudo-descriptor through `X86Mmu`
+    /// without re-entering `self.machine`'s mutex via `SystemBusRamAdapter`.
+    fn load_descriptor_table(&self, emu: &mut Emulator, arg0: u64, is_idt: bool) {
+        let ram = emu.state.ram_space();
+        let addr_opt = emu
+            .state
+            .read_space_readonly(ram, emu.pc, 15)
+            .ok()
+            .and_then(|bytes| {
+                let (ops, _, _) = emu
+                    .sleigh
+                    .decode_and_lift_with_context_override(&bytes, emu.pc, None)
+                    .ok()?;
+                let load_op = ops
+                    .iter()
+                    .find(|op| op.opcode == fission_pcode_ir::ir::PcodeOpcode::Load)?;
+                let addr_vn = load_op.inputs.get(1)?;
+                if addr_vn.is_constant {
+                    Some(addr_vn.offset)
+                } else {
+                    emu.state
+                        .read_space_u64(addr_vn.space_id, addr_vn.offset, addr_vn.size as usize)
+                        .ok()
+                }
+            });
+
+        let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+        let is_64 = m.cpu.mode() == crate::system::x86::X86Mode::Long64;
+        let len = if is_64 { 10 } else { 6 };
+        let rf = m.current_rflags;
+        let prev_pf = m.last_page_fault;
+        let mut desc = [0u8; 10];
+        let parsed = addr_opt
+            .filter(|&addr| m.read_virt_bytes(addr, &mut desc[..len], rf).is_ok())
+            .map(|_| {
+                let limit = u16::from_le_bytes([desc[0], desc[1]]);
+                let base = if is_64 {
+                    u64::from_le_bytes([
+                        desc[2], desc[3], desc[4], desc[5], desc[6], desc[7], desc[8], desc[9],
+                    ])
+                } else {
+                    u64::from(u32::from_le_bytes([desc[2], desc[3], desc[4], desc[5]]))
+                };
+                (limit, base)
+            });
+        // Peeking the pseudo-descriptor must never clobber an unrelated `#PF`.
+        m.last_page_fault = prev_pf;
+        let target = if is_idt {
+            &mut m.cpu.idtr
+        } else {
+            &mut m.cpu.gdtr
+        };
+        if let Some((limit, base)) = parsed {
+            target.limit = limit;
+            target.base = base;
+        } else {
+            target.limit = arg0 as u16;
+            target.base = arg0 >> 16;
+        }
+    }
+}
+
 impl OsEnvironment for SystemEnv {
     fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
         Ok(())
@@ -348,38 +413,20 @@ impl OsEnvironment for SystemEnv {
                 Ok(HleResult::Continue)
             }
             "GlobalDescriptorTableRegister" => {
-                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                 if input_vals.is_empty() {
+                    let m = self.machine.lock().expect("PcMachine lock poisoned");
                     emu.callother_result = m.cpu.gdtr.base;
                 } else {
-                    let addr = arg(0);
-                    let ram = emu.state.ram_space();
-                    if let Ok(desc) = emu.state.read_space(ram, addr, 10) {
-                        m.cpu.gdtr.limit = u16::from_le_bytes([desc[0], desc[1]]);
-                        m.cpu.gdtr.base = u64::from_le_bytes([
-                            desc[2], desc[3], desc[4], desc[5], desc[6], desc[7], desc[8], desc[9],
-                        ]);
-                    } else {
-                        m.cpu.gdtr.base = addr;
-                    }
+                    self.load_descriptor_table(emu, arg(0), false);
                 }
                 Ok(HleResult::Continue)
             }
             "InterruptDescriptorTableRegister" => {
-                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                 if input_vals.is_empty() {
+                    let m = self.machine.lock().expect("PcMachine lock poisoned");
                     emu.callother_result = m.cpu.idtr.base;
                 } else {
-                    let addr = arg(0);
-                    let ram = emu.state.ram_space();
-                    if let Ok(desc) = emu.state.read_space(ram, addr, 10) {
-                        m.cpu.idtr.limit = u16::from_le_bytes([desc[0], desc[1]]);
-                        m.cpu.idtr.base = u64::from_le_bytes([
-                            desc[2], desc[3], desc[4], desc[5], desc[6], desc[7], desc[8], desc[9],
-                        ]);
-                    } else {
-                        m.cpu.idtr.base = addr;
-                    }
+                    self.load_descriptor_table(emu, arg(0), true);
                 }
                 Ok(HleResult::Continue)
             }
@@ -391,13 +438,21 @@ impl OsEnvironment for SystemEnv {
                     let sel = arg(0) as u16;
                     let idx = u64::from(sel & !7);
                     let gdt_base = m.cpu.gdtr.base;
-                    if idx + 15 <= u64::from(m.cpu.gdtr.limit) {
-                        let lo = m.bus.read_phys_u64(gdt_base + idx);
-                        let hi = m.bus.read_phys_u64(gdt_base + idx + 8);
-                        let mut seg =
-                            crate::system::x86::SegmentDescriptor::parse_entry(lo).into_cache(sel);
-                        seg.base |= hi << 32;
-                        m.cpu.tr = seg;
+                    let rf = m.current_rflags;
+                    if idx + 15 <= u64::from(m.cpu.gdtr.limit)
+                        && let Some(entry_addr) = gdt_base.checked_add(idx)
+                    {
+                        let mut raw = [0u8; 16];
+                        if m.read_virt_bytes(entry_addr, &mut raw, rf).is_ok() {
+                            let lo = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+                            let hi = u64::from_le_bytes(raw[8..16].try_into().unwrap());
+                            let mut seg = crate::system::x86::SegmentDescriptor::parse_entry(lo)
+                                .into_cache(sel);
+                            seg.base |= hi << 32;
+                            m.cpu.tr = seg;
+                        } else {
+                            m.cpu.tr.selector = sel;
+                        }
                     } else {
                         m.cpu.tr.selector = sel;
                     }
@@ -581,5 +636,100 @@ mod tests {
         let xstate_bv = u64::from_le_bytes(hdr.try_into().unwrap());
         assert_eq!(xstate_bv, 0x3);
         assert_eq!(emu.metrics.unhandled_userops.len(), 0);
+    }
+
+    #[test]
+    fn x64_lgdt_lidt_ltr_over_system_ram_does_not_deadlock() {
+        // Real x86-64:
+        //   mov eax, 0x300000
+        //   lgdt [rax]
+        //   mov ebx, 0x300010
+        //   lidt [rbx]
+        //   mov cx, 0x28
+        //   ltr cx
+        //   hlt
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB8, 0x00, 0x00, 0x30, 0x00, // mov eax, 0x300000
+            0x0F, 0x01, 0x10,             // lgdt [rax]
+            0xBB, 0x10, 0x00, 0x30, 0x00, // mov ebx, 0x300010
+            0x0F, 0x01, 0x1B,             // lidt [rbx]
+            0x66, 0xB9, 0x28, 0x00,       // mov cx, 0x28
+            0x0F, 0x00, 0xD9,             // ltr cx
+            0xF4,                         // hlt
+        ];
+        const GDTR_PTR: u64 = 0x30_0000;
+        const IDTR_PTR: u64 = 0x30_0010;
+        const GDT_BASE: u64 = 0x31_0000;
+        const IDT_BASE: u64 = 0x32_0000;
+        const TSS_BASE: u64 = 0x33_0000;
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.cpu.cr0 &= !cr0::PG;
+        machine.bus.load_phys_bytes(CODE_BASE, code).unwrap();
+        // 10-byte GDTR descriptor { limit=0x3F, base=GDT_BASE }.
+        let mut gdtr = [0u8; 10];
+        gdtr[0..2].copy_from_slice(&0x003Fu16.to_le_bytes());
+        gdtr[2..10].copy_from_slice(&GDT_BASE.to_le_bytes());
+        machine.bus.load_phys_bytes(GDTR_PTR, &gdtr).unwrap();
+        // 10-byte IDTR descriptor { limit=0x0FFF, base=IDT_BASE }.
+        let mut idtr = [0u8; 10];
+        idtr[0..2].copy_from_slice(&0x0FFFu16.to_le_bytes());
+        idtr[2..10].copy_from_slice(&IDT_BASE.to_le_bytes());
+        machine.bus.load_phys_bytes(IDTR_PTR, &idtr).unwrap();
+        // 16-byte 64-bit TSS descriptor at GDT[5] (selector 0x28).
+        let tss_limit = 0x67u64;
+        let tss_lo = (tss_limit & 0xFFFF)
+            | ((TSS_BASE & 0xFFFF) << 16)
+            | (((TSS_BASE >> 16) & 0xFF) << 32)
+            | (0x89u64 << 40)
+            | (((TSS_BASE >> 24) & 0xFF) << 56);
+        let tss_hi = TSS_BASE >> 32;
+        machine.bus.write_phys_u64(GDT_BASE + 0x28, tss_lo);
+        machine.bus.write_phys_u64(GDT_BASE + 0x30, tss_hi);
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("dt.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        let end = CODE_BASE + code.len() as u64 - 1;
+        emu.set_breakpoint(end);
+        let _ = emu.run_until_pc(end).unwrap();
+
+        let m = shared.lock().unwrap();
+        assert_eq!(m.cpu.gdtr.limit, 0x003F, "gdtr={:?}", m.cpu.gdtr);
+        assert_eq!(m.cpu.gdtr.base, GDT_BASE, "gdtr={:?}", m.cpu.gdtr);
+        assert_eq!(m.cpu.idtr.limit, 0x0FFF, "idtr={:?}", m.cpu.idtr);
+        assert_eq!(m.cpu.idtr.base, IDT_BASE, "idtr={:?}", m.cpu.idtr);
+        assert_eq!(m.cpu.tr.selector, 0x28);
+        assert_eq!(m.cpu.tr.base, TSS_BASE);
     }
 }
