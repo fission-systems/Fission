@@ -543,6 +543,12 @@ mod tests {
         bus.write_phys_u64(PT, 0x5_0000 | PTE_NX | TABLE);
         let denied = mmu.translate(&cpu, &mut bus, 0, AccessType::Write, 0);
         assert_eq!(error_code(denied), reserved | pf_err::WRITE | pf_err::USER);
+        // A fetch is reported as one if NXE or SMEP is set (Vol. 3A 4.7).
+        for (smep, fetch) in [(0, 0), (cr4::SMEP, pf_err::FETCH)] {
+            cpu.cr4 = (cpu.cr4 & !cr4::SMEP) | smep;
+            let denied = mmu.translate(&cpu, &mut bus, 0, AccessType::Execute, 0);
+            assert_eq!(error_code(denied), reserved | pf_err::USER | fetch);
+        }
     }
 
     #[test]
