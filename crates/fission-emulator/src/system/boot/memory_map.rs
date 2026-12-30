@@ -6,9 +6,9 @@
 //! allocation can never overlap a live one, freed pages can be handed out
 //! again, and the map a guest reads always describes every page of RAM once.
 //!
-//! Every page starts out set aside for whoever builds the machine
-//! ([`Holder::Setup`]). Building the firmware then claims the pages of its own
-//! tables and opens the heap; loading an image claims the image. RAM outside
+//! Every page starts out set aside for whoever builds the machine. Building the
+//! firmware then claims the pages of its own tables and opens the heap; loading
+//! an image claims the image. RAM outside
 //! the heap that nobody claimed is described as `EfiBootServicesData`: the
 //! guest must not touch it before `ExitBootServices` and may reclaim it after.
 //! The legacy area between 640 KiB and 1 MiB is `EfiReservedMemoryType`.
