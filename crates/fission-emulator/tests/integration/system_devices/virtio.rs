@@ -172,6 +172,10 @@ fn virtio_blk_bad_requests_fail_without_moving_data() {
     for (kind, sector, data, status) in [
         (0, 64, vec![(BUF, 512)], 1),
         (0, u64::MAX, vec![(BUF, 512)], 1),
+        (1, u64::MAX, vec![(BUF, 512)], 1),
+        // The last sector and one more.
+        (0, 63, vec![(BUF, 1024)], 1),
+        (1, 63, vec![(BUF, 1024)], 1),
         (0, 0, vec![(BUF, 100)], 1),
         // 20 GiB in descriptors: the size check precedes any work.
         (0, 0, vec![(BUF, u32::MAX - 511); 5], 1),
@@ -334,6 +338,20 @@ fn virtio_net_keeps_a_bounded_number_of_bounded_frames() {
         frames.map(|frame| frame.len()).collect::<Vec<_>>(),
         [0x1_0000; 256]
     );
+}
+
+#[test]
+fn virtio_net_receives_only_through_descriptors_of_the_queue() {
+    let (mut m, id) = net();
+    // A complete descriptor lies behind the end of the table.
+    let outside = SIZE + 2;
+    set_desc(&mut m, 0, outside, BUF, 64, WRITE, 0);
+    let device = m.bus.device_mut::<VirtioNet>(id).expect("net");
+    device.push_rx_frame(vec![0xAB; 20]);
+    submit(&mut m, 0, outside);
+    assert_needs_reset(&mut m, "head of a chain");
+    assert_eq!(used_index(&mut m, 0), 0);
+    assert_eq!(m.bus.read_phys_u64(BUF), 0, "nothing stored");
 }
 
 #[test]

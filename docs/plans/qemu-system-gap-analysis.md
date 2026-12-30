@@ -5,7 +5,7 @@
 
 This document compares `crates/fission-emulator/src/system/` with what `qemu-system-x86_64` provides to an unmodified operating system. The module is experimental; `fission_cli boot` runs it.
 
-**Read this first.** No operating system has been booted on the module, and no result has been compared with QEMU, which appears here only as the description of the goal. A few unmodified boot programs have been started by hand and got part of the way; [Evidence](#evidence) says how far. The module arrived as a stack of pull requests (#3215 to #3375) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes. [What was taken out](#what-was-taken-out) lists what those notes name and the module no longer does.
+**Read this first.** No operating system has been booted on the module, and no result has been compared with QEMU, which appears here only as the description of the goal. A few unmodified boot programs have been started by hand and got part of the way; [Evidence](#evidence) says how far. The module arrived as a stack of pull requests (#3215 to #3377) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes. [What was taken out](#what-was-taken-out) lists what those notes name and the module no longer does.
 
 ## Subsystems
 
@@ -51,7 +51,7 @@ Never done: a boot to user space; a run of a firmware image; a comparison with `
 
 ## What was taken out
 
-These were merged into `main` between #3215 and #3375 and gave a guest wrong results without a word. Each needs the test that is named, and more, before it comes back.
+These were merged into `main` between #3215 and #3377 and gave a guest wrong results without a word. Each needs the test that is named, and more, before it comes back.
 
 | Feature | Why it is not here | What happens now |
 |---|---|---|
