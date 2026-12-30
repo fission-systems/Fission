@@ -1797,9 +1797,12 @@ impl<'a> PreviewBuilder<'a> {
         } else if let Some(name) = merged_read_claim.filter(|n| name_claim_is_safe(self, n)) {
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some((name, widen_to)) =
-            guarded_carried_name.filter(|(n, _)| name_claim_is_safe(self, n))
-        {
+        } else if let Some((name, widen_to)) = guarded_carried_name.filter(|(n, _)| {
+            name_claim_is_safe(self, n)
+                || block_idx_for_rhs.is_some_and(|bi| {
+                    self.is_variable_of_register_past_guarded_call(bi, op_idx, output, n)
+                })
+        }) {
             guarded_join_widen_to = widen_to;
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name

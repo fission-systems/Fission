@@ -95,6 +95,38 @@ fn an_update_past_a_guarded_call_keeps_the_variable_of_the_call() {
     assert_eq!(defaults, vec![variable], "{code}");
 }
 
+/// `int f(int a, int b, unsigned c) { int r = a - b; if (c & 7) r = h(7);
+/// if (a != b) r = b; return r; }`: the last write replaces the register
+/// without reading it. It must still write the variable the call and the
+/// difference share, or the path that skips it returns something else.
+#[test]
+fn a_guarded_move_past_a_guarded_call_writes_the_variable_of_the_call() {
+    let code = render_arm(&[
+        0xe92d_4070, // push  {r4, r5, r6, lr}
+        0xe1a0_4000, // mov   r4, r0
+        0xe1a0_5001, // mov   r5, r1
+        0xe040_0001, // sub   r0, r0, r1
+        0xe312_0007, // tst   r2, #7
+        0x13a0_0007, // movne r0, #7
+        0x1b00_0010, // blne  h
+        0xe154_0005, // cmp   r4, r5
+        0x11a0_0005, // movne r0, r5
+        0xe8bd_8070, // pop   {r4, r5, r6, pc}
+    ]);
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    let call = lines
+        .iter()
+        .find(|line| line.contains(CALLEE) && !line.starts_with("extern"))
+        .unwrap_or_else(|| panic!("no call:\n{code}"));
+    let variable = assigned_name(call, &code);
+    assert_calls_and_return_use(variable, 1, &code);
+    let replaced = lines
+        .iter()
+        .find(|line| line.ends_with("= param_2;") && !line.starts_with('*'))
+        .unwrap_or_else(|| panic!("no guarded move:\n{code}"));
+    assert_eq!(assigned_name(replaced, &code), variable, "{code}");
+}
+
 /// `int f(int a, int b) { if (b & 7) a = h(7); if (b & 4) a -= 3; return a ^ b; }`
 /// with the call predicated: the path that skips it keeps the argument.
 #[test]
@@ -151,8 +183,17 @@ fn a_guarded_call_returning_a_float_does_not_keep_the_integer_register() {
         0xee30_0a00, // vadd.f32 s0, s0, s0
         0xe8bd_8010, // pop   {r4, pc}
     ]);
-    assert!(code.contains("sub_1060(3)"), "{code}");
-    assert!(!code.contains("= 3;") && !code.contains(": 3"), "{code}");
+    let result = code
+        .lines()
+        .map(str::trim)
+        .find(|line| line.contains("sub_1060(3)"))
+        .unwrap_or_else(|| panic!("no call:\n{code}"));
+    let variable = assigned_name(result, &code);
+    let writes = code
+        .lines()
+        .filter(|line| line.trim().starts_with(&format!("{variable} = ")))
+        .count();
+    assert!(writes == 1 && !result.contains('?'), "{code}");
 }
 
 /// The same function returning `r` itself: both return registers hold a value
