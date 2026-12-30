@@ -5002,119 +5002,6 @@ fn same_block_cmov_entry_register_keeps_selected_value_for_later_read() {
     );
 }
 
-#[test]
-fn guarded_narrow_cmov_preserves_upper_bits_of_wider_prior_binding() {
-    use crate::midend::PreviewBuilder;
-    use crate::midend::builder::materialize::test_support::test_options;
-    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
-    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
-    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
-
-    let reg = |offset, size| Varnode {
-        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
-        offset,
-        size,
-        is_constant: false,
-        constant_val: 0,
-    };
-    let rdx = reg(0x10, 8);
-    let dx = reg(0x10, 2);
-    let ax = reg(0x00, 2);
-    let cond = Varnode {
-        space_id: crate::midend::UNIQUE_SPACE_ID,
-        offset: 0x108,
-        size: 1,
-        is_constant: false,
-        constant_val: 0,
-    };
-    let selected = Varnode {
-        space_id: crate::midend::UNIQUE_SPACE_ID,
-        offset: 0x110,
-        size: 2,
-        is_constant: false,
-        constant_val: 0,
-    };
-    let cmov_target = Varnode {
-        space_id: 3,
-        offset: 0x1008,
-        size: 8,
-        is_constant: false,
-        constant_val: 0,
-    };
-    let pcode = PcodeFunction {
-        blocks: vec![PcodeBasicBlock {
-            index: 0,
-            start_address: 0x1000,
-            successors: Vec::new(),
-            ops: vec![
-                PcodeOp {
-                    seq_num: 0,
-                    opcode: PcodeOpcode::Copy,
-                    address: 0x1000,
-                    output: Some(rdx.clone()),
-                    inputs: vec![Varnode::constant(0x12345, 8)],
-                    asm_mnemonic: None,
-                },
-                PcodeOp {
-                    seq_num: 1,
-                    opcode: PcodeOpcode::Copy,
-                    address: 0x1004,
-                    output: Some(selected.clone()),
-                    inputs: vec![ax],
-                    asm_mnemonic: None,
-                },
-                PcodeOp {
-                    seq_num: 2,
-                    opcode: PcodeOpcode::CBranch,
-                    address: 0x1004,
-                    output: None,
-                    inputs: vec![cmov_target, cond],
-                    asm_mnemonic: None,
-                },
-                PcodeOp {
-                    seq_num: 3,
-                    opcode: PcodeOpcode::Copy,
-                    address: 0x1004,
-                    output: Some(dx),
-                    inputs: vec![selected],
-                    asm_mnemonic: None,
-                },
-                PcodeOp {
-                    seq_num: 4,
-                    opcode: PcodeOpcode::Copy,
-                    address: 0x1008,
-                    output: Some(reg(0x00, 4)),
-                    inputs: vec![reg(0x10, 4)],
-                    asm_mnemonic: None,
-                },
-            ],
-        }],
-    };
-    let options = test_options();
-    let mut builder = PreviewBuilder::new(&pcode, &options, None);
-    let stmts = builder
-        .lower_block_stmts(&pcode.blocks[0])
-        .expect("lower guarded narrow cmov");
-    let guarded_rhs = stmts
-        .iter()
-        .find_map(|stmt| match stmt {
-            PreHirStmt::If { then_body, .. } => then_body.iter().find_map(|inner| match inner {
-                PreHirStmt::Assign {
-                    lhs: PreHirLValue::Var(_),
-                    rhs,
-                    ..
-                } => Some(format!("{rhs:?}")),
-                _ => None,
-            }),
-            _ => None,
-        })
-        .expect("expected guarded assignment in cmov body");
-    assert!(
-        guarded_rhs.contains("Or") && guarded_rhs.contains("And") && guarded_rhs.contains("-65536"),
-        "guarded 16-bit cmov must preserve upper bits of covering rdx binding: {guarded_rhs}"
-    );
-}
-
 /// A successor can be lowered before the block containing a same-block cmov.
 /// The successor's register read must still refer to the cmov's entry-owned
 /// carrier; re-expanding the cmov RHS would select the source register's ABI
@@ -8873,6 +8760,276 @@ fn zero_extending_narrow_write_is_not_a_bit_field_update() {
         reg_defs, 1,
         "a zero-extending narrow write is a new value and keeps its own name: {assigned:?}"
     );
+}
+
+#[test]
+fn guarded_narrow_cmov_preserves_upper_bits_of_wider_prior_binding() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rdx = reg(0x10, 8);
+    let dx = reg(0x10, 2);
+    let ax = reg(0x00, 2);
+    let cond = Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset: 0x108,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let selected = Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset: 0x110,
+        size: 2,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cmov_target = Varnode {
+        space_id: 3,
+        offset: 0x1008,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rdx.clone()),
+                    inputs: vec![Varnode::constant(0x12345, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1004,
+                    output: Some(selected.clone()),
+                    inputs: vec![ax],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::CBranch,
+                    address: 0x1004,
+                    output: None,
+                    inputs: vec![cmov_target, cond],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1004,
+                    output: Some(dx),
+                    inputs: vec![selected],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1008,
+                    output: Some(reg(0x00, 4)),
+                    inputs: vec![reg(0x10, 4)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower guarded narrow cmov");
+    let guarded_rhs = stmts
+        .iter()
+        .find_map(|stmt| match stmt {
+            PreHirStmt::If { then_body, .. } => then_body.iter().find_map(|inner| match inner {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(_),
+                    rhs,
+                    ..
+                } => Some(format!("{rhs:?}")),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .expect("expected guarded assignment in cmov body");
+    assert!(
+        guarded_rhs.contains("Or") && guarded_rhs.contains("And") && guarded_rhs.contains("-65536"),
+        "guarded 16-bit cmov must preserve upper bits of covering rdx binding: {guarded_rhs}"
+    );
+}
+
+/// The values assigned inside the guarded bodies of `ops`, lowered as one
+/// block.
+fn guarded_values(options: &MlilPreviewOptions, ops: Vec<PcodeOp>) -> Vec<PreHirExpr> {
+    let pcode = pcode_function(vec![block(ops)]);
+    let mut builder = PreviewBuilder::new(&pcode, options, None);
+    builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower guarded writes")
+        .into_iter()
+        .filter_map(|stmt| match stmt {
+            PreHirStmt::If { then_body, .. } => Some(then_body.to_vec()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|stmt| match stmt {
+            PreHirStmt::Assign { rhs, .. } => Some(rhs),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `[wide = default; if (c) lane = selected; ...; out = wide]`: one skipped
+/// copy into `lane` per entry of `selected`.
+fn guarded_lane_writes(wide: &Varnode, lane: &Varnode, selected: &[Varnode]) -> Vec<PcodeOp> {
+    let cond = register(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x100, 1);
+    let mut ops = vec![op(
+        0,
+        PcodeOpcode::Load,
+        Some(wide.clone()),
+        vec![constant(3), constant(0x3000)],
+    )];
+    for value in selected {
+        let seq = ops.len() as u32;
+        let next = 0x1000 + u64::from(seq) + 2;
+        ops.push(op(
+            seq,
+            PcodeOpcode::CBranch,
+            None,
+            vec![register(3, next, 8), cond.clone()],
+        ));
+        ops.push(op(
+            seq + 1,
+            PcodeOpcode::Copy,
+            Some(lane.clone()),
+            vec![value.clone()],
+        ));
+    }
+    let seq = ops.len() as u32;
+    ops.push(op(
+        seq,
+        PcodeOpcode::Store,
+        None,
+        vec![constant(3), constant(0x3000), wide.clone()],
+    ));
+    ops
+}
+
+/// `mov ecx, [m]; cmovg cx, dx; cmovg cx, si`: the second move keeps the upper
+/// bits as the first does, although the write before it is as narrow.
+#[test]
+fn chained_guarded_narrow_writes_each_preserve_upper_bits() {
+    let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let lane = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 2);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let values = guarded_values(
+        &options,
+        guarded_lane_writes(
+            &wide,
+            &lane,
+            &[Varnode::constant(7, 2), Varnode::constant(9, 2)],
+        ),
+    );
+    assert_eq!(values.len(), 2, "{values:?}");
+    for value in &values {
+        assert!(
+            matches!(
+                value,
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Or,
+                    lhs,
+                    ..
+                } if matches!(
+                    lhs.as_ref(),
+                    PreHirExpr::Binary { op: PreHirBinaryOp::And, rhs, .. }
+                        if matches!(rhs.as_ref(), PreHirExpr::Const(-65536, _))
+                )
+            ),
+            "a guarded 16-bit write must keep the other 48 bits: {value:?}"
+        );
+    }
+}
+
+/// On a big-endian target the lane at the higher offset is the low half.
+#[test]
+fn guarded_write_of_a_big_endian_low_half_keeps_the_high_half() {
+    let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let lane = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0c, 4);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.is_big_endian = true;
+    options.calling_convention = CallingConvention::Generic;
+    let values = guarded_values(
+        &options,
+        guarded_lane_writes(&wide, &lane, &[Varnode::constant(7, 4)]),
+    );
+    assert!(
+        matches!(
+            values.as_slice(),
+            [PreHirExpr::Binary { op: PreHirBinaryOp::Or, lhs, rhs, .. }]
+                if matches!(
+                    lhs.as_ref(),
+                    PreHirExpr::Binary { op: PreHirBinaryOp::And, rhs, .. }
+                        if matches!(rhs.as_ref(), PreHirExpr::Const(-4294967296, _))
+                ) && !matches!(rhs.as_ref(), PreHirExpr::Binary { .. })
+        ),
+        "the low half is spliced in unshifted: {values:?}"
+    );
+}
+
+/// `vld1.32 {d1}, [r]; vcmp.f32 s2, s0; vmovgt.f32 s2, s0`: the register holds
+/// a floating-point number although a load gave its variable an integer type.
+/// An integer mask on it does not type once the variable is a `double`, and a
+/// cast converts the number instead of moving its bits.
+#[test]
+fn guarded_write_into_a_floating_point_register_is_not_spliced_as_an_integer() {
+    let d1 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x308, 8);
+    let s2 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x308, 4);
+    let s0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x300, 4);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.is_64bit = false;
+    options.pointer_size = 4;
+    options.calling_convention = CallingConvention::Arm32;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let ops = |compared: bool| {
+        let mut ops = guarded_lane_writes(&d1, &s2, std::slice::from_ref(&s0));
+        if compared {
+            let seq = ops.len() as u32;
+            ops.push(op(
+                seq,
+                PcodeOpcode::FloatLess,
+                Some(register(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x200, 1)),
+                vec![s2.clone(), s0.clone()],
+            ));
+        }
+        ops
+    };
+    for compared in [false, true] {
+        let values = guarded_values(&options, ops(compared));
+        assert!(
+            matches!(
+                values.as_slice(),
+                [value] if !matches!(value, PreHirExpr::Binary { .. })
+            ),
+            "integer splice of a floating-point lane (compared: {compared}): {values:?}"
+        );
+    }
 }
 
 /// A reader in another block can ask for a definition before the definition's
