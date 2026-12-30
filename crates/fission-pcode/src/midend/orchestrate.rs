@@ -678,14 +678,18 @@ fn render_mlil_preview_with_binary_and_context_output(
     // carry; and moving an expression to its consumer can in turn put two
     // constants next to each other that were separated when folding last ran
     // before structuring. Two folds bracket the propagation for that reason.
+    let propagate_copies = |hir: &mut _| {
+        // The pass asks the context which names are global storage.
+        let _context = fission_midend_normalize::NormalizeContextGuard::install(&normalize_context);
+        fission_midend_normalize::propagate_copies_in_runs(hir)
+    };
     let _ = fission_midend_normalize::constant_folding_pass(&mut hir.body);
-    let mut structured_copies_changed =
-        fission_midend_normalize::propagate_copies_in_runs(&mut hir);
+    let mut structured_copies_changed = propagate_copies(&mut hir);
     let _ = fission_midend_normalize::constant_folding_pass(&mut hir.body);
     // Folding can turn a computed definition into a constant one, which is only
     // then a pure copyable the run-scoped pass can carry. Propagate once more so
     // the group reaches a fixpoint instead of stopping one step short.
-    structured_copies_changed |= fission_midend_normalize::propagate_copies_in_runs(&mut hir);
+    structured_copies_changed |= propagate_copies(&mut hir);
     let _ = fission_midend_normalize::prune_unobservable_scratch(&mut hir);
     // Run-scoped propagation can expose the stable source binding at an API
     // call only after CFG structuring, e.g. `stream_alias = param_1;

@@ -1,5 +1,6 @@
 use super::guard_implication::branch_implied_by_taken;
 use super::*;
+use fission_midend_core::ir::SsaMemoryRegion;
 
 enum LowLaneUse<'a> {
     Transform { value: &'a Varnode, known_size: u32 },
@@ -34,6 +35,39 @@ enum BlockValue {
     Unwritten,
     /// A call left a value in it that has no name.
     Clobbered,
+}
+
+/// A stretch of memory: offsets from the entry stack pointer, or addresses.
+struct MemoryRange {
+    /// `None` when nothing says where the access goes.
+    region: Option<SsaMemoryRegion>,
+    start: i128,
+    end: Option<i128>,
+}
+
+impl MemoryRange {
+    const UNKNOWN: Self = Self {
+        region: None,
+        start: 0,
+        end: None,
+    };
+
+    fn of_global(vn: &Varnode) -> Self {
+        let start = i128::from(vn.offset);
+        Self {
+            region: Some(SsaMemoryRegion::Ram),
+            start,
+            end: Some(start + i128::from(vn.size)),
+        }
+    }
+
+    fn may_overlap(&self, other: &Self) -> bool {
+        self.region.is_none()
+            || other.region.is_none()
+            || self.region == other.region
+                && other.end.is_none_or(|end| self.start < end)
+                && self.end.is_none_or(|end| other.start < end)
+    }
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -172,13 +206,18 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Whether a call can run between `definition` and `use_site` while
-    /// `vn` is memory at a fixed address -- a global.
+    /// Whether the value `definition` stored in `vn`, memory at a fixed
+    /// address -- a global --, may not be spelled in place of a read of `vn`
+    /// at `use_site`: something between the two can write `vn`, or a place
+    /// in memory the spelling of the value would read again.
     ///
     /// A call's p-code has no outputs, but the callee can write any global
     /// (Ghidra gives a call an INDIRECT effect on every address-tied
     /// storage). A store before the call is therefore not the value a load
     /// after it reads: `[g] = x; f(); y = [g]` must read `g` again, not `x`.
+    /// So must `[g] = x; *p = 1; y = [g]`, unless scalar SSA places `p` in
+    /// the frame or at another address. And `[g] = [h]; [h] = 1; y = [g]`
+    /// stored what `h` held, which `h` no longer names at the read.
     /// Registers are not memory and are left to their own rules.
     ///
     /// Which varnodes are global memory is the materializer's own answer
@@ -187,7 +226,7 @@ impl<'a> PreviewBuilder<'a> {
     /// to RAM in one and to unique space in the other. Only calls in a later
     /// instruction than the definition count: no instruction stores a global
     /// and then calls. An ordered user operation counts wherever it is.
-    pub(in crate::midend::builder) fn call_may_write_global_between(
+    pub(in crate::midend::builder) fn stored_global_is_stale_at(
         &self,
         vn: &Varnode,
         definition: LoweringSite,
@@ -205,20 +244,35 @@ impl<'a> PreviewBuilder<'a> {
         let Some(def_address) = def_ops.ops.get(definition.op_idx).map(|op| op.address) else {
             return true;
         };
+        let global = MemoryRange::of_global(vn);
+        let sources = self.memory_read_by_value_of(def_block, definition.op_idx);
         // An ordered user operation is not a call, but it may write memory,
         // within the defining instruction too (`lock xadd`).
-        let is_call = |op: &PcodeOp| {
-            matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                && op.address != def_address
-                || self.is_ordered_userop(op)
+        let changes = |block: usize, ops: std::ops::Range<usize>| {
+            ops.into_iter().any(|index| {
+                let op = &blocks[block].ops[index];
+                if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    && op.address != def_address
+                    || self.is_ordered_userop(op)
+                {
+                    return true;
+                }
+                // A direct write of `vn` is another definition of it, which
+                // the caller's reaching-definition rules see.
+                self.memory_written_by(block, index).is_some_and(|written| {
+                    op.opcode == PcodeOpcode::Store && written.may_overlap(&global)
+                        || sources.iter().any(|source| written.may_overlap(source))
+                })
+            })
         };
         if def_block == use_block && definition.op_idx < use_site.op_idx {
-            return def_ops.ops[definition.op_idx + 1..use_site.op_idx.min(def_ops.ops.len())]
-                .iter()
-                .any(is_call);
+            return changes(
+                def_block,
+                definition.op_idx + 1..use_site.op_idx.min(def_ops.ops.len()),
+            );
         }
-        if def_ops.ops.iter().skip(definition.op_idx + 1).any(is_call)
-            || use_ops.ops.iter().take(use_site.op_idx).any(is_call)
+        if changes(def_block, definition.op_idx + 1..def_ops.ops.len())
+            || changes(use_block, 0..use_site.op_idx.min(use_ops.ops.len()))
         {
             return true;
         }
@@ -254,12 +308,93 @@ impl<'a> PreviewBuilder<'a> {
             if !reaches_use[block] {
                 continue;
             }
-            if blocks[block].ops.iter().any(is_call) {
+            if changes(block, 0..blocks[block].ops.len()) {
                 return true;
             }
             work.extend(blocks[block].successors.iter().map(|s| *s as usize));
         }
         false
+    }
+
+    /// The memory one operation writes: a store through a pointer, or an
+    /// operation whose output is a global. Scalar SSA has no guard for the
+    /// store of a call's return address, which writes no variable.
+    fn memory_written_by(&self, block: usize, index: usize) -> Option<MemoryRange> {
+        let op = self.pcode.blocks.get(block)?.ops.get(index)?;
+        if op.opcode == PcodeOpcode::Store {
+            return self.memory_accessed_by(block, index);
+        }
+        op.output
+            .as_ref()
+            .filter(|output| self.output_is_mapped_global_memory(output))
+            .map(MemoryRange::of_global)
+    }
+
+    /// Where the load or store at `index` goes, as far as scalar SSA's
+    /// pointer provenance knows.
+    fn memory_accessed_by(&self, block: usize, index: usize) -> Option<MemoryRange> {
+        let guard = self.scalar_ssa.dynamic_guards.get(&SsaOpSite {
+            block: u32::try_from(block).ok()?,
+            op: u32::try_from(index).ok()?,
+        })?;
+        Some(MemoryRange {
+            region: guard.region,
+            start: guard.minimum_offset,
+            end: guard.maximum_offset_exclusive,
+        })
+    }
+
+    /// Every place in memory the operation at `index` takes its value from,
+    /// through the registers and globals the value passed on the way. A value
+    /// merged at a join has a variable of its own and is not followed.
+    fn memory_read_by_value_of(&self, block: usize, index: usize) -> Vec<MemoryRange> {
+        const MAX_OPERATIONS: usize = 64;
+        let mut read = Vec::new();
+        let mut seen = HashSet::default();
+        let mut work = vec![(block, index)];
+        while let Some((block, index)) = work.pop() {
+            if !seen.insert((block, index)) {
+                continue;
+            }
+            if seen.len() > MAX_OPERATIONS {
+                read.push(MemoryRange::UNKNOWN);
+                break;
+            }
+            let Some(op) = self
+                .pcode
+                .blocks
+                .get(block)
+                .and_then(|block| block.ops.get(index))
+            else {
+                continue;
+            };
+            if op.opcode == PcodeOpcode::Load {
+                read.push(
+                    self.memory_accessed_by(block, index)
+                        .unwrap_or(MemoryRange::UNKNOWN),
+                );
+            }
+            for (input_index, input) in op.inputs.iter().enumerate() {
+                if self.output_is_mapped_global_memory(input) {
+                    read.push(MemoryRange::of_global(input));
+                }
+                let pieces = self.scalar_ssa.operation_inputs.get(&SsaUseSite {
+                    block: block as u32,
+                    op: index as u32,
+                    input: input_index as u32,
+                });
+                for piece in pieces.into_iter().flatten() {
+                    if let Some(SsaValueDefinition::Operation(site)) = self
+                        .scalar_ssa
+                        .value(piece.value)
+                        .map(|value| &value.definition)
+                    {
+                        work.push((site.block as usize, site.op as usize));
+                    }
+                }
+            }
+        }
+        read
     }
 
     /// SSA operation identity is stronger than "the nearest dominating

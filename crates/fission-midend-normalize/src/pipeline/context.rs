@@ -79,6 +79,11 @@ pub(crate) fn storage_calls_change(stmts: &[PreHirStmt]) -> Vec<String> {
     if !CALLS_CHANGE_STORAGE.get() {
         return Vec::new();
     }
+    storage_named_in(stmts)
+}
+
+/// The names in `stmts` that denote file-scope storage.
+pub(crate) fn storage_named_in(stmts: &[PreHirStmt]) -> Vec<String> {
     let storage = global_storage_names();
     let mut named = crate::HashSet::default();
     crate::recovery::collect_all_vars_in_stmts(stmts, &mut named);
