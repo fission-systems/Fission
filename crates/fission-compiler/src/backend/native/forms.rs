@@ -124,10 +124,10 @@ fn check(target: &str, words: &[u32]) {
 
 #[test]
 fn every_riscv64_form_is_encoded_as_recorded() {
-    check("riscv64", &every_form(Riscv64::new().expect("encoder")));
+    check("riscv64", &every_form(Riscv64::new()));
 }
 
 #[test]
 fn every_aarch64_form_is_encoded_as_recorded() {
-    check("aarch64", &every_form(Aarch64::new().expect("encoder")));
+    check("aarch64", &every_form(Aarch64::new()));
 }

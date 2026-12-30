@@ -3,8 +3,6 @@
 
 use fission_sleigh::runtime::Operand;
 
-use super::sleigh::Insn;
-
 /// Registers the lowering uses. No value lives in one across two semantic ops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reg {
@@ -55,12 +53,11 @@ pub(super) struct LocalSymbol {
     pub offset: u64,
 }
 
-/// A branch whose target is not placed yet: an instruction to ask for once the
-/// target, its last operand, is known.
+/// A branch whose target is not placed yet: a form and its operands but the
+/// last, which is the target.
 #[derive(Debug, Clone)]
 pub(super) struct Pending {
-    pub insn: Insn,
-    pub syntax: &'static str,
+    pub form: usize,
     pub operands: Vec<Operand>,
 }
 

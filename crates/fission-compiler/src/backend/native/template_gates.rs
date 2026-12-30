@@ -9,8 +9,8 @@ use fission_sleigh::instruction_form::{
 };
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
-use super::declared::{A64_FORMS, RV64_FORMS};
 use super::tables::{aarch64, riscv64};
+use super::target::{AARCH64, RISCV64};
 
 struct Target {
     language: &'static str,
@@ -23,17 +23,17 @@ struct Target {
 const TARGETS: [Target; 2] = [
     Target {
         language: "AARCH64:LE:64:v8A",
-        forms: A64_FORMS,
+        forms: AARCH64.forms,
         file: "aarch64.rs",
         header: &aarch64::HEADER,
-        templates: aarch64::TEMPLATES,
+        templates: AARCH64.templates,
     },
     Target {
         language: "RISCV:LE:64:default",
-        forms: RV64_FORMS,
+        forms: RISCV64.forms,
         file: "riscv64.rs",
         header: &riscv64::HEADER,
-        templates: riscv64::TEMPLATES,
+        templates: RISCV64.templates,
     },
 ];
 

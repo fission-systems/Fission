@@ -6,16 +6,14 @@
 
 mod aarch64;
 mod asm;
-#[allow(dead_code, unused_imports)] // until the backends emit by form
 mod declared;
 mod elf;
 #[cfg(test)]
 mod forms;
 mod lower;
 mod riscv64;
-mod sleigh;
-#[allow(dead_code)] // until the backends emit by form
 mod tables;
+mod target;
 #[cfg(test)]
 mod template_gates;
 
@@ -50,20 +48,9 @@ pub fn emit_native_object(
     module: &SemanticModule,
     target: NativeTarget,
 ) -> Result<Vec<u8>, CompilerError> {
-    let no_encoder = |why| {
-        CompilerError::single(Diagnostic::error(
-            "NATIVE_ENCODING",
-            why,
-            Span::synthetic(&module.name),
-        ))
-    };
     let object = match target {
-        NativeTarget::Riscv64 => {
-            lower::assemble(module, riscv64::Riscv64::new().map_err(no_encoder)?)
-        }
-        NativeTarget::Aarch64 => {
-            lower::assemble(module, aarch64::Aarch64::new().map_err(no_encoder)?)
-        }
+        NativeTarget::Riscv64 => lower::assemble(module, riscv64::Riscv64::new()),
+        NativeTarget::Aarch64 => lower::assemble(module, aarch64::Aarch64::new()),
     }?;
     Ok(object.write())
 }
