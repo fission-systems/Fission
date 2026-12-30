@@ -83,7 +83,11 @@ impl A64BlockCompiler {
             ops_compiled += 1;
             if matches!(
                 op.opcode,
-                PcodeOpcode::Branch | PcodeOpcode::BranchInd | PcodeOpcode::Return
+                PcodeOpcode::Branch
+                    | PcodeOpcode::Call
+                    | PcodeOpcode::BranchInd
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::Return
             ) {
                 terminated = true;
                 break;
@@ -647,7 +651,7 @@ impl A64BlockCompiler {
                 self.emitter.patch_b(done, done_pos);
                 true
             }
-            PcodeOpcode::Branch => {
+            PcodeOpcode::Branch | PcodeOpcode::Call => {
                 let Some(target) = op.inputs.first() else {
                     return false;
                 };
@@ -688,7 +692,7 @@ impl A64BlockCompiler {
                 self.emitter.patch_cond_or_cbz(not_taken, next_pos);
                 true
             }
-            PcodeOpcode::BranchInd | PcodeOpcode::Return => {
+            PcodeOpcode::BranchInd | PcodeOpcode::CallInd | PcodeOpcode::Return => {
                 let Some(target) = op.inputs.first() else {
                     return false;
                 };

@@ -854,7 +854,53 @@ pub fn dispatch_uefi_call(
             4
         }
         UefiServiceId::BsRestoreTpl | UefiServiceId::BsSetWatchdogTimer => EFI_SUCCESS,
-        UefiServiceId::RsGetNextVariableName => crate::system::boot::uefi_services::EFI_NOT_FOUND,
+        UefiServiceId::RsGetNextVariableName => {
+            // RCX = &VariableNameSize, RDX = VariableName (CHAR16*), R8 = &VendorGuid
+            if rcx == 0 || rdx == 0 || r8 == 0 {
+                return EFI_INVALID_PARAMETER;
+            }
+            let caller_size = bus.read_phys_u64(rcx);
+            let max_units = (caller_size / 2).min(1024);
+            let mut name_units = Vec::new();
+            for i in 0..max_units {
+                let mut raw = [0u8; 2];
+                if bus.read_phys_bytes(rdx + i * 2, &mut raw).is_err() {
+                    return EFI_INVALID_PARAMETER;
+                }
+                let ch = u16::from_le_bytes(raw);
+                if ch == 0 {
+                    break;
+                }
+                name_units.push(ch);
+            }
+            let cur_name = String::from_utf16_lossy(&name_units);
+            let mut cur_guid = [0u8; 16];
+            if !cur_name.is_empty() && bus.read_phys_bytes(r8, &mut cur_guid).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            let (next_guid, next_name) = match fw.get_next_variable_name(cur_guid, &cur_name) {
+                Ok(v) => v,
+                Err(st) => return st,
+            };
+            let encoded: Vec<u16> = next_name.encode_utf16().chain(std::iter::once(0)).collect();
+            let needed = (encoded.len() * 2) as u64;
+            if bus.write_phys_bytes(rcx, &needed.to_le_bytes()).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            if caller_size < needed {
+                return crate::system::boot::uefi_services::EFI_BUFFER_TOO_SMALL;
+            }
+            let mut bytes = Vec::with_capacity(encoded.len() * 2);
+            for u in encoded {
+                bytes.extend_from_slice(&u.to_le_bytes());
+            }
+            if bus.write_phys_bytes(rdx, &bytes).is_err()
+                || bus.write_phys_bytes(r8, &next_guid).is_err()
+            {
+                return EFI_INVALID_PARAMETER;
+            }
+            EFI_SUCCESS
+        }
         UefiServiceId::RsQueryVariableInfo => {
             // RCX=Attributes, RDX=MaxStorageSize, R8=RemainingStorageSize, R9=MaxVariableSize
             if rdx != 0 {
@@ -1830,6 +1876,22 @@ mod tests {
                 0,
                 0x18_0000,
             ),
+            EFI_INVALID_PARAMETER
+        );
+        // Valid empty seed on empty NVRAM store returns EFI_NOT_FOUND per UEFI 2.70 §8.2.
+        bus.write_phys_u64(0x16_0000, 64);
+        bus.write_phys_u16(0x16_0100, 0);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(get_next_var).unwrap(),
+                0x16_0000,
+                0x16_0100,
+                0x16_0200,
+                0,
+                0x18_0000,
+            ),
             crate::system::boot::uefi_services::EFI_NOT_FOUND
         );
         assert_eq!(
@@ -2140,5 +2202,118 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         );
         assert_eq!(fw_shared.lock().unwrap().console_output(), "CLANG EFI OK\n");
         assert!(!fw_shared.lock().unwrap().boot_services_active);
+    }
+
+    #[test]
+    fn get_next_variable_name_enumerates_sorted_nvram_and_reports_sizes() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let gop_addr = gop.install(&mut bus, 0x10_0000).unwrap();
+        let mut fw = UefiFirmware::new(0x20_0000, 0x10_0000, gop, gop_addr);
+
+        let g1 = [1u8; 16];
+        let g2 = [2u8; 16];
+        fw.set_variable(g2, "BootOrder", vec![0, 0]);
+        fw.set_variable(g1, "SecureBoot", vec![0]);
+
+        let size_ptr = 0x15_0000u64;
+        let name_ptr = 0x15_0100u64;
+        let guid_ptr = 0x15_0200u64;
+
+        // Seed empty string with buffer too small -> EFI_BUFFER_TOO_SMALL + exact byte count.
+        bus.write_phys_u64(size_ptr, 2);
+        bus.write_phys_u16(name_ptr, 0);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsGetNextVariableName,
+                size_ptr,
+                name_ptr,
+                guid_ptr,
+                0,
+                0,
+            ),
+            crate::system::boot::uefi_services::EFI_BUFFER_TOO_SMALL
+        );
+        assert_eq!(
+            bus.read_phys_u64(size_ptr),
+            ("SecureBoot".len() + 1) as u64 * 2
+        );
+
+        // Enumerate first entry (g1, "SecureBoot").
+        bus.write_phys_u64(size_ptr, 64);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsGetNextVariableName,
+                size_ptr,
+                name_ptr,
+                guid_ptr,
+                0,
+                0,
+            ),
+            EFI_SUCCESS
+        );
+        let mut out_guid = [0u8; 16];
+        bus.read_phys_bytes(guid_ptr, &mut out_guid).unwrap();
+        assert_eq!(out_guid, g1);
+
+        // Enumerate second entry (g2, "BootOrder").
+        bus.write_phys_u64(size_ptr, 64);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsGetNextVariableName,
+                size_ptr,
+                name_ptr,
+                guid_ptr,
+                0,
+                0,
+            ),
+            EFI_SUCCESS
+        );
+        bus.read_phys_bytes(guid_ptr, &mut out_guid).unwrap();
+        assert_eq!(out_guid, g2);
+
+        // After final entry -> EFI_NOT_FOUND.
+        bus.write_phys_u64(size_ptr, 64);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsGetNextVariableName,
+                size_ptr,
+                name_ptr,
+                guid_ptr,
+                0,
+                0,
+            ),
+            crate::system::boot::uefi_services::EFI_NOT_FOUND
+        );
+
+        // Unknown non-empty name -> EFI_INVALID_PARAMETER.
+        let bogus: Vec<u8> = "Missing\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        bus.write_phys_bytes(name_ptr, &bogus).unwrap();
+        bus.write_phys_u64(size_ptr, 64);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsGetNextVariableName,
+                size_ptr,
+                name_ptr,
+                guid_ptr,
+                0,
+                0,
+            ),
+            EFI_INVALID_PARAMETER
+        );
     }
 }

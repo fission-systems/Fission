@@ -623,6 +623,35 @@ impl UefiFirmware {
             .map(Vec::as_slice)
             .ok_or(EFI_NOT_FOUND)
     }
+
+    /// `EFI_RUNTIME_SERVICES::GetNextVariableName` (UEFI 2.70 §8.2).
+    /// Empty `name` returns the first stored variable; non-empty `(vendor_guid, name)`
+    /// must exist (else `EFI_INVALID_PARAMETER`) and returns the next entry in
+    /// sorted order (or `EFI_NOT_FOUND` at the end).
+    pub fn get_next_variable_name(
+        &self,
+        vendor_guid: [u8; 16],
+        name: &str,
+    ) -> Result<([u8; 16], &str), u64> {
+        if name.is_empty() {
+            return self
+                .nvram
+                .iter()
+                .next()
+                .map(|((g, n), _)| (*g, n.as_str()))
+                .ok_or(EFI_NOT_FOUND);
+        }
+        let key = (vendor_guid, name.to_string());
+        if !self.nvram.contains_key(&key) {
+            return Err(EFI_INVALID_PARAMETER);
+        }
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.nvram
+            .range((Excluded(key), Unbounded))
+            .next()
+            .map(|((g, n), _)| (*g, n.as_str()))
+            .ok_or(EFI_NOT_FOUND)
+    }
 }
 
 #[cfg(test)]
