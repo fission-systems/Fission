@@ -178,6 +178,9 @@ and logged here.
 | 2026-12-29 | `Alpha/*` (15) | `STL_C`/`STQ_C` write the lock flag (1) into `Ra`, per the Alpha Architecture Handbook; an `stq_c; beq` loop storing zero never exited. Control: unchanged source reproduced all 15 Alpha digests first. Re-apply with `scripts/sleigh/apply_alpha_store_conditional.py` | #3187 follow-up |
 | 2026-12-30 | `ARC/arcompact_{be,le}`, `ARC/arcv2_{be,le}` | Delayed calls link to the address after the delay slot (`inst_next2` → `inst_next`); ARCv2 also gains `mpyd`/`mpydu` and `ldd`/`std`; control: unchanged source reproduced all four pinned digests first | `apply_arc_delayed_link_and_64bit.py` |
 | 2026-12-30 | `AMDGPU/amdgcn_gfx*` (9), `sBPF/sbpf_v{1,2}`, `Hexagon/hexagon` | p-code for userops that had none: bit reverse, find-first/last-bit and `v_perm_b32` (AMDGPU), `be64` (sBPF), `swiz` (Hexagon); control: unchanged source reproduced the twelve pinned digests first | `apply_byte_and_bit_userops.py` |
+| 2026-12-30 | `ARM/*` (16) | M-profile: `LSR.W #32` shifted by 0, `MSR APSR_nzcvq` ORed the flags, `PRIMASK`/`FAULTMASK` read and wrote the inverted sense; `VFMA`/`VFMS`/`VFNMA`/`VFNMS` rounded twice; `VMLS`/`VNMLS` NaN sign; `VCVTR` truncated; only Thumb `LDREX` opened the exclusive monitor. Control: the unchanged source reproduced all 381 digests first | `apply_arm_mprofile_and_vfp.py` |
+| 2026-12-30 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `FMIN`/`FMAX`: canonical NaN for two NaNs, -0.0 below +0.0 (unprivileged ISA, "F"); same control | `apply_riscv_fmin_fmax.py` |
+| 2026-12-30 | `Xtensa/xtensa_le`, `Xtensa/xtensa_be` | B4CONSTU entry 1 is 65536; `NSA` counts redundant sign bits; `RSR`/`WSR`/`XSR` of `SAR` and the loop registers reach the registers; same control | `apply_xtensa_constants_and_special_registers.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 

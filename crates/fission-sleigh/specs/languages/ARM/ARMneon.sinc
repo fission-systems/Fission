@@ -1884,8 +1884,9 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	Sd = cv;
 }
 
-:vcvt^roundMode^COND^".s32.f32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=5 &     c1011=2 &     c0809=2 &    c0606=1 &     c0404=0) | 
-                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=5 & thv_c1011=2 & thv_c0809=2 & thv_c0606=1 & thv_c0404=0) ) & COND & Sd & Sm & roundMode
+@ifndef VERSION_8
+:vcvt^roundMode^COND^".s32.f32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=5 &     c1011=2 &     c0809=2 &    c0606=1 & c0707=1 &     c0404=0) | 
+                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=5 & thv_c1011=2 & thv_c0809=2 & thv_c0606=1 & thv_c0707=1 & thv_c0404=0) ) & COND & Sd & Sm & roundMode
 {
 	build COND;
 	build Sd;
@@ -1896,6 +1897,24 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	local cg:1 = Sm f>= 0x4f000000:4;
 	local ci:1 = !(nan(Sm) || cl || cg);
 	local cv:4 = (trunc(Sm) * zext(ci)) | (zext(cg) * 0x7fffffff:4) | (zext(cl) * 0x80000000:4);
+	Sd = cv;
+}
+@endif # VERSION_8
+
+:vcvt^roundMode^COND^".s32.f32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=5 &     c1011=2 &     c0809=2 &    c0606=1 & c0707=0 &     c0404=0) | 
+                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=5 & thv_c1011=2 & thv_c0809=2 & thv_c0606=1 & thv_c0707=0 & thv_c0404=0) ) & COND & Sd & Sm & roundMode
+{
+	build COND;
+	build Sd;
+	build Sm;
+	build roundMode;
+	# RMode 0 nearest even, 1 up, 2 down, 3 zero, as round_to_integral's mode
+	local rmode:1 = (0x78:1 >> (roundMode * 2)) & 3;
+	local rounded:4 = round_to_integral(Sm, rmode);
+	local cl:1 = rounded f< 0xcf000000:4;
+	local cg:1 = rounded f>= 0x4f000000:4;
+	local ci:1 = !(nan(rounded) || cl || cg);
+	local cv:4 = (trunc(rounded) * zext(ci)) | (zext(cg) * 0x7fffffff:4) | (zext(cl) * 0x80000000:4);
 	Sd = cv;
 }
 
@@ -1920,14 +1939,35 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	Sd = VectorFloatToUnsigned(Sm16,roundMode);
 }
 
-:vcvt^roundMode^COND^".u32.f32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=4 &     c1011=2 &     c0809=2 &     c0606=1 &     c0404=0) | 
-                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=4 & thv_c1011=2 & thv_c0809=2 & thv_c0606=1 & thv_c0404=0) ) & COND & roundMode & Sd & Sm
+@ifndef VERSION_8
+:vcvt^roundMode^COND^".u32.f32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=4 &     c1011=2 &     c0809=2 &     c0606=1 & c0707=1 &     c0404=0) | 
+                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=4 & thv_c1011=2 & thv_c0809=2 & thv_c0606=1 & thv_c0707=1 & thv_c0404=0) ) & COND & roundMode & Sd & Sm
 {
 	build COND;
 	build Sd;
 	build Sm;
 	build roundMode;
 	Sd = VectorFloatToUnsigned(Sm,roundMode);
+}
+@endif # VERSION_8
+
+:vcvt^roundMode^COND^".u32.f32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=4 &     c1011=2 &     c0809=2 &     c0606=1 & c0707=0 &     c0404=0) | 
+                                          ($(TMODE_E) &         thv_c2327=0x1d & thv_c1921=7 & thv_c1618=4 & thv_c1011=2 & thv_c0809=2 & thv_c0606=1 & thv_c0707=0 & thv_c0404=0) ) & COND & roundMode & Sd & Sm
+{
+	build COND;
+	build Sd;
+	build Sm;
+	build roundMode;
+	# RMode 0 nearest even, 1 up, 2 down, 3 zero, as round_to_integral's mode
+	local rmode:1 = (0x78:1 >> (roundMode * 2)) & 3;
+	local rounded:4 = round_to_integral(Sm, rmode);
+	local fzero:4 = 0;
+	local cl:1 = rounded f< fzero;
+	local cg:1 = rounded f>= 0x4f800000:4;
+	local ci:1 = !(nan(rounded) || cl || cg);
+	local wide:8 = trunc(rounded);
+	local cv:4 = (wide:4 * zext(ci)) | (zext(cg) * 0xffffffff:4);
+	Sd = cv;
 }
 
 :vcvt^roundMode^COND^".u32.f64" Sd,Dm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=4 &     c1011=2 &     c0809=3 &     c0606=1 &     c0404=0) | 
@@ -2994,73 +3034,97 @@ vmfSm: Sm_3^"["^c0303^"]"		is TMode=1 & thv_c0404=1 & Sm_3 & thv_M5 & c0303	{ el
 :vfma^COND^".f16" Sd,Sn,Sm	is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=2 & c1011=2 & c0809=1 & c0606=0 & c0404=0 ) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=2 & thv_c1011=2 & thv_c0809=1 & thv_c0606=0 & thv_c0404=0)) & Sm & Sn & Sd
 {
-	Sd = zext(Sd:2 f+ (Sn:2 f* Sm:2));
+	local fres:2 = fused_multiply_add(Sn:2, Sm:2, Sd:2);
+	Sd = zext(fres);
 }
 
 :vfma^COND^".f32" Sd,Sn,Sm	is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=2 & c1011=2 & c0809=2 & c0606=0 & c0404=0 ) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=2 & thv_c1011=2 & thv_c0809=2 & thv_c0606=0 & thv_c0404=0)) & Sm & Sn & Sd
 {
-	Sd = Sd f+ (Sn f* Sm);
+	local fres:4 = fused_multiply_add(Sn, Sm, Sd);
+	Sd = fres;
 }
 
 :vfma^COND^".f64" Dd,Dn,Dm	is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=2 & c1011=2 & c0809=3 & c0606=0 & c0404=0) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=2 & thv_c1011=2 & thv_c0809=3 & thv_c0606=0 & thv_c0404=0)) & Dm & Dn & Dd
 {
-	Dd = Dd f+ (Dn f* Dm);
+	local fres:8 = fused_multiply_add(Dn, Dm, Dd);
+	Dd = fres;
 }
 
 :vfms^COND^".f16" Sd,Sn,Sm	is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=2 & c1011=2 & c0809=1 & c0606=1 & c0404=0) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=2 & thv_c1011=2 & thv_c0809=1 & thv_c0606=1 & thv_c0404=0)) & Sm & Sn & Sd
 {
-	Sd = zext(Sd:2 f+ ((f- Sn:2) f* Sm:2));
+	local negn:2 = f- Sn:2;
+	local fres:2 = fused_multiply_add(negn, Sm:2, Sd:2);
+	Sd = zext(fres);
 }
 
 :vfms^COND^".f32" Sd,Sn,Sm	is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=2 & c1011=2 & c0809=2 & c0606=1 & c0404=0) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=2 & thv_c1011=2 & thv_c0809=2 & thv_c0606=1 & thv_c0404=0)) & Sm & Sn & Sd
 {
-	Sd = Sd f+ ((f- Sn) f* Sm);
+	local negn:4 = f- Sn;
+	local fres:4 = fused_multiply_add(negn, Sm, Sd);
+	Sd = fres;
 }
 
 :vfms^COND^".f64" Dd,Dn,Dm  is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=2 & c1011=2 & c0809=3 & c0606=1 & c0404=0 ) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=2 & thv_c1011=2 & thv_c0809=3 & thv_c0606=1 & thv_c0404=0)) & Dm & Dn & Dd
 {
-	Dd = Dd f+ ((f- Dn) f* Dm);
+	local negn:8 = f- Dn;
+	local fres:8 = fused_multiply_add(negn, Dm, Dd);
+	Dd = fres;
 }
 
 :vfnma^COND^".f16" Sd,Sn,Sm is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=1 & c1011=2 & c0809=1 & c0606=1 & c0404=0 ) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=1 & thv_c1011=2 & thv_c0809=1 & thv_c0606=1 & thv_c0404=0)) & Sm & Sn & Sd
 {
-	Sd = zext((f- Sd:2) f+ ((f- Sn:2) f* Sm:2));
+	local negn:2 = f- Sn:2;
+	local negd:2 = f- Sd:2;
+	local fres:2 = fused_multiply_add(negn, Sm:2, negd);
+	Sd = zext(fres);
 }
 
 :vfnma^COND^".f32" Sd,Sn,Sm is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=1 & c1011=2 & c0809=2 & c0606=1 & c0404=0 ) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=1 & thv_c1011=2 & thv_c0809=2 & thv_c0606=1 & thv_c0404=0)) & Sm & Sn & Sd
 {
-	Sd = (f- Sd) f+ ((f- Sn) f* Sm);
+	local negn:4 = f- Sn;
+	local negd:4 = f- Sd;
+	local fres:4 = fused_multiply_add(negn, Sm, negd);
+	Sd = fres;
 }
 
 :vfnma^COND^".f64" Dd,Dn,Dm	is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=1 & c1011=2 & c0809=3 & c0606=1 & c0404=0) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=1 & thv_c1011=2 & thv_c0809=3 & thv_c0606=1 & thv_c0404=0)) & Dm & Dn & Dd
 {
-	Dd = (f- Dd) f+ ((f- Dn) f* Dm);
+	local negn:8 = f- Dn;
+	local negd:8 = f- Dd;
+	local fres:8 = fused_multiply_add(negn, Dm, negd);
+	Dd = fres;
 }
 
 :vfnms^COND^".f16" Sd,Sn,Sm	is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=1 & c1011=2 & c0809=1 & c0606=0 & c0404=0 ) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=1 & thv_c1011=2 & thv_c0809=1 & thv_c0606=0 & thv_c0404=0)) & Sm & Sn & Sd
 {
-	Sd = zext((f- Sd:2) f+ (Sn:2 f* Sm:2));
+	local negd:2 = f- Sd:2;
+	local fres:2 = fused_multiply_add(Sn:2, Sm:2, negd);
+	Sd = zext(fres);
 }
 
 :vfnms^COND^".f32" Sd,Sn,Sm	is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=1 & c1011=2 & c0809=2 & c0606=0 & c0404=0 ) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=1 & thv_c1011=2 & thv_c0809=2 & thv_c0606=0 & thv_c0404=0)) & Sm & Sn & Sd
 {
-	Sd = (f- Sd) f+ (Sn f* Sm);
+	local negd:4 = f- Sd;
+	local fres:4 = fused_multiply_add(Sn, Sm, negd);
+	Sd = fres;
 }
 
 :vfnms^COND^".f64" Dd,Dn,Dm	is ( ( $(AMODE) & ARMcond=1 & COND & c2327=0x1d & c2021=1 & c1011=2 & c0809=3 & c0606=0 & c0404=0 ) |
 						           ($(TMODE_E) & thv_c2327=0x1d & thv_c2021=1 & thv_c1011=2 & thv_c0809=3 & thv_c0606=0 & thv_c0404=0)) & Dm & Dn & Dd
 {
-	Dd = (f- Dd) f+ (Dn f* Dm);
+	local negd:8 = f- Dd;
+	local fres:8 = fused_multiply_add(Dn, Dm, negd);
+	Dd = fres;
 }
 
 @endif # VFPv4
@@ -4539,13 +4603,15 @@ define pcodeop FloatVectorMultiplySubtract;
 :vmls^COND^".f32" Sd,Sn,Sm	is ( ($(AMODE) & ARMcond=1 & c2327=0x1c &     c2021=0 &     c0811=10 &     c0606=1 &     c0404=0) |
 						       ($(TMODE_E) &         thv_c2327=0x1c & thv_c2021=0 & thv_c0811=10 & thv_c0606=1 & thv_c0404=0)) & COND & Sm & Sn & Sd
 {
-	Sd = Sd f- (Sn f* Sm);
+	local product:4 = Sn f* Sm;
+	Sd = Sd f+ (f- product);
 }
 
 :vmls^COND^".f64" Dd,Dn,Dm	is ( ($(AMODE) & ARMcond=1 & c2327=0x1c &     c2021=0 &     c0811=11 &     c0606=1 &     c0404=0 ) |
 						       ($(TMODE_E) &         thv_c2327=0x1c & thv_c2021=0 & thv_c0811=11 & thv_c0606=1 & thv_c0404=0)) & COND & Dm & Dn & Dd
 {
-	Dd = Dd f- (Dn f* Dm);
+	local product:8 = Dn f* Dm;
+	Dd = Dd f+ (f- product);
 }
 
 @endif # VFPv2 || VFPv3
@@ -5235,25 +5301,25 @@ define pcodeop FloatVectorNeg;
                                 ($(TMODE_E) &         thv_c2327=0x1c & thv_c2021=1 & thv_c0811=11 & thv_c0606=0 & thv_c0404=0) ) & COND & Dm & Dn & Dd
 {
 	build COND;
-    product:8 = Dn f* Dm;
-    Dd = product f- Dd;
+	local product:8 = Dn f* Dm;
+	Dd = (f- Dd) f+ product;
 }
 
 :vnmls^COND^".f32" Sd,Sn,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1c &     c2021=1 &     c0811=10 &     c0606=0 &     c0404=0) |
                                 ($(TMODE_E) &         thv_c2327=0x1c & thv_c2021=1 & thv_c0811=10 & thv_c0606=0 & thv_c0404=0) ) & COND & Sm & Sn & Sd
 {
 	build COND;
-    product:4 = Sn f* Sm;
-    Sd = product f- Sd;
+	local product:4 = Sn f* Sm;
+	Sd = (f- Sd) f+ product;
 }
 
 :vnmls^COND^".f16" Sd,Sn,Sm          is ( ($(AMODE) & ARMcond=1 & c2327=0x1c &     c2021=1 &     c0811=9 &     c0606=0 &     c0404=0) |
                                 ($(TMODE_E) &        thv_c2327=0x1c & thv_c2021=1 & thv_c0811=9 & thv_c0606=0 & thv_c0404=0) ) & COND & Sm & Sn & Sd 
 {
 	build COND;
-    product:2 = Sn:2 f* Sm:2;
-    product = product f- Sd:2;
-    Sd = zext(product);
+	local product:2 = Sn:2 f* Sm:2;
+	product = (f- Sd:2) f+ product;
+	Sd = zext(product);
 }
 
 :vnmul^COND^".f64" Dd,Dn,Dm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1c &     c2021=2 &     c0811=11 &     c0606=1 &     c0404=0) |

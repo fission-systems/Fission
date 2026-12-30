@@ -27,10 +27,6 @@
 #   hexagon_hvx  80-N2040-54, Hexagon V73 HVX Programmer's Reference Manual (section titles)
 
 # riscv64
-riscv64 fmax.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
-riscv64 fmin.s f0 fission F "Computational Instructions": -0.0 is less than +0.0
-riscv64 fmax.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
-riscv64 fmin.d f0 fission F "Computational Instructions": -0.0 is less than +0.0
 
 # loongarch64
 loongarch64 ftint.w.s r0 undefined FTINT: differs only for a NaN or an out-of-range value, whose result Volume 1 does not state

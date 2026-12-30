@@ -440,7 +440,7 @@ impl ArchInfo {
             name: "RISCV:LE:64:default",
             pointer_size: 8,
             endian: Endianness::Little,
-            nan_policy: NanPolicy::Unverified,
+            nan_policy: NanPolicy::Canonical,
             // RISC-V produces a canonical quiet NaN rather than propagating
             // an input NaN payload; fail closed on NaN propagation until
             // canonical-NaN mode is wired into the float evaluator.
@@ -464,7 +464,7 @@ impl ArchInfo {
             name: "RISCV:LE:32:default",
             pointer_size: 4,
             endian: Endianness::Little,
-            nan_policy: NanPolicy::Unverified,
+            nan_policy: NanPolicy::Canonical,
             default_nan: DefaultNan::Positive,
             trunc_overflow: TruncOverflow::SaturateNanMaximum,
             float_arithmetic: FloatArithmetic::Ieee754,

@@ -238,6 +238,8 @@ pub enum ProcessorUserop {
     ExclusiveAccessMark,
     /// The `stxr`/`strex` side: did the monitor survive?
     ExclusiveMonitorPass,
+    StoreExclusivePass,
+    ClearExclusive,
     /// The status the exclusive store reports.
     ExclusiveMonitorStatus,
     /// Ordering against observers that do not exist here.
@@ -318,7 +320,9 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         | "coproc_moveto_Privileged_only_Thread_and_Process_ID" => WriteThreadPointer,
 
         "ExclusiveAccess" => ExclusiveAccessMark,
-        "ExclusiveMonitorPass" | "hasExclusiveAccess" => ExclusiveMonitorPass,
+        "ExclusiveMonitorPass" => ExclusiveMonitorPass,
+        "hasExclusiveAccess" => StoreExclusivePass,
+        "ClearExclusiveLocal" => ClearExclusive,
         "ExclusiveMonitorsStatus" => ExclusiveMonitorStatus,
 
         "DataMemoryBarrier"
@@ -347,7 +351,8 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         "getMainStackPointerLimit" => GetMainStackLimit,
         "setMainStackPointerLimit" => SetMainStackLimit,
         "getProcessStackPointerLimit" => GetProcessStackLimit,
-        "setProcessStackPointerLimit" => SetProcessStackLimit,
+        // The second name is the one the ARMv8-M spec declares.
+        "setProcessStackPointerLimit" | "setProcStackPointerLimit" => SetProcessStackLimit,
         "getBasePriority" => GetBasePriority,
         "setBasePriority" => SetBasePriority,
         "enableIRQinterrupts" => EnableIrq,
@@ -511,7 +516,14 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
         ReadThreadPointer => emu.callother_result = emu.fs_base,
         WriteThreadPointer => emu.fs_base = arg(0),
 
-        ExclusiveAccessMark => {}
+        // The monitor is the A32/T32 one. AArch64's userops above keep
+        // succeeding: its load-exclusives say nothing to open a monitor with.
+        ExclusiveAccessMark => emu.cortex_m.exclusive_open = true,
+        StoreExclusivePass => {
+            emu.callother_result = u64::from(emu.cortex_m.exclusive_open);
+            emu.cortex_m.exclusive_open = false;
+        }
+        ClearExclusive => emu.cortex_m.exclusive_open = false,
         ExclusiveMonitorPass => emu.callother_result = 1,
         ExclusiveMonitorStatus => emu.callother_result = 0,
 

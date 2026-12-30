@@ -814,6 +814,9 @@ fn sparc_align_data(first: u64, second: u64, gsr: u64) -> u64 {
     }
 }
 
+/// AArch32 FPSCR.RMode, bits 23:22.
+const FPSCR_RMODE: u64 = 3 << 22;
+
 impl Emulator {
     /// Which x87 instruction the ten-byte `round` or `trunc` at `idx`
     /// belongs to, from its operand and the rest of the instruction's p-code:
@@ -903,7 +906,8 @@ impl Emulator {
             self.refuse_daz_on_unmodelled_sse_input(op)?;
         }
         let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
-        if !(x86 || arm) || !ieee_size(out.size) {
+        let arm32 = self.arch.name.starts_with("ARM:");
+        if !(x86 || arm || arm32) || !ieee_size(out.size) {
             return Ok(None);
         }
         let admitted = match (op.opcode, op.inputs.as_slice()) {
@@ -922,7 +926,15 @@ impl Emulator {
         if !admitted {
             return Ok(None);
         }
-        let env = if x86 {
+        let env = if arm32 {
+            // AArch32 VFP rounds by FPSCR.RMode, which holds the flags too.
+            // Round-to-nearest stays on the evaluator's default path.
+            let fpscr = self.read_register_u64("fpscr")?;
+            if fpscr & FPSCR_RMODE == 0 {
+                return Ok(None);
+            }
+            FpEnvironment::new(FpRegisters::Arm, fpscr & FPSCR_RMODE, fpscr)?
+        } else if x86 {
             let mxcsr = self.read_register_u64("MXCSR")?;
             FpEnvironment::new(FpRegisters::Mxcsr, mxcsr, mxcsr)?
         } else {
@@ -1316,6 +1328,7 @@ impl Emulator {
                 if status != env.status {
                     let name = match env.registers {
                         FpRegisters::Mxcsr => "MXCSR",
+                        FpRegisters::Arm if self.arch.name.starts_with("ARM:") => "fpscr",
                         FpRegisters::Arm => "FPSR",
                         FpRegisters::X87Store | FpRegisters::X87Arithmetic => "FPUStatusWord",
                     };
@@ -1715,10 +1728,19 @@ impl Emulator {
         if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
             userop_name.as_str()
         {
+            let arm32 = self.arch.name.starts_with("ARM:");
+            // These round to nearest; under another FPSCR.RMode the result
+            // would be wrong, so say so.
+            anyhow::ensure!(
+                !(arm32 && userop_name.starts_with("fused"))
+                    || self.read_register_u64("fpscr")? & FPSCR_RMODE == 0,
+                "{userop_name}: FPSCR.RMode other than round-to-nearest not implemented"
+            );
             let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                 .with_nan_policy(self.arch.nan_policy)
                 .with_default_nan(self.arch.default_nan)
                 .with_float_arithmetic(self.arch.float_arithmetic);
+            evaluator.arm32_nan_order = arm32;
             let result = if userop_name.starts_with("fused") {
                 evaluator.fused_multiply_add(op, userop_name == "fused_multiply_sub")?
             } else {

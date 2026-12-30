@@ -435,6 +435,7 @@ define pcodeop loopEnd;
 # F5.1.59 p7272 LDAEX
 :ldaex^COND Rd,[Rn]                   is TMode=0 & ARMcond=1 & COND & c2027=0x19 & Rn & Rd & c0011=0xe9f {
 	build COND;
+	ExclusiveAccess(Rn);
 	Rd = *Rn;
 }
 
@@ -442,12 +443,14 @@ define pcodeop loopEnd;
 :ldaex thv_Rt,[thv_Rn]                is TMode=1 & thv_c2031=0b111010001101 & thv_c0407=0b1110
 	& ItCond & thv_Rt & thv_Rn {
 	build ItCond;
+	ExclusiveAccess(thv_Rn);
 	thv_Rt = *thv_Rn;
 }
 
 # F5.1.60 p7274 LDAEXB
 :ldaexb^COND Rd,[Rn]                  is TMode=0 & ARMcond=1 & COND & c2027=0x1d & Rn & Rd & c0011=0xe9f {
 	build COND;
+	ExclusiveAccess(Rn);
 	val:1 = *Rn;
 	Rd = zext(val);
 }
@@ -456,6 +459,7 @@ define pcodeop loopEnd;
 :ldaexb thv_Rt,thv_Rn                 is TMode=1 & thv_c2031=0b111010001101 & thv_c0407=0b1100
 	& ItCond & thv_Rt & thv_Rn {
 	build ItCond;
+	ExclusiveAccess(thv_Rn);
 	val:1 = *thv_Rn;
 	thv_Rt = zext(val);
 }
@@ -464,6 +468,7 @@ define pcodeop loopEnd;
 :ldaexd^COND Rd,Rd2,[Rn]              is TMode=0 & ARMcond=1 & COND & c2027=0x1b & Rn & Rd & Rd2 & c0011=0xe9f {
 	local addr:4 = Rn;
 	build COND;
+	ExclusiveAccess(Rn);
 @if ENDIAN == "big"
 	Rd = *(addr + 4);
 	Rd2 = *(addr);
@@ -478,6 +483,7 @@ define pcodeop loopEnd;
 	& ItCond & thv_Rt & thv_Rt2 & thv_Rn {
 	local addr:4 = thv_Rn;
 	build ItCond;
+	ExclusiveAccess(thv_Rn);
 @if ENDIAN == "big"
 	thv_Rt = *(addr + 4);
 	thv_Rt2 = *(addr);
@@ -490,6 +496,7 @@ define pcodeop loopEnd;
 # F5.1.62 p7278 LDAEXH
 :ldaexh^COND Rd,[Rn]                  is TMode=0 & ARMcond=1 & COND & c2027=0x1f & Rn & Rd & c0011=0xe9f {
 	build COND;
+	ExclusiveAccess(Rn);
 	val:2 = *Rn;
 	Rd = zext(val);
 }
@@ -498,6 +505,7 @@ define pcodeop loopEnd;
 :ldaexh thv_Rt,[thv_Rn]               is TMode=1 & thv_c2031=0b111010001101 & thv_c0407=0b1101
 	& ItCond & thv_Rt & thv_Rn {
 	build ItCond;
+	ExclusiveAccess(thv_Rn);
 	val:2 = *thv_Rn;
 	thv_Rt = zext(val);
 }

@@ -49,6 +49,11 @@ pub struct CortexMState {
     /// stored so a read gives back what was written rather than a zero.
     pub main_stack_limit: u64,
     pub process_stack_limit: u64,
+    /// The local exclusive monitor: a load-exclusive opens it, `CLREX` and
+    /// any store-exclusive clear it, and a store-exclusive succeeds only while
+    /// it is open. The address is not tracked: whether a store to another
+    /// address succeeds is IMPLEMENTATION DEFINED.
+    pub exclusive_open: bool,
 }
 
 impl Default for CortexMState {
@@ -70,6 +75,7 @@ impl CortexMState {
             base_priority: 0,
             main_stack_limit: 0,
             process_stack_limit: 0,
+            exclusive_open: false,
         }
     }
 

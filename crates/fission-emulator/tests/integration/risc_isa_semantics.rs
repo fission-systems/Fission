@@ -8,7 +8,8 @@
 //! `apply_powerpc_altivec_operations.py`, `apply_powerpc_vsx_operations.py`,
 //! `apply_loongarch_vector_operations.py`, `apply_s390x_operations.py`,
 //! `apply_hexagon_circular_and_decbin.py`, `apply_sparc_vis_state.py`,
-//! `apply_riscv_fclass_and_vector_config.py`) or pins a neighbouring
+//! `apply_riscv_fclass_and_vector_config.py`, `apply_arm_mprofile_and_vfp.py`,
+//! `apply_riscv_fmin_fmax.py`) or pins a neighbouring
 //! value of the same instruction. The code bytes come from `llvm-mc`; the expected
 //! values follow the architecture manuals those scripts cite and were checked against
 //! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64,hexagon,s390x}` 8.2.2. Hexagon's are worked out by
@@ -130,6 +131,291 @@ fn check(isa: &Isa) {
         wrong.join("\n")
     );
 }
+
+const RV64_MINMAX_CASES: &[Case] = &[
+    Case {
+        name: "fmin.s of two NaNs is canonical",
+        code: "5306b528530506e0",
+        regs: &[("fa0", 0xffffffff7fc00001), ("fa1", 0xffffffff7f800001)],
+        mem: 0x0,
+        out: ("a0", 0x7fc00000),
+    },
+    Case {
+        name: "fmax.s of two NaNs is canonical",
+        code: "5316b528530506e0",
+        regs: &[("fa0", 0xffffffffffc00001), ("fa1", 0xffffffff7fc00002)],
+        mem: 0x0,
+        out: ("a0", 0x7fc00000),
+    },
+    Case {
+        name: "fmin.s(-0, +0)",
+        code: "5306b528530506e0",
+        regs: &[("fa0", 0xffffffff80000000), ("fa1", 0xffffffff00000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff80000000),
+    },
+    Case {
+        name: "fmax.s(+0, -0)",
+        code: "5316b528530506e0",
+        regs: &[("fa0", 0xffffffff00000000), ("fa1", 0xffffffff80000000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    Case {
+        name: "fmin.s with one NaN",
+        code: "5306b528530506e0",
+        regs: &[("fa0", 0xffffffff7fc00000), ("fa1", 0xffffffff3f800000)],
+        mem: 0x0,
+        out: ("a0", 0x3f800000),
+    },
+    Case {
+        name: "fadd.s of a NaN is canonical",
+        code: "5376b500530506e0",
+        regs: &[("fa0", 0xffffffffffc00001), ("fa1", 0xffffffff3f800000)],
+        mem: 0x0,
+        out: ("a0", 0x7fc00000),
+    },
+    Case {
+        name: "fmin.d of two NaNs is canonical",
+        code: "5306b52a530506e2",
+        regs: &[("fa0", 0x7ff8000000000001), ("fa1", 0x7ff0000000000001)],
+        mem: 0x0,
+        out: ("a0", 0x7ff8000000000000),
+    },
+    Case {
+        name: "fadd.d of a NaN is canonical",
+        code: "5376b502530506e2",
+        regs: &[("fa0", 0xfff8000000000001), ("fa1", 0x3ff0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x7ff8000000000000),
+    },
+];
+
+const THUMB_CASES: &[Case] = &[
+    Case {
+        name: "msr psplim reads back",
+        code: "81f30b88eff30b80",
+        regs: &[("r1", 0x20000100)],
+        mem: 0x0,
+        out: ("r0", 0x20000100),
+    },
+    Case {
+        name: "lsrs.w r0, r1, #32",
+        code: "5fea1100",
+        regs: &[("r0", 0x7), ("r1", 0x80000000)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "lsrs.w #32 carries bit 31",
+        code: "5fea11004ff0000040f10000",
+        regs: &[("r1", 0x80000000)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "lsrs.w #32 clears the carry",
+        code: "5fea11004ff0000040f10000",
+        regs: &[("r1", 0x7fffffff)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "msr apsr_nzcvq replaces the flags",
+        code: "81f3008882f30088eff30080",
+        regs: &[("r1", 0xf8000000), ("r2", 0x40000000)],
+        mem: 0x0,
+        out: ("r0", 0x40000000),
+    },
+    Case {
+        name: "msr primask 1 reads 1",
+        code: "81f31088eff31080",
+        regs: &[("r1", 0x1)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "msr primask 0 unmasks",
+        code: "81f3108882f31088eff31080",
+        regs: &[("r1", 0x1), ("r2", 0x0)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "primask out of reset",
+        code: "eff31080",
+        regs: &[("r0", 0x7)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "cpsid i sets primask",
+        code: "72b6eff31080",
+        regs: &[],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "msr faultmask 1 reads 1",
+        code: "81f31388eff31380",
+        regs: &[("r1", 0x1)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "faultmask out of reset",
+        code: "eff31380",
+        regs: &[("r0", 0x7)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "strex after a strex fails",
+        code: "d1e84f0fc1e8420f41e80000",
+        regs: &[("r1", 0x8000)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "strex after clrex fails",
+        code: "51e8000fbff32f8f41e80000",
+        regs: &[("r1", 0x8000)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "strex after ldrex succeeds",
+        code: "51e8000f41e80000",
+        regs: &[("r1", 0x8000)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "ldaex reopens the monitor",
+        code: "bff32f8fd1e8ef0f41e80000",
+        regs: &[("r1", 0x8000)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "vfma rounds once",
+        code: "a0ee201a",
+        regs: &[("s0", 0x3f800800), ("s1", 0x3f800800), ("s2", 0xbf801000)],
+        mem: 0x0,
+        out: ("s2", 0x33800000),
+    },
+    Case {
+        name: "vfms rounds once",
+        code: "a0ee601a",
+        regs: &[("s0", 0x3f800800), ("s1", 0x3f800800), ("s2", 0x3f801000)],
+        mem: 0x0,
+        out: ("s2", 0xb3800000),
+    },
+    Case {
+        name: "vfnma rounds once",
+        code: "90ee601a",
+        regs: &[("s0", 0x3f800800), ("s1", 0x3f800800), ("s2", 0xbf801000)],
+        mem: 0x0,
+        out: ("s2", 0xb3800000),
+    },
+    Case {
+        name: "vfnms rounds once",
+        code: "90ee201a",
+        regs: &[("s0", 0x3f800800), ("s1", 0x3f800800), ("s2", 0x3f801000)],
+        mem: 0x0,
+        out: ("s2", 0x33800000),
+    },
+    Case {
+        name: "vfma takes the addend's NaN first",
+        code: "a0ee201a",
+        regs: &[("s0", 0x7fc00001), ("s1", 0x3f800000), ("s2", 0x7fc00002)],
+        mem: 0x0,
+        out: ("s2", 0x7fc00002),
+    },
+    Case {
+        name: "vmls negates the product's NaN",
+        code: "00ee601a",
+        regs: &[("s0", 0x7fc00001), ("s1", 0x3f800000), ("s2", 0x3f800000)],
+        mem: 0x0,
+        out: ("s2", 0xffc00001),
+    },
+    Case {
+        name: "vnmls adds the product to the negated d",
+        code: "10ee201a",
+        regs: &[("s0", 0x7fc00001), ("s1", 0x3f800000), ("s2", 0x3f800000)],
+        mem: 0x0,
+        out: ("s2", 0x7fc00001),
+    },
+    Case {
+        name: "vcvtr rounds 1.5 to even",
+        code: "bdee401a",
+        regs: &[("s0", 0x3fc00000)],
+        mem: 0x0,
+        out: ("s2", 0x2),
+    },
+    Case {
+        name: "vcvtr rounds 2.5 to even",
+        code: "bdee401a",
+        regs: &[("s0", 0x40200000)],
+        mem: 0x0,
+        out: ("s2", 0x2),
+    },
+    Case {
+        name: "vcvt truncates",
+        code: "bdeec01a",
+        regs: &[("s0", 0x3fc00000)],
+        mem: 0x0,
+        out: ("s2", 0x1),
+    },
+    Case {
+        name: "vcvtr.u32",
+        code: "bcee401a",
+        regs: &[("s0", 0x3fc00000)],
+        mem: 0x0,
+        out: ("s2", 0x2),
+    },
+    Case {
+        name: "vcvtr toward zero",
+        code: "e1ee101abdee401a",
+        regs: &[("r1", 0xc00000), ("s0", 0x3fc00000)],
+        mem: 0x0,
+        out: ("s2", 0x1),
+    },
+    Case {
+        name: "vadd toward zero",
+        code: "e1ee101a30ee201a",
+        regs: &[("r1", 0xc00000), ("s0", 0x3f800000), ("s1", 0x34400000)],
+        mem: 0x0,
+        out: ("s2", 0x3f800001),
+    },
+];
+
+const A32_CASES: &[Case] = &[Case {
+    name: "A32 strex after ldrex succeeds",
+    code: "9f0f91e1900f81e1",
+    regs: &[("r1", 0x8000)],
+    mem: 0x0,
+    out: ("r0", 0x0),
+}];
+
+const THUMB: Isa = Isa {
+    language: "ARM:LE:32:v8-m",
+    big_endian: false,
+    stop: &[0xfe, 0xe7],
+    cases: THUMB_CASES,
+};
+
+const A32: Isa = Isa {
+    language: "ARM:LE:32:v7",
+    big_endian: false,
+    stop: &[0xfe, 0xff, 0xff, 0xea],
+    cases: A32_CASES,
+};
+
+const RV64_MINMAX: Isa = Isa {
+    cases: RV64_MINMAX_CASES,
+    ..RV64
+};
 
 const SPARC: Isa = Isa {
     language: "sparc:BE:64:default",
@@ -3332,3 +3618,20 @@ const S390X_CASES: &[Case] = &[
         out: ("r2", 0x1122334455667788),
     },
 ];
+
+/// ARM M-profile system registers, the exclusive monitor and VFP, as the Arm
+/// ARM defines them (`apply_arm_mprofile_and_vfp.py`). Bytes from `llvm-mc`.
+#[test]
+fn arm_thumb_mprofile_and_vfp() {
+    check(&THUMB);
+}
+
+#[test]
+fn arm_a32_load_exclusive_opens_the_monitor() {
+    check(&A32);
+}
+
+#[test]
+fn riscv_min_max_and_nan_results() {
+    check(&RV64_MINMAX);
+}

@@ -237,15 +237,19 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             } else {
                 u64::from(target_space.word_size)
             };
-            (
-                None,
-                offset_offset
-                    .checked_mul(addr_unit)
-                    .ok_or_else(|| anyhow!("static HandleTpl address-unit scaling overflowed"))?,
-                0u32,
-                None,
-                0u64,
-            )
+            let offset = offset_offset
+                .checked_mul(addr_unit)
+                .ok_or_else(|| anyhow!("static HandleTpl address-unit scaling overflowed"))?;
+            // Ghidra `AddrSpace::wrapOffset`: an address computed in a
+            // disassembly expression wraps at the space's width. Xtensa L32R
+            // computes its literal's address as a 64-bit sum that relies on it.
+            let offset = match target_space.addr_size {
+                size @ 1..=7 if !matches!(&*target_space.name, "const" | "unique") => {
+                    offset % ((1u64 << (size * 8)) * addr_unit)
+                }
+                _ => offset,
+            };
+            (None, offset, 0u32, None, 0u64)
         } else {
             (
                 offset_space,

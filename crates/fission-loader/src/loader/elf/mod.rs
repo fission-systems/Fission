@@ -13,6 +13,7 @@ pub mod lsda;
 pub mod schema;
 use schema::*;
 
+mod arm_attributes;
 mod packed_relocs;
 mod plt;
 mod relocation_patches;

@@ -197,3 +197,19 @@ fn an_architecture_with_no_isa_mode_is_left_alone() {
         "the block cache was flushed"
     );
 }
+
+/// The ARMv8-M spec names the process stack limit's write differently from the
+/// main one's.
+#[test]
+fn psplim_written_under_the_spec_name_reads_back() {
+    let mut emu = emulator();
+    assert!(answer_processor_userop(
+        &mut emu,
+        "setProcStackPointerLimit",
+        &[0x2000_0100]
+    ));
+    assert_eq!(
+        ask(&mut emu, "getProcessStackPointerLimit", &[]),
+        0x2000_0100
+    );
+}
