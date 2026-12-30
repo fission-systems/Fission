@@ -13,9 +13,8 @@ default = []
 ## `src/softfloat.rs` (#1930); the host FPU is never used for guest values.
 ## Kept so `--features softfloat` and the CI check that names it still build.
 softfloat = []
-## Opt-in zero-dependency lightweight p-code JIT backend (ADR 0044).
-## Strictly gated off when shadow analysis or observers are active; keeps
-## `fission-emulator` 100% `forbid(unsafe_code)` and `wasm32`-clean by default.
+## Opt-in compiler for register-only code of flat-memory full-system guests
+## (ADR 0044). Never runs for user mode, a shadow, an observer or system RAM.
 jit = ["dep:fission-jit"]
 
 [dependencies]

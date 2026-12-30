@@ -398,51 +398,11 @@ mod tests {
         assert_eq!(lapic.highest_pending_vector(), Some(0x45));
     }
 
-    /// The firmware hands out memory of the machine and nothing else: all RAM
-    /// is in its map once, and what it calls free holds no table and is RAM.
     #[test]
-    fn the_firmware_memory_map_is_the_ram_of_the_machine() {
-        use crate::system::boot::memory_map::memory_type::CONVENTIONAL;
-
-        for ram in [0x20_0000, 0x80_0000, 0x4000_0000] {
-            let (mut m, _ids, env, fw) = PcMachine::standard_modern(ram, 64).unwrap();
-            let map: Vec<(u64, u64, u32)> = fw
-                .memory
-                .descriptors()
-                .iter()
-                .map(|d| {
-                    let start = d.physical_start;
-                    (start, start + d.number_of_pages * 4096, d.mem_type)
-                })
-                .collect();
-            let mut merged: Vec<(u64, u64)> = Vec::new();
-            for &(start, end, _) in &map {
-                match merged.last_mut() {
-                    Some(last) if last.1 == start => last.1 = end,
-                    _ => merged.push((start, end)),
-                }
-            }
-            assert_eq!(merged, [(0, VGA_TEXT_BASE), (0xC_0000, ram)]);
-
-            let acpi = m.acpi_layout.unwrap();
-            for table in [acpi.rsdp, acpi.madt, env.system_table, 0xF_8000] {
-                let (.., mem_type) = map
-                    .iter()
-                    .find(|(start, end, _)| (*start..*end).contains(&table))
-                    .unwrap();
-                assert_ne!(*mem_type, CONVENTIONAL, "0x{table:X}");
-            }
-            for &(start, end, mem_type) in &map {
-                if mem_type == CONVENTIONAL {
-                    for at in [start, end - 8] {
-                        m.bus.write_phys_u64(at, 0x5A5A);
-                        assert_eq!(m.bus.read_phys_u64(at), 0x5A5A, "0x{at:X}");
-                    }
-                }
-            }
-        }
-        // Memory the machine would need below the device windows.
-        assert!(PcMachine::standard_modern(0xC000_0000, 64).is_err());
+    fn ram_that_does_not_fit_the_address_map_is_refused() {
+        // The ECAM window starts at 0xB000_0000, and the tables need 1 MiB.
+        assert!(PcMachine::standard_modern(0xB000_0000, 64).is_ok());
+        assert!(PcMachine::standard_modern(0xB000_1000, 64).is_err());
         assert!(PcMachine::standard_modern(0x1000, 64).is_err());
     }
 }

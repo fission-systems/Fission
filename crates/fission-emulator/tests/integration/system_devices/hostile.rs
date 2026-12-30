@@ -187,7 +187,7 @@ fn step(m: &mut PcMachine, rng: &mut Rng) -> u64 {
 }
 
 #[test]
-fn no_guest_access_sequence_panics_or_hangs_a_device() {
+fn random_guest_accesses_do_not_panic_or_hang_a_device() {
     let mut asserted = 0;
     for seed in 1..=8u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));

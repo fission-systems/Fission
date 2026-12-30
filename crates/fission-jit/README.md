@@ -3,7 +3,8 @@
 Compiles p-code to host machine code: straight-line register arithmetic with
 direct branches, on Linux and Windows x86-64 and macOS AArch64. Opt-in
 ([ADR 0044](../../docs/adr/0044-opt-in-pcode-jit-engine.md)); its one user is
-the `jit` feature of `fission-emulator`.
+the `jit` feature of `fission-emulator`, which runs it for 64-bit full-system
+guests in flat memory and for nothing else.
 
 ## What it compiles
 

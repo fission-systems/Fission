@@ -879,8 +879,18 @@ mod tests {
         machine.cpu.cr0 &= !cr0::PG;
         let mut guest = Guest { machine, fw, env };
         let map = guest.memory_map();
-        let covered: u64 = map.iter().map(|d| d.2 * 4096).sum();
-        assert_eq!(covered, RAM - 0x8000); // all but the VGA text window
+        let mut covered: Vec<(u64, u64)> = Vec::new();
+        for (_, start, pages, _) in &map {
+            let end = start + pages * 4096;
+            match covered.last_mut() {
+                Some(last) if last.1 == *start => last.1 = end,
+                _ => covered.push((*start, end)),
+            }
+        }
+        // All of it once, but the framebuffer: that is the display's.
+        let ram = guest.machine.bus.ram_ranges();
+        let ram: Vec<_> = ram.filter(|range| range.0 != 0xE000_0000).collect();
+        assert_eq!(covered, ram);
         assert_eq!(map.last().map(|d| (d.0, d.1)), Some((7, HEAP)));
         for (page, mem_type) in [
             (0xE0000, memory_type::ACPI_RECLAIM),

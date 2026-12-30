@@ -1,4 +1,12 @@
-//! Cleanroom, pure-Rust full-system emulation components (ADR 0043).
+//! Cleanroom, pure-Rust full-system x86-64 emulation (ADR 0043).
+//!
+//! **Experimental.** No operating system has been booted on it, no result has
+//! been compared with QEMU or hardware, no other crate uses it, and its API may
+//! change in any release. `docs/plans/qemu-system-gap-analysis.md` lists what
+//! is implemented and what is refused.
+//!
+//! A guest gets the architectural result, or [`SystemRunner::run`] stops with
+//! [`UnsupportedGuest`] and says why.
 //!
 //! Kept strictly separate from user-mode OS HLE (`crate::os::linux`,
 //! `crate::os::windows`) so full-system support never changes user-mode

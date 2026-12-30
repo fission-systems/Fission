@@ -21,7 +21,7 @@ case "${1:-}" in
   emulator_jit)
     # The full-system emulator with its opt-in JIT: only these tests differ
     # with the feature.
-    run cargo nextest run --locked --no-tests=fail -p fission-emulator --features jit -E 'test(/^(jit_differential|system)::/)'
+    run cargo nextest run --locked --no-tests=fail -p fission-emulator --features jit -E 'test(/^(jit_differential|system|system_x86|system_devices)::/)'
     ;;
   emulator_softfloat)
     run cargo check -p fission-emulator --features softfloat --all-targets --locked

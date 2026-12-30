@@ -29,13 +29,13 @@ The first version of this crate compiled blocks partly: an operation it had no c
    - `fission-emulator` keeps `#![cfg_attr(not(test), forbid(unsafe_code))]` and reaches the JIT only through its `jit` feature, off by default. It stays the reference engine, and the only one for taint, symbolic execution, TTD, observers and `verify`.
    - Executable memory and all `unsafe` but one call are in `exec_mem.rs`. The interface is safe: compiled code gets one context of integers and is never given a guest or host address.
 
-3. **All or nothing.** A block is compiled whole or not at all. An instruction with an operation, operand or register the JIT does not implement ends the block before it, and the interpreter runs that instruction from its start. Refused: every memory access, call, return, indirect and p-code-relative branch, user op, floating-point operation, division, and operand wider than eight bytes. There is no hand-over inside an instruction or a block.
+3. **All or nothing.** A block is compiled whole or not at all. An instruction with an operation, operand or register the JIT does not implement ends the block before it, and the interpreter runs that instruction from its start. Refused: every memory access, call, return, indirect and p-code-relative branch, user op, floating-point operation, division, operand wider than eight bytes, and every instruction that `SystemRunner` executes itself (ADR 0043). There is no hand-over inside an instruction or a block.
 
-4. **Exactly the interpreter's machine.** Compiled code runs on a copy of the registers, which is committed only up to the instruction at which the interpreter would have taken an interrupt. Device time advances per instruction, and step limits and the instruction count are counted per instruction.
+4. **Exactly the interpreter's machine.** Compiled code runs on a copy of the registers, which is committed only up to the instruction at which an interrupt becomes due for the interpreter. Device time advances per instruction, and step limits and the instruction count are counted per instruction.
 
 5. **Code is checked before it runs.** The emulator holds a reference to each copy-on-write page that compiled code was decoded from and compares it with the page there now before every run, so a write by any path (guest, debugger, loader) drops the code. Compiled code cannot store, so nothing changes during a run.
 
-6. **Off when it could be noticed.** It does not run with a shadow mode, an observer, an instruction limit or a snapshot trigger active, nor with UEFI firmware attached, nor **for a guest with system RAM**, whose fetches go through page tables. That last one is every booted operating system: see Consequences.
+6. **Off when it could be noticed.** It does not run with a shadow mode, an observer, an instruction limit or a snapshot trigger active, nor with UEFI firmware attached, nor outside 64-bit mode, nor **for a guest with system RAM**, whose fetches go through page tables. That last one is every booted operating system: see Consequences. A guest that can run compiled code therefore has no paging and takes no interrupts or exceptions either; they stop its run.
 
 7. **Hosts:** Linux and Windows x86-64 and macOS AArch64, the ones the tests run on. Elsewhere the crate builds and refuses to run.
 

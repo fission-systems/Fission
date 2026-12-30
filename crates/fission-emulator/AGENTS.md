@@ -1,6 +1,6 @@
 # fission-emulator Agent Guide
 
-Generated: 2026-07-09; engine section updated 2026-12-02
+Generated: 2026-07-09; engine section updated 2026-12-30
 Scope: `crates/fission-emulator`
 
 ## Overview
@@ -10,6 +10,10 @@ Scope: `crates/fission-emulator`
 This crate is a **dynamic analysis pillar**, not a decompiler semantic repair layer. Do not use it to patch decompiler output.
 
 **Execution policy: one engine, the interpreter.** The Cranelift JIT was removed on 2026-12-02 (measurements: `docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`): with a decoded-block cache the interpreter was 1.08x the JIT's CPU over the verify gate (1.5x on emulation-bound fixtures), faster on short runs, and keeping two engines in shadow/taint parity kept producing bugs. Do not add a second execution engine (JIT or otherwise); make the interpreter faster instead.
+
+One exception, [ADR 0044](../../docs/adr/0044-opt-in-pcode-jit-engine.md): the opt-in `jit` feature runs hot register-only code of a flat-memory full-system guest through `fission-jit`. It is off in every default build, compiles an instruction whole or leaves it to the interpreter, and must give exactly the interpreter's result. The interpreter stays the reference and the only engine for user mode, `verify`, taint, symbolic runs, observers and paged guests.
+
+**Full-system x86-64 (`src/system/`, [ADR 0043](../../docs/adr/0043-full-system-emulation-architecture.md)) is experimental.** Nothing in the CLI uses it and no operating system has been booted on it. Its rule: a guest gets the architectural result, or the run stops with `UnsupportedGuest` and says why. Never store a setting and ignore it, never advertise (CPUID, capability registers, ACPI) what does not work, and take expected values from the public specifications.
 
 **QEMU reference:** `vendor/qemu-11.0.2` may be consulted for structure (TB cache, page protection, linux-user mmap/brk, SMC invalidation). Never link, bind, shell out to, or copy QEMU into production paths.
 
@@ -38,10 +42,15 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Windows threads | `src/os/windows/threads.rs` | Cooperative guest threads, events, waits, per-thread TEB/TLS |
 | Bare Metal HLE | `src/os/bare_metal/mod.rs` | Minimal semihosting-style HLE |
 | Arch descriptors | `src/arch/` | Architecture metadata, calling convention traits, register maps |
+| Full-system runner | `src/system/{runner,step}.rs` | `SystemRunner`: interrupts, firmware calls, one instruction at a time; `step` executes system instructions and undoes one that faults |
+| x86-64 system state | `src/system/x86/` | Control registers and MSRs, CPUID, paging, segments, interrupt delivery, the decoder of system instructions |
+| PC machine | `src/system/{bus,machine}.rs`, `src/system/devices/` | Physical bus and `IoDevice`, `PcMachine`, device models |
+| Boot loaders, UEFI subset | `src/system/boot/` | bzImage, Multiboot 1, GPT/FAT32/PE32+, firmware tables and services over one memory map |
+| JIT session (feature `jit`) | `src/system/jit.rs` | Decides when `fission-jit` may run a block, and stops it where an interrupt is due |
 
 ## Key Invariants
 
-1. **One engine** — The p-code interpreter runs every block. It is also the reference: there is no second engine to compare against, so semantics are pinned by golden tests and by `tests/native_differential` (interpreter vs the host CPU).
+1. **One engine** — The p-code interpreter runs every block, except in a build with the `jit` feature (ADR 0044), whose compiled code is compared with it in `tests/integration/jit_differential.rs`. It is the reference, so its semantics are pinned by golden tests and by `tests/native_differential` (interpreter vs the host CPU).
 2. **No external runtime** — Never depend on QEMU, Unicorn, Capstone, or any native C/C++ binary emulation library.
 3. **Taint is per-byte** — Shadow memory tracks taint at individual byte granularity via page-level symbolic maps.
 4. **Concrete write clears taint** — When `write_space()` stores concrete bytes, the corresponding shadow entries are removed.
@@ -112,6 +121,7 @@ fission-sym: SimulationManager.explore()
 
 - Do not add a second execution engine (a JIT, or a "fast path" with its own semantics) beside the interpreter.
   - Accepted exception (2026-12-07, #1783): threaded runs (`interp::Threaded`) are a dispatch technique, not an engine. They are closures over the shared `int_value_op` / `compact_load` / `compact_store`, and `Emulator::compact_path` is the only thing that decides whether an op may skip the general path. Route every new per-op hook through `compact_path`; never restate its conditions.
+  - Accepted exception: `fission-jit` behind the `jit` feature (ADR 0044). Do not widen what it accepts without a differential test, and do not let it run part of an instruction or block.
 - Do not add QEMU, Unicorn, or Capstone as dependencies (vendor QEMU is reference-only).
 - Do not hardcode register offsets or syscall numbers for specific binaries.
 - Do not invent new calling convention or type rules in HLE handlers — consume ABI facts from `arch/`.

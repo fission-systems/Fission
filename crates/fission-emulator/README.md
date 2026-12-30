@@ -8,9 +8,13 @@ concolic exploration, and OS high-level emulation (HLE) for Linux, Windows and
 bare-metal guests.
 
 It is a dynamic-analysis pillar, not a decompiler repair layer: wrong
-decompiler output is fixed in the decompiler, never here. There is no second
-engine: the Cranelift JIT was removed in #1607 (measurements in
-`docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`). No QEMU,
+decompiler output is fixed in the decompiler, never here. The interpreter is
+the only engine in a default build; the Cranelift JIT was removed in #1607
+(measurements in `docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`).
+The opt-in `jit` feature adds a small compiler for register-only code of
+flat-memory full-system guests
+([ADR 0044](../../docs/adr/0044-opt-in-pcode-jit-engine.md)); it does not run
+for a guest with system RAM. No QEMU,
 Unicorn, Capstone or C/C++ SMT solver is linked; the solver is
 `fission-solver`. The library is `#![forbid(unsafe_code)]` outside tests,
 because guest bytes are untrusted. `AGENTS.md` has the module map and the
@@ -46,11 +50,29 @@ The crate root re-exports the types most callers need:
   `Emulator::set_symbolic_input_overrides` (replay-time read values).
 - `softfloat`, `float_ops`: IEEE 754 on raw bits; no guest value goes through
   the host FPU.
+- `system`: experimental, see below.
 
 Used by `fission-cli` (`sandbox`, `debug` and the dynamic commands),
 `fission-dir` (`verify`'s ground-truth tier), `fission-dynamic` (the emulator
 debug backend), `fission-fuzz`, `fission-causal`, `fission-sym`
 and `fission-analysis-kernel`.
+
+## Full-system emulation (experimental)
+
+`system` runs x86-64 code below an operating system
+([ADR 0043](../../docs/adr/0043-full-system-emulation-architecture.md)): a
+`PcMachine` (RAM, interrupt controllers, timers, storage, serial and text
+console, ACPI tables), privileged processor state with 4-level paging,
+interrupts and exceptions, loaders for bzImage, Multiboot 1 and UEFI
+applications, and a small UEFI firmware. `SystemRunner` drives it.
+
+No operating system has been booted on it, and no result has been compared
+with QEMU or hardware. It runs one processor, in 64-bit mode or in real mode
+with every segment at zero. A guest that needs something else stops the run
+with `UnsupportedGuest`, which names the instruction and the reason. No other
+crate uses the module, and its API may change in any release. The
+[gap analysis](../../docs/plans/qemu-system-gap-analysis.md) lists what is
+implemented, what is refused and what the tests check.
 
 ## Migrating from `fission_emulator::sym`
 
@@ -76,6 +98,11 @@ root) because they are part of the emulator's metrics contract.
 softfloat in `src/softfloat.rs`. It is kept so that `--features softfloat`,
 which CI checks, still builds.
 
+`jit` (off by default, ADR 0044) lets `SystemRunner` run hot register-only
+blocks of a 64-bit guest in flat memory as machine code, with exactly the
+interpreter's result. It changes nothing for user-mode guests, nor for a guest
+with system RAM or firmware.
+
 ## Testing
 
 ```bash
@@ -99,6 +126,10 @@ cargo bench --profile quick-release -p fission-emulator --bench emulator_bench
   `docs/architecture/EMULATOR_HLE_COVERAGE.md`), tests that need a local
   binary (`smoke_optional_musl_hello` with `FISSION_SMOKE_ELF`, a cgo program
   in `windows_crt`), and static-CRT runs that do not halt yet.
+- `tests/integration/system_x86/` and `system_devices/` hold the full-system
+  processor and devices to the Intel SDM and the device specifications;
+  `jit_differential.rs` (feature `jit`) compares compiled code with the
+  interpreter.
 - `tests/compatibility.rs` checks that the Linux layer answers each guest in
   its own ABI (`struct stat`, `iovec`, syscall registers, auxiliary vector).
   It is a binary of its own because one test sets the process-wide
@@ -137,8 +168,8 @@ Other code reads them too, so moving or rebuilding one affects:
 
 | Level | Applies as |
 |---|---|
-| L0 | `cargo fmt --check`, `cargo clippy -p fission-emulator`, `cargo check -p fission-emulator` and `--features softfloat` |
-| L1 | unit tests in `src/`; `tests/integration/`, `tests/compatibility.rs`; golden values in `interpreter_golden` |
+| L0 | `cargo fmt --check`, `cargo clippy -p fission-emulator`, `cargo check -p fission-emulator` and `--features softfloat`; clippy also with `--features jit` |
+| L1 | unit tests in `src/`; `tests/integration/`, `tests/compatibility.rs`; golden values in `interpreter_golden`; the full-system and JIT tests again with `--features jit` (`scripts/ci/feature_suite.sh emulator_jit`) |
 | L2 | `benches/emulator_bench.rs` (softfloat, p-code evaluation, memory, metrics and taint micro cases; counting allocator) |
 | L3 | `tests/native_differential/` against the host CPU (nightly at about 25 times the pull-request case count, `.github/workflows/native-differential.yml`); `tests/integration/qemu_differential/` against QEMU, judged by the manuals; `forbid(unsafe_code)`; fuzzing goes through `fission-fuzz` |
 | L4 | `fission_cli sandbox` and `fission_cli verify --tier ground-truth` over the verify gate |

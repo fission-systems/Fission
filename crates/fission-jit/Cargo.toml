@@ -12,6 +12,7 @@ default = []
 
 [dependencies]
 fission-pcode-ir = { path = "../fission-pcode-ir" }
+# Feature unification only (ADR 0042).
 fission-workspace-hack = { path = "../fission-workspace-hack" }
 thiserror = "2.0"
 
