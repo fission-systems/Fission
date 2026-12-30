@@ -12,10 +12,31 @@ use crate::runtime::{
 };
 
 use super::generate::sample_indices;
-use super::{Domain, Field, Form, InstructionTemplate, TemplateError};
+use super::{Domain, Field, Form, InstructionTemplate, Range, TemplateError};
 
 /// Zeros after a word, for the decoder to look into.
 const WINDOW: usize = 16;
+
+/// Where [`Prover::check_addresses`] writes each address form: both ends of the
+/// address space, a page boundary, the 2^32 boundary and the signed middle.
+pub const ADDRESSES: [u64; 8] = [
+    0,
+    4,
+    0xffc,
+    0x1000,
+    1 << 31,
+    1 << 32,
+    MIDDLE,
+    u64::MAX - 0xfff,
+];
+
+/// The last page below the signed middle. A word may not decode there; one that
+/// does is checked like any other.
+const MIDDLE: u64 = (1 << 63) - 0x1000;
+
+/// Where the constructors that [`Prover::check_addresses`] holds words to are
+/// read.
+const REFERENCE: u64 = 0x1000_0000;
 
 /// Why a word does not prove its template.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,24 +300,9 @@ impl Prover {
         address: u64,
         regions: &mut Regions,
     ) -> Result<(), ProofFailure> {
-        let (word, witness) = self.decode(form, template, operands, address)?;
+        let (_, witness) = self.decode(form, template, operands, address)?;
         let fail = |why| Err(failure(form, operands, address, why));
-        if witness.length != 4 {
-            return fail(Why::Length(witness.length));
-        }
-        if witness.read_end > 4 {
-            return fail(Why::ReadPastWord(witness.read_end));
-        }
-        let request = form.request(operands);
-        if reads_as(&request, &witness.mnemonic, &witness.operands_text).is_none() {
-            return fail(Why::Text {
-                mnemonic: witness.mnemonic,
-                operands_text: witness.operands_text,
-            });
-        }
-        if witness.address_bases != form.address_bases() {
-            return fail(Why::AddressBase);
-        }
+        read_back(form, operands, address, &witness)?;
         let kind = regions.kind(form, operands, address);
         match regions.bound.get(&kind) {
             Some(constructors) if *constructors == witness.constructors => Ok(()),
@@ -305,27 +311,92 @@ impl Prover {
             None => {
                 let representative = regions.representative(operands, &kind);
                 let (word, stands) = self.decode(form, template, &representative, address)?;
-                match self.encoder.encode(&form.request(&representative), address) {
-                    Ok(found)
-                        if found.bytes == word.to_le_bytes()
-                            && found.unspecified.iter().all(|&bits| bits == 0) =>
-                    {
-                        let same = stands.constructors == witness.constructors;
-                        regions.bound.insert(kind, stands.constructors);
-                        if same {
-                            Ok(())
-                        } else {
-                            fail(Why::Tree)
-                        }
-                    }
-                    found => Err(failure(
-                        form,
-                        &representative,
-                        address,
-                        Why::Representative(found.map(|found| found.bytes)),
-                    )),
+                self.search_writes(form, &representative, address, word)?;
+                let same = stands.constructors == witness.constructors;
+                regions.bound.insert(kind, stands.constructors);
+                if same {
+                    Ok(())
+                } else {
+                    fail(Why::Tree)
                 }
             }
+        }
+    }
+
+    /// Writes an address form at every address of [`ADDRESSES`] and checks each
+    /// word as [`Prover::check_word`] does, except that every word is compared
+    /// with the search encoder's and held to the constructors it binds at one
+    /// ordinary address. Returns how many words were checked; a form with no
+    /// address operand has none.
+    pub fn check_addresses(
+        &self,
+        form: &Form,
+        template: &InstructionTemplate,
+    ) -> Result<u64, ProofFailure> {
+        let mut checked = 0;
+        for (position, domain) in form.domains.iter().enumerate() {
+            let Domain::Address {
+                base,
+                displacements,
+            } = domain
+            else {
+                continue;
+            };
+            for displacement in edges(displacements) {
+                let at = |address: u64| {
+                    let mut operands: Vec<Operand> = form
+                        .domains
+                        .iter()
+                        .map(|domain| domain.operand(domain.count() / 3, address))
+                        .collect();
+                    operands[position] =
+                        Operand::Address(base.of(address).wrapping_add(displacement as u64));
+                    operands
+                };
+                let (_, reference) = self.decode(form, template, &at(REFERENCE), REFERENCE)?;
+                for address in ADDRESSES {
+                    let operands = at(address);
+                    let (word, witness) = match self.decode(form, template, &operands, address) {
+                        Err(failure)
+                            if address == MIDDLE && matches!(failure.why, Why::Decode(_)) =>
+                        {
+                            continue
+                        }
+                        decoded => decoded?,
+                    };
+                    read_back(form, &operands, address, &witness)?;
+                    if witness.constructors != reference.constructors {
+                        return Err(failure(form, &operands, address, Why::Tree));
+                    }
+                    self.search_writes(form, &operands, address, word)?;
+                    checked += 1;
+                }
+            }
+        }
+        Ok(checked)
+    }
+
+    /// The search encoder writes `word` for `operands`, and decides every bit.
+    fn search_writes(
+        &self,
+        form: &Form,
+        operands: &[Operand],
+        address: u64,
+        word: u32,
+    ) -> Result<(), ProofFailure> {
+        match self.encoder.encode(&form.request(operands), address) {
+            Ok(found)
+                if found.bytes == word.to_le_bytes()
+                    && found.unspecified.iter().all(|&bits| bits == 0) =>
+            {
+                Ok(())
+            }
+            found => Err(failure(
+                form,
+                operands,
+                address,
+                Why::Representative(found.map(|found| found.bytes)),
+            )),
         }
     }
 
@@ -382,6 +453,50 @@ impl Prover {
             .map_err(|error| fail(Why::Decode(format!("{error:#}"))))?;
         Ok((word, witness))
     }
+}
+
+/// The decode says the word is one instruction of 4 bytes that reads nothing
+/// after them, is written as asked and measures its addresses as declared.
+fn read_back(
+    form: &Form,
+    operands: &[Operand],
+    address: u64,
+    witness: &Witness,
+) -> Result<(), ProofFailure> {
+    let fail = |why| Err(failure(form, operands, address, why));
+    if witness.length != 4 {
+        return fail(Why::Length(witness.length));
+    }
+    if witness.read_end > 4 {
+        return fail(Why::ReadPastWord(witness.read_end));
+    }
+    let request = form.request(operands);
+    if reads_as(&request, &witness.mnemonic, &witness.operands_text).is_none() {
+        return fail(Why::Text {
+            mnemonic: witness.mnemonic.clone(),
+            operands_text: witness.operands_text.clone(),
+        });
+    }
+    if witness.address_bases != form.address_bases() {
+        return fail(Why::AddressBase);
+    }
+    Ok(())
+}
+
+/// Each range's ends, and 0 and one stride either side where the ranges hold
+/// them.
+fn edges(ranges: &[Range]) -> BTreeSet<i64> {
+    let mut edges = BTreeSet::new();
+    for range in ranges {
+        let stride = range.stride as i64;
+        edges.extend([range.min, range.max]);
+        edges.extend(
+            [0, -stride, stride]
+                .into_iter()
+                .filter(|&value| ranges.iter().any(|range| range.contains(value))),
+        );
+    }
+    edges
 }
 
 fn failure(form: &Form, operands: &[Operand], address: u64, why: Why) -> ProofFailure {

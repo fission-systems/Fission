@@ -6,7 +6,7 @@ use std::path::Path;
 
 use fission_sleigh::instruction_form::{
     BitRun, Domain, Field, Form, GenerateCause, Generator, InstructionTemplate, Prover, Range,
-    TemplateError, Why,
+    TemplateError, Why, ADDRESSES,
 };
 use fission_sleigh::runtime::{
     Alias, Base, ConstructorTracer, Encoder, Operand, Required, RuntimeSleighFrontend,
@@ -833,4 +833,37 @@ fn a_witness_tells_operand_constructors_apart() {
     let bound = |word| tracer.witness(&window(word), ADDRESS).unwrap().constructors;
     // `add x0, x1, x2` and `add x0, xzr, x2`.
     assert_ne!(bound(0x8b02_0020), bound(0x8b02_03e0));
+}
+
+/// The edges of each address form's reach, written across the address space.
+#[test]
+fn address_forms_read_back_at_every_address() {
+    for (language, form, displacements) in [(A64, &B, 5), (RV64, &JAL, 5), (A64, &ADRP, 1)] {
+        let (prover, template) = proven(language, form);
+        let checked = prover
+            .check_addresses(form, &template)
+            .unwrap_or_else(|e| panic!("{e}"));
+        // At the middle of the address space a word may not decode.
+        let addresses = ADDRESSES.len() as u64;
+        assert!(
+            (displacements * (addresses - 1)..=displacements * addresses).contains(&checked),
+            "{}: {checked}",
+            form.name
+        );
+    }
+    let (prover, template) = proven(A64, &ADD);
+    assert_eq!(prover.check_addresses(&ADD, &template), Ok(0));
+}
+
+#[test]
+fn a_wrong_address_base_fails_at_the_first_address() {
+    let (prover, mut template) = proven(A64, &ADRP);
+    match &mut template.fields.to_mut()[1] {
+        Field::Address { base, .. } => *base = Base::Instruction,
+        other => panic!("{other:?}"),
+    }
+    let failure = prover
+        .check_addresses(&ADRP_AS_INSTRUCTION_RELATIVE, &template)
+        .expect_err("`adrp` reads its own page");
+    assert_eq!((failure.address, failure.why), (0, Why::AddressBase));
 }

@@ -9,7 +9,7 @@ mod source;
 mod template;
 
 pub use generate::{GenerateCause, GenerateError, Generator};
-pub use proof::{ProofFailure, Prover, Regions, Why};
+pub use proof::{ProofFailure, Prover, Regions, Why, ADDRESSES};
 pub use source::{render_table, TableHeader};
 pub use template::{BitRun, Field, InstructionTemplate, Range, TemplateError};
 

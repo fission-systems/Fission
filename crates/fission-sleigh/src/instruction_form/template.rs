@@ -173,7 +173,7 @@ impl Range {
         self.min.wrapping_add((index * self.stride) as i64)
     }
 
-    fn contains(&self, value: i64) -> bool {
+    pub(super) fn contains(&self, value: i64) -> bool {
         value >= self.min
             && value <= self.max
             && (value.wrapping_sub(self.min) as u64).checked_rem(self.stride) == Some(0)
