@@ -655,6 +655,11 @@ impl<'a> SubvarFlowSolver<'a> {
             if self.is_global_storage(&var_name) {
                 return false;
             }
+            // `(int)x` of a floating-point `x` converts it; it does not take
+            // the low bits, so there is no narrower variable in `x`.
+            if matches!(self.type_map.get(&var_name), Some(NirType::Float { .. })) {
+                return false;
+            }
             if let Some(existing) = self.varmap.get(&var_name) {
                 if existing.mask != mask {
                     return false;
@@ -1598,6 +1603,32 @@ mod tests {
         };
         assert!(apply_subvar_flow_pass(&mut func));
         assert!(!writes_var(&func, "eax"), "{:?}", func.body);
+    }
+
+    /// `v = (int)x; return (long)v` of a double: `v` is a conversion of `x`,
+    /// not its low word, and a negative `x` has no `(uint)x`.
+    #[test]
+    fn a_conversion_of_a_float_is_not_narrowed_into_it() {
+        let cast = |ty: NirType, name: &str| PreHirExpr::Cast {
+            ty,
+            expr: var(name),
+        };
+        let int = |bits| NirType::Int { bits, signed: true };
+        let mut func = PreHirFunction::default();
+        func.params.push(tbinding(
+            "x",
+            NirType::Float { bits: 64 },
+            NirBindingOrigin::ParamIndex(0),
+        ));
+        func.locals
+            .push(tbinding("v", u32_ty(), NirBindingOrigin::Temp));
+        func.body = vec![
+            assign_var("v", cast(int(32), "x")),
+            PreHirStmt::Return(Some(cast(int(64), "v")), Default::default()),
+        ];
+        let before = func.body.clone();
+        assert!(!apply_subvar_flow_pass(&mut func));
+        assert_eq!(func.body, before);
     }
 
     /// `g = (uint)x` writes file-scope storage (an `adrp`+offset global on

@@ -451,7 +451,33 @@ fn optimize_expr_with_context(
                     }
                     _ => true,
                 };
+                // A cast of a floating-point value converts it, and the inner
+                // conversion decides what a negative or large value becomes:
+                // `(uint)(int)d` is `0xffffffff` for `-1.0`, and `(uint)d` is
+                // not defined for it. Converting straight to the outer type
+                // agrees only where the inner one holds every outer value.
+                let conversion_kept = !matches!(val_ty, NirType::Float { .. })
+                    || match (&*outer_ty, &*inner_ty) {
+                        (
+                            NirType::Int {
+                                bits: outer_bits,
+                                signed: outer_signed,
+                            },
+                            NirType::Int {
+                                bits: inner_bits,
+                                signed: inner_signed,
+                            },
+                        ) => {
+                            if outer_signed == inner_signed {
+                                outer_bits <= inner_bits
+                            } else {
+                                *inner_signed && outer_bits < inner_bits
+                            }
+                        }
+                        _ => outer_ty == inner_ty,
+                    };
                 if extension_kept
+                    && conversion_kept
                     && (outer_bits <= inner_bits
                         || (val_bits <= inner_bits && signedness_preserved))
                 {
@@ -637,6 +663,42 @@ mod tests {
                 expr: Box::new(PreHirExpr::Var("x".to_string())),
             }
         );
+    }
+
+    #[test]
+    fn a_float_keeps_the_integer_type_it_is_converted_to() {
+        let int = |bits, signed| NirType::Int { bits, signed };
+        let type_map = [("d".to_string(), NirType::Float { bits: 64 })]
+            .into_iter()
+            .collect();
+        let cast = |ty: NirType, expr| PreHirExpr::Cast {
+            ty,
+            expr: Box::new(expr),
+        };
+        let d = || PreHirExpr::Var("d".to_string());
+
+        // `(uint)(int)d` and `(int)(uint)d` take different values from `(uint)d`
+        // and `(int)d` where the inner type cannot hold the outer one's.
+        for (outer, inner) in [
+            (int(32, false), int(32, true)),
+            (int(32, true), int(32, false)),
+            (int(64, true), int(32, true)),
+        ] {
+            let original = cast(outer, cast(inner, d()));
+            let mut expr = original.clone();
+            optimize_expr(&mut expr, &type_map, &HashMap::default());
+            assert_eq!(expr, original);
+        }
+
+        // `(uint)(long long)d` is how a 64-bit target converts to `uint`.
+        for (outer, inner) in [
+            (int(32, false), int(64, true)),
+            (int(32, true), int(64, true)),
+        ] {
+            let mut expr = cast(outer.clone(), cast(inner, d()));
+            assert!(optimize_expr(&mut expr, &type_map, &HashMap::default()));
+            assert_eq!(expr, cast(outer, d()));
+        }
     }
 
     #[test]
