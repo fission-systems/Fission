@@ -218,9 +218,19 @@ impl OsEnvironment for SystemEnv {
                 m.mmu.invlpg(addr);
                 Ok(HleResult::Continue)
             }
-            "invpcid" => {
+            "invpcid" | "invlpga" => {
                 let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                 m.mmu.flush_tlb(true);
+                Ok(HleResult::Continue)
+            }
+            "clflush" | "monitor" | "monitorx" | "umonitor" => Ok(HleResult::Continue),
+            "mwait" | "mwaitx" | "umwait" | "tpause" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                m.cpu.halted = true;
+                Ok(HleResult::Continue)
+            }
+            "rdpmc" => {
+                emu.callother_result = 0;
                 Ok(HleResult::Continue)
             }
             "swapgs" => {
@@ -401,6 +411,16 @@ impl OsEnvironment for SystemEnv {
                     } else {
                         m.cpu.tr.selector = sel;
                     }
+                }
+                Ok(HleResult::Continue)
+            }
+            "LocalDescriptorTableRegister" => {
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                if input_vals.is_empty() {
+                    emu.callother_result = u64::from(m.cpu.ldtr.selector);
+                } else {
+                    let sel = arg(0) as u16;
+                    m.cpu.ldtr.selector = sel;
                 }
                 Ok(HleResult::Continue)
             }
