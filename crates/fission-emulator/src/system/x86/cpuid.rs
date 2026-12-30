@@ -151,12 +151,19 @@ pub fn query_cpuid(profile: &CpuidProfile, leaf: u32, subleaf: u32) -> CpuidResu
                 // XCR0 supported bits: x87 (0) | SSE (1) | AVX (2); matches `SystemEnv`.
                 eax: 0x07,
                 ebx: 576,
-                ecx: 576,
+                ecx: 832, // 512 FX + 64 header + 256 AVX YMMH.
                 edx: 0,
             },
             1 => CpuidResult {
                 // XSAVEOPT (0) | XSAVEC (1) | XGETBV_ECX1 (2) | XSAVES (3).
                 eax: 0x0F,
+                ebx: 576,
+                ecx: 0,
+                edx: 0,
+            },
+            2 => CpuidResult {
+                // AVX (YMM_Hi128) state component: 256 bytes at offset 576.
+                eax: 256,
                 ebx: 576,
                 ecx: 0,
                 edx: 0,
@@ -248,9 +255,12 @@ mod tests {
         let leaf_d0 = query_cpuid(&profile, 0x0D, 0);
         assert_eq!(leaf_d0.eax, 0x07);
         assert_eq!(leaf_d0.ebx, 576);
-        assert_eq!(leaf_d0.ecx, 576);
+        assert_eq!(leaf_d0.ecx, 832);
         let leaf_d1 = query_cpuid(&profile, 0x0D, 1);
         assert_eq!(leaf_d1.eax, 0x0F);
+        let leaf_d2 = query_cpuid(&profile, 0x0D, 2);
+        assert_eq!(leaf_d2.eax, 256);
+        assert_eq!(leaf_d2.ebx, 576);
         let ext1 = query_cpuid(&profile, 0x8000_0001, 0);
         assert_ne!(ext1.edx & (1 << 29), 0, "LM");
         assert_ne!(ext1.edx & (1 << 20), 0, "NX");

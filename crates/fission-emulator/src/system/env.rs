@@ -339,8 +339,9 @@ impl OsEnvironment for SystemEnv {
                         .cpu
                         .xcr0
                 };
-                // Write 512-byte FX area marker + 64-byte XSTATE header (`xstate_bv = xcr0`).
-                let mut area = vec![0u8; 576];
+                // Write 512-byte FX area + 64-byte XSTATE header (`xstate_bv = xcr0`) + optional 256-byte AVX area.
+                let area_len = if (xcr0 & 0x04) != 0 { 832 } else { 576 };
+                let mut area = vec![0u8; area_len];
                 area[24..28].copy_from_slice(&0x1F80u32.to_le_bytes()); // default MXCSR
                 area[512..520].copy_from_slice(&xcr0.to_le_bytes());
                 let ram = emu.state.ram_space();

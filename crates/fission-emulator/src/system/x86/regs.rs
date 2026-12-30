@@ -83,6 +83,7 @@ pub mod msr {
     pub const IA32_TSC_DEADLINE: u32 = 0x0000_06E0;
     pub const IA32_X2APIC_BASE: u32 = 0x0000_0800;
     pub const IA32_X2APIC_END: u32 = 0x0000_083F;
+    pub const IA32_XSS: u32 = 0x0000_0DA0;
     pub const IA32_EFER: u32 = 0xC000_0080;
     pub const IA32_STAR: u32 = 0xC000_0081;
     pub const IA32_LSTAR: u32 = 0xC000_0082;
@@ -325,6 +326,7 @@ impl MsrState {
             }
             msr::IA32_MTRR_DEF_TYPE => self.mtrr_def_type,
             msr::IA32_TSC_DEADLINE => self.tsc_deadline,
+            msr::IA32_XSS => 0, // No supervisor XSAVE states advertised (CPUID.0DH:01H:ECX == 0).
             msr::IA32_EFER => self.efer,
             msr::IA32_STAR => self.star,
             msr::IA32_LSTAR => self.lstar,
@@ -363,6 +365,12 @@ impl MsrState {
             }
             msr::IA32_MTRR_DEF_TYPE => self.mtrr_def_type = value,
             msr::IA32_TSC_DEADLINE => self.tsc_deadline = value,
+            msr::IA32_XSS => {
+                // Only bit mask 0 is valid when CPUID.0DH:01H:ECX == 0 (Intel SDM Vol. 3A 13.12).
+                if value != 0 {
+                    return Err(MsrFault::GeneralProtection(index));
+                }
+            }
             msr::IA32_EFER => {
                 // LMA (bit 10) is read-only hardware state.
                 self.efer = (self.efer & efer::LMA) | (value & !efer::LMA);
@@ -662,6 +670,14 @@ mod tests {
             cpu.msrs.write(m, val).unwrap();
             assert_eq!(cpu.msrs.read(m, 0).unwrap(), val);
         }
+
+        // IA32_XSS matches CPUID.0DH:01H (XSAVES=1, supported supervisor states=0).
+        assert_eq!(cpu.msrs.read(msr::IA32_XSS, 0).unwrap(), 0);
+        cpu.msrs.write(msr::IA32_XSS, 0).unwrap();
+        assert!(matches!(
+            cpu.msrs.write(msr::IA32_XSS, 1),
+            Err(MsrFault::GeneralProtection(msr::IA32_XSS))
+        ));
 
         // Unknown MSR raises #GP.
         assert!(matches!(
