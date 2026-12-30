@@ -1010,36 +1010,26 @@ fn rewrite_expr(expr: &mut PreHirExpr, varmap: &HashMap<String, ReplaceVar>) {
                 }
             }
 
-            let l_narrow_ty = if let PreHirExpr::Var(n) = &**lhs {
-                varmap.get(n).map(|r| r.new_type.clone())
-            } else {
-                None
+            let narrow_copy = |expr: &PreHirExpr| match expr {
+                PreHirExpr::Var(name) => varmap.get(name),
+                _ => None,
             };
-            let r_narrow_ty = if let PreHirExpr::Var(n) = &**rhs {
-                varmap.get(n).map(|r| r.new_type.clone())
-            } else {
-                None
-            };
+            if let Some(rep) = narrow_copy(lhs).or_else(|| narrow_copy(rhs)) {
+                take_signedness(ty, &rep.new_type);
+            }
 
             rewrite_expr(lhs, varmap);
             rewrite_expr(rhs, varmap);
-
-            if let Some(nty) = l_narrow_ty.or(r_narrow_ty) {
-                *ty = nty;
-            }
         }
         PreHirExpr::Unary {
             expr: inner, ty, ..
         } => {
-            let narrow_ty = if let PreHirExpr::Var(name) = &**inner {
-                varmap.get(name).map(|rep| rep.new_type.clone())
-            } else {
-                None
-            };
-            rewrite_expr(inner, varmap);
-            if let Some(nty) = narrow_ty {
-                *ty = nty;
+            if let PreHirExpr::Var(name) = &**inner {
+                if let Some(rep) = varmap.get(name) {
+                    take_signedness(ty, &rep.new_type);
+                }
             }
+            rewrite_expr(inner, varmap);
         }
         PreHirExpr::Var(name) => {
             if let Some(rep) = varmap.get(name) {
@@ -1112,11 +1102,60 @@ fn rewrite_lvalue(lhs: &mut PreHirLValue, varmap: &HashMap<String, ReplaceVar>) 
     }
 }
 
+/// Gives an operation the signedness of a narrow copy it reads, which says how
+/// the value extends. The width stays: a narrow operand does not make the
+/// operation narrow, since the uses of a pull point are not traced and it may
+/// feed a wider value.
+fn take_signedness(ty: &mut NirType, operand: &NirType) {
+    if let NirType::Int { signed, .. } = ty {
+        *signed = matches!(operand, NirType::Int { signed: true, .. });
+    }
+}
+
+/// The width of the narrow copy `rhs` is stored into, when the operation also
+/// reads one. The low bits of these operators depend only on their operands' low
+/// bits, so computing them at that width stores the same value.
+fn narrowed_width(
+    lhs: &PreHirLValue,
+    rhs: &PreHirExpr,
+    varmap: &HashMap<String, ReplaceVar>,
+) -> Option<u32> {
+    use PreHirBinaryOp::{Add, And, Mul, Or, Sub, Xor};
+    let PreHirLValue::Var(dest) = lhs else {
+        return None;
+    };
+    let bits = varmap.get(dest)?.bitsize;
+    let narrowed = |expr: &PreHirExpr| matches!(expr, PreHirExpr::Var(n) if varmap.contains_key(n));
+    let reads_narrowed = match rhs {
+        PreHirExpr::Binary {
+            op: Add | Sub | Mul | And | Or | Xor,
+            lhs,
+            rhs,
+            ..
+        } => narrowed(lhs) || narrowed(rhs),
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Neg | PreHirUnaryOp::BitNot,
+            expr,
+            ..
+        } => narrowed(expr),
+        _ => false,
+    };
+    reads_narrowed.then_some(bits)
+}
+
 fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
+            let width = narrowed_width(lhs, rhs, varmap);
             rewrite_lvalue(lhs, varmap);
             rewrite_expr(rhs, varmap);
+            if let (Some(width), PreHirExpr::Binary { ty, .. } | PreHirExpr::Unary { ty, .. }) =
+                (width, rhs)
+            {
+                if let NirType::Int { bits, .. } = ty {
+                    *bits = width;
+                }
+            }
         }
         PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             rewrite_expr(expr, varmap);
@@ -1342,8 +1381,9 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
 
             // Main rewrites the body after every applied candidate, so the next candidate
             // sees (and is rewritten against) the previous one's result. Batching is only
-            // equivalent while the solutions touch disjoint statements: `rewrite_expr` picks
-            // a Binary's type from whichever operand is narrowed, so one statement holding
+            // equivalent while the solutions touch disjoint statements: `rewrite_expr` takes
+            // an operation's signedness from whichever operand is narrowed and `rewrite_stmt`
+            // narrows it when its destination is renamed too, so one statement holding
             // variables of two solutions rewrites differently in one shot than in two.
             // `stale_vars` holds every variable pending rewrites touch plus everything that
             // shares a statement with one, so a new key in it (or one already pending) means
@@ -1841,6 +1881,16 @@ mod tests {
         let changed = apply_subvar_flow_pass(&mut func);
         assert!(changed);
 
+        // The sum that fills the narrowed `x` is computed narrow with it.
+        assert!(
+            matches!(
+                &func.body[0],
+                PreHirStmt::Assign { rhs: PreHirExpr::Binary { ty, .. }, .. } if *ty == u8_ty()
+            ),
+            "{:?}",
+            func.body[0]
+        );
+
         // Verify z comparison is bridged and y's masking AND is completely eliminated
         if let PreHirStmt::Assign { rhs, .. } = &func.body[2] {
             if let PreHirExpr::Binary { lhs, rhs, .. } = rhs {
@@ -1860,6 +1910,191 @@ mod tests {
         } else {
             panic!("Statement 3 should be an assignment");
         }
+    }
+
+    /// `d = (uchar)cf; *p = *p + d; r = -d;` -- `d` is a pull point, whose
+    /// uses are not traced. Renaming it onto the narrow copy keeps its value
+    /// but says nothing about the width of an operation that reads it (an x86
+    /// `adc` typed 8 bits cut the high word of every 64-bit add).
+    #[test]
+    fn a_narrowed_operand_does_not_narrow_the_operation_that_reads_it() {
+        let ptr = NirType::Ptr(Box::new(u32_ty()));
+        let load = PreHirExpr::Load {
+            ptr: var("p"),
+            ty: u32_ty(),
+        };
+        let mut func = PreHirFunction {
+            name: "carry".into(),
+            params: vec![tbinding("p", ptr, NirBindingOrigin::ParamIndex(0))],
+            locals: vec![
+                tbinding("cf", u8_ty(), NirBindingOrigin::Temp),
+                tbinding("d", u8_ty(), NirBindingOrigin::Temp),
+                tbinding("r", u32_ty(), NirBindingOrigin::Temp),
+            ],
+            body: vec![
+                assign_var(
+                    "cf",
+                    PreHirExpr::Call {
+                        target: "__carry".into(),
+                        args: vec![load.clone(), load.clone()],
+                        ty: NirType::Bool,
+                        origin: Default::default(),
+                    },
+                ),
+                assign_var(
+                    "d",
+                    PreHirExpr::Cast {
+                        ty: u8_ty(),
+                        expr: var("cf"),
+                    },
+                ),
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Deref {
+                        ptr: var("p"),
+                        ty: u32_ty(),
+                    },
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(load),
+                        rhs: var("d"),
+                        ty: u32_ty(),
+                    },
+                },
+                assign_var(
+                    "r",
+                    PreHirExpr::Unary {
+                        op: PreHirUnaryOp::Neg,
+                        expr: var("d"),
+                        ty: u32_ty(),
+                    },
+                ),
+            ],
+            ..Default::default()
+        };
+
+        assert!(apply_subvar_flow_pass(&mut func));
+
+        let PreHirStmt::Assign {
+            rhs: PreHirExpr::Binary { rhs, ty, .. },
+            ..
+        } = &func.body[2]
+        else {
+            panic!("expected the store, got {:?}", func.body);
+        };
+        assert_eq!(**rhs, PreHirExpr::Var("cf_sub8".into()));
+        assert_eq!(*ty, u32_ty(), "the sum keeps its width");
+        let PreHirStmt::Assign {
+            rhs: PreHirExpr::Unary { ty, .. },
+            ..
+        } = &func.body[3]
+        else {
+            panic!("expected the negation, got {:?}", func.body);
+        };
+        assert_eq!(*ty, u32_ty(), "the negation keeps its width");
+    }
+
+    /// `w = (int)b; x = 1; x ^= w;` -- `x` has two definitions and is not
+    /// narrowed, so the xor keeps its width. It still reads the signed copy of
+    /// `b`, which says how the value extends.
+    #[test]
+    fn a_narrowed_operand_still_says_how_the_operation_extends() {
+        let signed = |bits| NirType::Int { bits, signed: true };
+        let one = PreHirExpr::Const(1, u32_ty());
+        let mut func = PreHirFunction {
+            name: "select".into(),
+            params: vec![tbinding("b", signed(8), NirBindingOrigin::ParamIndex(0))],
+            locals: vec![
+                tbinding("w", signed(32), NirBindingOrigin::Temp),
+                tbinding("x", u32_ty(), NirBindingOrigin::Temp),
+            ],
+            body: vec![
+                assign_var(
+                    "w",
+                    PreHirExpr::Cast {
+                        ty: signed(32),
+                        expr: var("b"),
+                    },
+                ),
+                assign_var("x", one),
+                assign_var(
+                    "x",
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Xor,
+                        lhs: var("x"),
+                        rhs: var("w"),
+                        ty: u32_ty(),
+                    },
+                ),
+                PreHirStmt::Return(Some(*var("x")), Default::default()),
+            ],
+            ..Default::default()
+        };
+
+        assert!(apply_subvar_flow_pass(&mut func));
+
+        let PreHirStmt::Assign {
+            rhs: PreHirExpr::Binary { ty, .. },
+            ..
+        } = &func.body[2]
+        else {
+            panic!("expected the xor, got {:?}", func.body);
+        };
+        assert_eq!(*ty, signed(32));
+    }
+
+    /// `al = a ^ b; eax = (uchar)al; return eax;` with unsigned byte operands
+    /// and a register declared signed. How the narrow value extends is for the
+    /// operands to say: typed from `al`, the xor of two `uchar` came back
+    /// negative.
+    #[test]
+    fn a_narrowed_operation_takes_its_signedness_from_the_operand() {
+        let i8_ty = NirType::Int {
+            bits: 8,
+            signed: true,
+        };
+        let mut func = PreHirFunction {
+            name: "xor".into(),
+            params: vec![
+                tbinding("a", u8_ty(), NirBindingOrigin::ParamIndex(0)),
+                tbinding("b", u8_ty(), NirBindingOrigin::ParamIndex(1)),
+            ],
+            locals: vec![
+                tbinding("al", i8_ty, NirBindingOrigin::Temp),
+                tbinding("eax", u32_ty(), NirBindingOrigin::Temp),
+            ],
+            body: vec![
+                assign_var(
+                    "al",
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Xor,
+                        lhs: var("a"),
+                        rhs: var("b"),
+                        ty: u8_ty(),
+                    },
+                ),
+                assign_var(
+                    "eax",
+                    PreHirExpr::Cast {
+                        ty: u8_ty(),
+                        expr: var("al"),
+                    },
+                ),
+                PreHirStmt::Return(Some(*var("eax")), Default::default()),
+            ],
+            ..Default::default()
+        };
+
+        assert!(apply_subvar_flow_pass(&mut func));
+
+        let PreHirStmt::Assign {
+            rhs: PreHirExpr::Binary { ty, .. },
+            ..
+        } = &func.body[0]
+        else {
+            panic!("expected the xor, got {:?}", func.body);
+        };
+        assert_eq!(*ty, u8_ty());
     }
 
     /// `x = a + b; y = x & 0xff; z = x == 12;` -- the comparison reads all
@@ -2436,14 +2671,14 @@ mod tests {
     }
 
     /// Two disjoint solutions (`x`->u8 and `z`->u16) meet in `y = a + b`. Main rewrites
-    /// the first solution before it solves the second; merging both into one rewrite
-    /// makes `rewrite_expr` pick the Binary's type from a different operand. Which
-    /// solution goes first is main's `FxHashSet` order, which depends on the names, so
-    /// the shape is run under many spellings: both orders occur, and each must match
-    /// main exactly (body and declared locals).
+    /// the first solution before it solves the second, and the indexed pass batches
+    /// rewrites. Which solution goes first is main's `FxHashSet` order, which depends
+    /// on the names, so the shape is run under many spellings: both orders occur, and
+    /// each must match main exactly (body and declared locals). Neither solution
+    /// narrows `y`, so the sum keeps its width.
     #[test]
     fn disjoint_solutions_sharing_a_statement_are_rewritten_in_candidate_order() {
-        let mut seen_types = std::collections::BTreeSet::new();
+        let mut orders = std::collections::BTreeSet::new();
         for k in 0..96 {
             let (x, z, a, b, y) = (
                 format!("x{k}"),
@@ -2480,19 +2715,26 @@ mod tests {
             };
             let (changed, out) = assert_matches_main(&func);
             assert!(changed, "the repro must actually narrow something");
-            if let PreHirStmt::Assign {
-                rhs: PreHirExpr::Binary { ty, .. },
-                ..
-            } = &out.body[2]
-            {
-                seen_types.insert(format!("{ty:?}"));
-            }
+            let declared = |source: &str| {
+                let prefix = format!("{source}_sub");
+                out.locals
+                    .iter()
+                    .position(|local| local.name.starts_with(&prefix))
+                    .expect("both sources are narrowed")
+            };
+            orders.insert(declared(&x) < declared(&z));
+            assert!(
+                matches!(
+                    &out.body[2],
+                    PreHirStmt::Assign { rhs: PreHirExpr::Binary { ty, .. }, .. }
+                        if *ty == u64_ty()
+                ),
+                "{:?}",
+                out.body[2]
+            );
         }
-        // Non-vacuity: the spellings must reach both candidate orders (u8 and u16).
-        assert!(
-            seen_types.len() >= 2,
-            "only one order reached: {seen_types:?}"
-        );
+        // Non-vacuity: the spellings must reach both candidate orders.
+        assert_eq!(orders.len(), 2, "only one order reached: {orders:?}");
     }
 
     /// Declared locals come out in the order main produced them; the pass may not

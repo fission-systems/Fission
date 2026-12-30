@@ -41,6 +41,9 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "info" => include_str!("../../../../../docs/schemas/cli-info-data.v1.schema.json"),
         "list" => include_str!("../../../../../docs/schemas/cli-list-data.v1.schema.json"),
         "decomp" => include_str!("../../../../../docs/schemas/cli-decomp-data.v1.schema.json"),
+        "decomp-dir" => {
+            include_str!("../../../../../docs/schemas/cli-decomp-dir-data.v1.schema.json")
+        }
         "xrefs" => include_str!("../../../../../docs/schemas/cli-xrefs-data.v1.schema.json"),
         "strings" => include_str!("../../../../../docs/schemas/cli-strings-data.v1.schema.json"),
         "disasm" => include_str!("../../../../../docs/schemas/cli-disasm-data.v1.schema.json"),
@@ -83,6 +86,7 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "api" => include_str!("../../../../../docs/schemas/cli-api-data.v1.schema.json"),
         "evidence" => include_str!("../../../../../docs/schemas/cli-evidence-data.v1.schema.json"),
         "fuzz" => include_str!("../../../../../docs/schemas/cli-fuzz-data.v1.schema.json"),
+        "boot" => include_str!("../../../../../docs/schemas/cli-boot-data.v1.schema.json"),
         "types" => include_str!("../../../../../docs/schemas/cli-types-data.v1.schema.json"),
         "whatis" => include_str!("../../../../../docs/schemas/cli-whatis-data.v1.schema.json"),
         "skill" => include_str!("../../../../../docs/schemas/cli-skill-data.v1.schema.json"),

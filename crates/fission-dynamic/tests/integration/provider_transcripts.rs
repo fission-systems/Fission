@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 const SESSION: &str = include_str!("../../fixtures/debug1/session.jsonl");
 const ERRORS: &str = include_str!("../../fixtures/debug1/errors.jsonl");
+const NATIVE: &str = include_str!("../../fixtures/debug1/native.jsonl");
 const BASE: u64 = 0x7ff7_1234_0000;
 
 struct Turn {
@@ -38,6 +39,8 @@ struct Replay {
     broken: Option<&'static str>,
     /// `$/log` notifications sent whenever nothing else is there to read.
     chatter: usize,
+    /// An event was taken from the target and it has not been resumed.
+    held: bool,
 }
 
 fn stopped(params: Value) -> Notification {
@@ -85,6 +88,7 @@ impl Replay {
             queued: VecDeque::new(),
             broken: None,
             chatter: 0,
+            held: false,
         }
     }
 
@@ -111,6 +115,18 @@ impl Replay {
             .find(|turn| turn.method == "debug.continue")
             .expect("a continue");
         turn.notes = vec![stopped(params)];
+        self
+    }
+
+    /// A turn that answers after the ones already there.
+    fn then(mut self, method: &str, params: Value, result: Value) -> Self {
+        self.turns.push(Turn {
+            method: method.to_string(),
+            params,
+            answer: Ok(result),
+            notes: Vec::new(),
+            used: false,
+        });
         self
     }
 
@@ -148,6 +164,11 @@ impl ProviderChannel for Replay {
             }));
         }
         self.queued.append(&mut self.pending);
+        match method {
+            "debug.events.poll" => assert!(!self.held, "a held target was polled"),
+            "debug.continue" => self.held = false,
+            _ => {}
+        }
         let matches = |turn: &Turn| turn.method == method && covered(&params, &turn.params);
         let found = self
             .turns
@@ -170,6 +191,9 @@ impl ProviderChannel for Replay {
         let turn = &mut self.turns[at];
         turn.used = true;
         self.pending.extend(turn.notes.iter().cloned());
+        if method == "debug.events.poll" {
+            self.held = matches!(&turn.answer, Ok(result) if !result["event"].is_null());
+        }
         turn.answer.clone().map_err(CallError::Remote)
     }
 
@@ -379,15 +403,210 @@ fn capabilities_follow_the_advertised_methods() {
     }
 }
 
+/// A provider with `features.pull_events` and `async_step`, as the built-in
+/// transcript's `hello` describes it. It takes the attach that leaves the
+/// target running and, when the adapter is dropped, the detach.
+fn pulling() -> Replay {
+    Replay::load(NATIVE.lines().next().expect("hello"))
+        .then(
+            "debug.attach",
+            json!({"target": {"kind": "pid", "pid": 5150}}),
+            json!({"arch": "x86_64", "language_id": "x86:LE:64:default", "contexts": []}),
+        )
+        .then("debug.detach", json!({}), json!({}))
+}
+
+fn event(event: Value) -> Value {
+    json!({ "event": event })
+}
+
+fn breakpoint_stop() -> Value {
+    event(
+        json!({"type": "stop", "stop": {"reason": "breakpoint", "context": 5150, "pc": "0x401000"}}),
+    )
+}
+
+fn attached_to_pulling(replay: Replay) -> ProviderExecutionBackend {
+    let mut backend = backend(replay);
+    backend.attach(5150).expect("attach");
+    backend
+}
+
 #[test]
-fn a_pulling_or_async_stepping_provider_is_refused() {
-    for feature in ["pull_events", "async_step"] {
-        let replay = Replay::load(SESSION).feature(feature, json!(true));
-        let error = ProviderExecutionBackend::new(Box::new(replay))
-            .err()
-            .expect("refused");
-        assert!(error.to_string().contains(feature), "{error}");
+fn a_polled_provider_reports_each_kind_of_event() {
+    let poll = json!({"timeout_ms": 100});
+    let mut replay = pulling();
+    for delivered in [
+        json!({"type": "process_created", "pid": 5150, "context": 5150}),
+        json!({"type": "module_loaded", "base": "0x400000", "name": "target"}),
+        json!({"type": "thread_created", "context": 5151}),
+        json!({"type": "thread_exited", "context": 5151}),
+        json!({"type": "output", "message": "hello"}),
+        json!({"type": "module_unloaded", "base": "0x400000"}),
+    ] {
+        replay = replay
+            .then("debug.events.poll", poll.clone(), event(delivered))
+            .then("debug.continue", json!({}), json!({}));
     }
+    let replay = replay
+        .then("debug.events.poll", poll.clone(), json!({"event": null}))
+        .then("debug.events.poll", poll, breakpoint_stop());
+    let mut backend = attached_to_pulling(replay);
+    assert_eq!(backend.get_state().status, DebugStatus::Running);
+    let report = backend.capabilities();
+    assert_eq!(
+        report
+            .operation(DebugOperation::PollEvent)
+            .expect("listed")
+            .support,
+        OperationSupport::Supported
+    );
+
+    // Every event holds the target until it is continued.
+    let next = |backend: &mut ProviderExecutionBackend, reason: &str, thread| {
+        let delivered = backend.poll_event(100).expect("poll").expect("an event");
+        assert_eq!(
+            backend.get_state().status,
+            DebugStatus::Suspended,
+            "{reason}"
+        );
+        assert_eq!(backend.stop_reason().as_deref(), Some(reason));
+        assert_eq!(
+            backend.get_state().selected_thread_id(),
+            Some(thread),
+            "{reason}"
+        );
+        // A held target has no further event, and is not asked for one.
+        assert!(backend.poll_event(100).expect("poll").is_none(), "{reason}");
+        backend.continue_execution().expect("continue");
+        delivered
+    };
+    assert!(matches!(
+        next(&mut backend, "process-created", 5150),
+        DebugEvent::ProcessCreated {
+            pid: 5150,
+            main_thread_id: 5150
+        }
+    ));
+    assert!(matches!(
+        next(&mut backend, "dll-loaded", 5150),
+        DebugEvent::DllLoaded { base_address: 0x40_0000, name } if name == "target"
+    ));
+    assert!(matches!(
+        next(&mut backend, "thread-created", 5151),
+        DebugEvent::ThreadCreated { thread_id: 5151 }
+    ));
+    assert!(matches!(
+        next(&mut backend, "thread-exited", 5150),
+        DebugEvent::ThreadExited { thread_id: 5151 }
+    ));
+    assert!(!backend.get_state().threads.contains_key(&5151));
+    assert!(matches!(
+        next(&mut backend, "output", 5150),
+        DebugEvent::OutputString { message } if message == "hello"
+    ));
+    assert!(matches!(
+        next(&mut backend, "dll-unloaded", 5150),
+        DebugEvent::DllUnloaded {
+            base_address: 0x40_0000
+        }
+    ));
+
+    assert!(backend.poll_event(100).expect("poll").is_none());
+    assert_eq!(backend.get_state().status, DebugStatus::Running);
+    assert!(matches!(
+        backend.poll_event(100).expect("poll"),
+        Some(DebugEvent::BreakpointHit {
+            address: 0x40_1000,
+            thread_id: 5150
+        })
+    ));
+}
+
+#[test]
+fn an_unknown_event_is_passed_over_and_the_target_continued() {
+    let poll = json!({"timeout_ms": 0});
+    let replay = pulling()
+        .then(
+            "debug.events.poll",
+            poll.clone(),
+            event(json!({"type": "firmware_reset"})),
+        )
+        .then("debug.continue", json!({}), json!({}))
+        .then("debug.events.poll", poll, breakpoint_stop());
+    let mut backend = attached_to_pulling(replay);
+    assert!(backend.poll_event(0).expect("poll").is_none());
+    assert_eq!(backend.get_state().status, DebugStatus::Running);
+    assert!(matches!(
+        backend.poll_event(0).expect("poll"),
+        Some(DebugEvent::BreakpointHit { .. })
+    ));
+}
+
+/// A provider waits at most 30 s for the target within one request.
+#[test]
+fn a_long_poll_is_sent_in_slices() {
+    let replay = pulling()
+        .then(
+            "debug.events.poll",
+            json!({"timeout_ms": 30_000}),
+            json!({"event": null}),
+        )
+        .then(
+            "debug.events.poll",
+            json!({"timeout_ms": 15_000}),
+            breakpoint_stop(),
+        );
+    let mut backend = attached_to_pulling(replay);
+    assert!(matches!(
+        backend.poll_event(45_000).expect("poll"),
+        Some(DebugEvent::BreakpointHit { .. })
+    ));
+}
+
+#[test]
+fn a_stop_pushed_by_a_polled_provider_breaks_the_contract() {
+    let replay = pulling()
+        .then("debug.interrupt", json!({}), json!({}))
+        .then(
+            "debug.events.poll",
+            json!({"timeout_ms": 100}),
+            json!({"event": null}),
+        );
+    let mut replay = replay;
+    replay
+        .turns
+        .iter_mut()
+        .find(|turn| turn.method == "debug.interrupt")
+        .expect("turn")
+        .notes = vec![stopped(
+        json!({"reason": "interrupt", "context": 5150, "pc": "0x10"}),
+    )];
+    let mut backend = attached_to_pulling(replay);
+    backend.pause().expect("interrupt");
+    let error = backend.poll_event(100).expect_err("nothing is pushed");
+    assert!(error.to_string().contains("pull_events"), "{error}");
+}
+
+#[test]
+fn a_step_that_outlives_the_call_leaves_the_target_running() {
+    let running = |advertised| {
+        Replay::load(SESSION)
+            .feature("async_step", json!(advertised))
+            .first(
+                "debug.step",
+                json!({"context": 4250}),
+                json!({"running": true}),
+            )
+    };
+    let mut backend = attached(running(true));
+    backend.single_step().expect("step");
+    assert_eq!(backend.get_state().status, DebugStatus::Running);
+    assert_eq!(backend.stop_reason(), None);
+
+    let mut backend = attached(running(false));
+    let error = backend.single_step().expect_err("not advertised");
+    assert!(error.to_string().contains("async_step"), "{error}");
 }
 
 #[test]

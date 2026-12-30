@@ -25,6 +25,10 @@ base_path = "utils/sleigh-specs/languages"
 rev = "8776018f973273504368431e6362ab9f22594b51"
 path = "crates/fission-sleigh/specs/languages"
 
+[series.imported.Alpha]
+rev = "f96f02c6a8d3679c48cf17e9b791bb452405e282"
+path = "crates/fission-sleigh/specs/languages"
+
 [[patch]]
 id = "aarch64_w_dest_zero_extend"
 form = "in-out"
@@ -351,6 +355,11 @@ args = ["RISCV"]
 id = "mips64_variable_shift_amount"
 form = "in-place"
 args = ["MIPS/mips64Instructions.sinc"]
+
+[[patch]]
+id = "alpha_store_conditional"
+form = "in-place"
+args = ["Alpha/alpha.sinc"]
 
 [[patch]]
 id = "superh4_fp_and_mac_semantics"

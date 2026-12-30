@@ -20,7 +20,7 @@ use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
 };
 use fission_loader::loader::LoadedBinary;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -118,6 +118,58 @@ const CALLER_STACK_AUDIT_WINDOW: u64 = 4096;
 
 /// Maximum representative addresses retained in per-run audit summaries.
 const MAX_AUDIT_SAMPLES: usize = 16;
+
+type RegisterLocation = (u64, u64, u32);
+
+/// Register names read by a verify harness stay the same across its many
+/// sampled calls. Cache the emulator's case-insensitive lookup once per name
+/// so a mixed-case SLEIGH name does not scan the language's full register map
+/// for every run.
+#[derive(Default)]
+struct RegisterLocationCache(HashMap<String, Option<RegisterLocation>>);
+
+impl RegisterLocationCache {
+    fn get_or_lookup(
+        &mut self,
+        register_map: &HashMap<String, RegisterLocation>,
+        name: &str,
+    ) -> Option<RegisterLocation> {
+        if let Some(cached) = self.0.get(name) {
+            return *cached;
+        }
+        let location = lookup_register_location(register_map, name);
+        self.0.insert(name.to_owned(), location);
+        location
+    }
+}
+
+/// Match `Emulator::register_location` while resolving a name for the first
+/// time in this harness. Keeping exact and uppercase lookups before the scan
+/// preserves the emulator's register alias precedence.
+fn lookup_register_location(
+    register_map: &HashMap<String, RegisterLocation>,
+    name: &str,
+) -> Option<RegisterLocation> {
+    if let Some(location) = register_map.get(name) {
+        return Some(*location);
+    }
+    let mut uppercase = [0u8; 32];
+    if name.len() <= uppercase.len() {
+        let uppercase = &mut uppercase[..name.len()];
+        uppercase.copy_from_slice(name.as_bytes());
+        uppercase.make_ascii_uppercase();
+        if let Some(location) = std::str::from_utf8(uppercase)
+            .ok()
+            .and_then(|name| register_map.get(name))
+        {
+            return Some(*location);
+        }
+    }
+    register_map
+        .iter()
+        .find(|(register, _)| register.eq_ignore_ascii_case(name))
+        .map(|(_, location)| *location)
+}
 
 /// Exact ABI-derived specification of which addresses belong to a called
 /// function's private stack frame versus observable caller-owned / aliased
@@ -626,6 +678,7 @@ impl ProcessBaseline {
 /// side effects can't leak into the next.
 pub struct EmulatorHarness {
     emu: Emulator,
+    register_locations: RegisterLocationCache,
     baseline_state: MachineState,
     baseline_pc: u64,
     baseline_process: ProcessBaseline,
@@ -1087,6 +1140,7 @@ impl EmulatorHarness {
         let baseline_pc = emu.pc;
         let baseline_process = ProcessBaseline::capture(&emu);
         Ok(Self {
+            register_locations: RegisterLocationCache::default(),
             emu,
             baseline_state,
             baseline_pc,
@@ -1781,6 +1835,15 @@ impl EmulatorHarness {
         u32::from(self.emu.arch.pointer_size) * 8
     }
 
+    /// What a caller on this target leaves above a 32-bit argument of a
+    /// function whose tree was built for `abi`.
+    pub fn word32_extension(
+        &self,
+        abi: fission_midend_core::CallingConvention,
+    ) -> crate::initial_state::Word32Extension {
+        crate::initial_state::Word32Extension::for_target(abi, self.emu.arch.name)
+    }
+
     /// The canonical frame address of the call [`Self::begin_run`] set up:
     /// the stack pointer before the call. A target that pushes its return
     /// address (x86) entered one word below it; one that keeps it in a link
@@ -1891,10 +1954,18 @@ impl EmulatorHarness {
         names
             .iter()
             .filter_map(|n| {
+                let (space, offset, size) = self
+                    .register_locations
+                    .get_or_lookup(&self.emu.register_map, n)?;
+                let size = size as usize;
+                if size > 8 {
+                    return None;
+                }
                 self.emu
-                    .read_register_u64(n)
+                    .state
+                    .read_space_u64(space, offset, size)
                     .ok()
-                    .map(|v| (n.clone(), v as i64))
+                    .map(|value| (n.clone(), value as i64))
             })
             .collect()
     }

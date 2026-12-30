@@ -6,6 +6,7 @@
 
 use crate::HashSet;
 use crate::analysis::defuse::DefUseMap;
+use crate::pipeline::entry_reads_in_loops;
 use fission_midend_core::ir::{NirBindingOrigin, NirType};
 use fission_midend_core::{AbiState, CallingConvention};
 use fission_midend_prehir::util::rename_vars_in_function_refs;
@@ -75,6 +76,27 @@ fn stmt_contains_rhs_var(stmt: &PreHirStmt, target: &str) -> bool {
         | PreHirStmt::Expr(rhs, _)
         | PreHirStmt::Return(Some(rhs), _) => expr_contains_var(rhs, target),
         PreHirStmt::VaStart { va_list, .. } => expr_contains_var(va_list, target),
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. }
+            if entry_reads_in_loops() =>
+        {
+            expr_contains_var(cond, target)
+                || body.iter().any(|stmt| stmt_contains_rhs_var(stmt, target))
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } if entry_reads_in_loops() => {
+            cond.as_ref()
+                .is_some_and(|cond| expr_contains_var(cond, target))
+                || init
+                    .iter()
+                    .chain(update)
+                    .any(|stmt| stmt_contains_rhs_var(stmt, target))
+                || body.iter().any(|stmt| stmt_contains_rhs_var(stmt, target))
+        }
         PreHirStmt::Block(stmts)
         | PreHirStmt::While { body: stmts, .. }
         | PreHirStmt::DoWhile { body: stmts, .. }
@@ -478,6 +500,14 @@ fn stmt_assigns_var(stmt: &PreHirStmt, target: &str) -> bool {
             lhs: PreHirLValue::Var(name),
             ..
         } => name == target,
+        PreHirStmt::For {
+            init, update, body, ..
+        } if entry_reads_in_loops() => init
+            .iter()
+            .chain(update)
+            .map(|stmt| stmt.as_ref())
+            .chain(body.iter())
+            .any(|stmt| stmt_assigns_var(stmt, target)),
         PreHirStmt::Block(stmts)
         | PreHirStmt::While { body: stmts, .. }
         | PreHirStmt::DoWhile { body: stmts, .. }
@@ -923,6 +953,45 @@ fn collect_var_names_in_stmt<'a>(stmt: &'a PreHirStmt, vars: &mut HashSet<&'a st
                 collect_var_names_in_stmt(s, vars);
             }
         }
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. }
+            if entry_reads_in_loops() =>
+        {
+            collect_var_names_in_expr(cond, vars);
+            for s in body.iter() {
+                collect_var_names_in_stmt(s, vars);
+            }
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } if entry_reads_in_loops() => {
+            if let Some(cond) = cond {
+                collect_var_names_in_expr(cond, vars);
+            }
+            for s in init.iter().chain(update) {
+                collect_var_names_in_stmt(s, vars);
+            }
+            for s in body.iter() {
+                collect_var_names_in_stmt(s, vars);
+            }
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } if entry_reads_in_loops() => {
+            collect_var_names_in_expr(expr, vars);
+            for s in cases.iter().flat_map(|case| case.body.iter()) {
+                collect_var_names_in_stmt(s, vars);
+            }
+            for s in default.iter() {
+                collect_var_names_in_stmt(s, vars);
+            }
+        }
         _ => {}
     }
 }
@@ -1173,6 +1242,7 @@ pub fn apply_entry_param_promotion_pass(func: &mut PreHirFunction) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fission_midend_prehir::PreHirSwitchCase;
 
     fn spill(name: &str, register: &str) -> PreHirStmt {
         PreHirStmt::Assign {
@@ -1774,5 +1844,125 @@ mod tests {
              {slots_with_a_float_register_from_the_body}, slots_without_a_name \
              {slots_without_a_name}"
         );
+    }
+
+    /// A Windows x64 body that reads `rdx` only where `hidden` puts it, the
+    /// spelling the builder gives a register nothing defines.
+    fn reads_second_argument_in(hidden: PreHirStmt) -> PreHirFunction {
+        PreHirFunction {
+            name: "loop_read".to_string(),
+            body: vec![hidden],
+            calling_convention: CallingConvention::WindowsX64,
+            is_64bit: true,
+            int_param_offsets: vec![0x08, 0x10, 0x80, 0x88],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_body_fcs_nested_keeps_an_argument_read_only_in_a_loop_or_a_switch() {
+        use crate::pipeline::{NormalizeContext, NormalizeContextGuard};
+
+        let read = || PreHirExpr::Var("rdx".to_string());
+        let one = || PreHirExpr::Const(1, param_ty_for_abi(&PreHirFunction::default()));
+        let test_read = || PreHirStmt::If {
+            origin: Default::default(),
+            cond: read(),
+            then_body: vec![spill("x", "y")].into(),
+            else_body: Vec::new().into(),
+        };
+        let shapes: [(&str, PreHirStmt); 6] = [
+            (
+                "do body",
+                PreHirStmt::DoWhile {
+                    origin: Default::default(),
+                    body: vec![test_read()].into(),
+                    cond: one(),
+                },
+            ),
+            (
+                "while body",
+                PreHirStmt::While {
+                    origin: Default::default(),
+                    cond: one(),
+                    body: vec![test_read()].into(),
+                },
+            ),
+            (
+                "do condition",
+                PreHirStmt::DoWhile {
+                    origin: Default::default(),
+                    body: vec![spill("x", "y")].into(),
+                    cond: read(),
+                },
+            ),
+            (
+                "while condition",
+                PreHirStmt::While {
+                    origin: Default::default(),
+                    cond: read(),
+                    body: vec![spill("x", "y")].into(),
+                },
+            ),
+            (
+                "for body",
+                PreHirStmt::For {
+                    origin: Default::default(),
+                    init: None,
+                    cond: None,
+                    update: None,
+                    body: vec![test_read()].into(),
+                },
+            ),
+            (
+                "switch case",
+                PreHirStmt::Switch {
+                    origin: Default::default(),
+                    expr: one(),
+                    cases: vec![PreHirSwitchCase {
+                        values: vec![0],
+                        body: vec![test_read()].into(),
+                    }],
+                    default: Vec::new().into(),
+                },
+            ),
+        ];
+        for (shape, hidden) in shapes {
+            let context = NormalizeContext {
+                entry_reads_in_loops: true,
+                ..Default::default()
+            };
+            let mut func = reads_second_argument_in(hidden);
+            let _guard = NormalizeContextGuard::install(&context);
+            apply_entry_param_promotion_pass(&mut func);
+            assert_eq!(
+                func.params
+                    .iter()
+                    .map(|param| param.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["param_2"],
+                "{shape}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_register_a_for_header_writes_is_not_an_argument() {
+        use crate::pipeline::{NormalizeContext, NormalizeContextGuard};
+
+        let rdx = || PreHirExpr::Var("rdx".to_string());
+        let mut func = reads_second_argument_in(PreHirStmt::For {
+            origin: Default::default(),
+            init: Some(Box::new(spill("rdx", "y"))),
+            cond: Some(rdx()),
+            update: None,
+            body: Vec::new().into(),
+        });
+        let _guard = NormalizeContextGuard::install(&NormalizeContext {
+            entry_reads_in_loops: true,
+            ..Default::default()
+        });
+        apply_entry_param_promotion_pass(&mut func);
+        assert!(func.params.is_empty(), "{:?}", func.params);
     }
 }

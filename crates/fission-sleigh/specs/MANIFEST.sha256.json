@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "b6ace56bcc1eb77dd1d6bf1a41a5e3270562e57c99600e8568a4357914febb29",
-      "size": 80662,
+      "sha256": "e9aa3eff9278d246a8700847638f290a9aa537f32210ce7737fccc8ed546347d",
+      "size": 80979,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "67a4a5816bf4549a6b2b74fd4ea9c93007e5dd3da60c33b9e176758ee1a73c0c",
+      "sha256": "fc2ab6891e13478459f86c547edb337686df207cf264a652ef607af07d5e5f1d",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -1324,8 +1324,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/Alpha/alpha.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/Alpha/data/languages/alpha.sinc",
-      "sha256": "26ea3c81254b6568d60cfb53f4c4892009d607e294154e4548b60a61f69d1af2",
-      "size": 77325
+      "sha256": "ba53c074fab7d486a80f6c3bdccf7e4dba4681bb22e684713c22bad5b2c27dc2",
+      "size": 77542
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Alpha/alpha_nt.dwarf",
@@ -3567,8 +3567,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/lasx.sinc",
-      "sha256": "8059fbecd52052da11d6c3081c3241bb16fdd3986c45515fddbbd764bd518d71",
-      "size": 192725,
+      "sha256": "21253c7e58cace25f9988c61776046454ecdf96f5b7899e1c2f2bc3d6d6e3137",
+      "size": 378315,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/lasx.sinc"
     },
     {
@@ -3639,26 +3639,26 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch64_instructions.sinc",
-      "sha256": "4375ff76533b28b61c26b15bdf4edbcea7803febbd4743e0a2b7f5704bc530ce",
-      "size": 24936,
+      "sha256": "6e73b7ed3bb0858c6c9a06dd25b82e59aefc12569f2f6d8382ac8c4ed6bcae06",
+      "size": 24930,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch64_instructions.sinc + local (scripts/sleigh/apply_loongarch_fma_sc_bytepick.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_double.sinc",
-      "sha256": "abbe7520bf5050bf414473769e19e4d80f5590dd7e897931c01aa6a4ff639cf3",
-      "size": 12245,
+      "sha256": "526853c24b2d21e159cdeeb8f768492dded451a92733dc67bb0fe9b2d3d72bc0",
+      "size": 12443,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_double.sinc"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_float.sinc",
-      "sha256": "14bcc3fdcfe33befab721f37dd46d78d2cb23d1e9e663a6992f068688697ca92",
-      "size": 15972,
+      "sha256": "095a3171247783e5f276757dad77c5f55946f2632dc4168339cabe974a982b24",
+      "size": 16056,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_float.sinc"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_main.sinc",
-      "sha256": "ed8f8b80ae65fbf5499727bc96ba9e3603c7c5ceedc60fee2fc6e17514d60a7b",
-      "size": 20066,
+      "sha256": "fa873349b0d54155303c0f1a65f5d74b2296812a6b9515e1fac8efbeb6ceae03",
+      "size": 27589,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch_main.sinc + local (scripts/sleigh/apply_loongarch_fma_sc_bytepick.py)"
     },
     {
@@ -3675,8 +3675,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/lsx.sinc",
-      "sha256": "32e0500f05c70667f9189894786740bcccae29d24dcd1d9a64af4a3fdf16f78a",
-      "size": 185639,
+      "sha256": "5a82a19f7f4a76c65ca50a5938cf1d397f6ad71ba419a3348d0ea23db6a3ace9",
+      "size": 298688,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/lsx.sinc"
     },
     {
@@ -4239,8 +4239,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mips.sinc",
-      "sha256": "78ed93871c6e6e94c70d23fb22d5b5ad5ea319313b07bd638966566ad677c91a",
-      "size": 38404,
+      "sha256": "0da9cb105e541c02bdaf25d6b1c2d6f01fb64c8b7eb30977c9397052b6f7d180",
+      "size": 38631,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/MIPS/data/languages/mips.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py)"
     },
     {
@@ -4413,8 +4413,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/MIPS/mipsfloat.sinc",
-      "sha256": "35270ee289ec61ba168e8442c513f2cf953abada5be9ac61d150df2791bb81fa",
-      "size": 57033,
+      "sha256": "2b55cde25f48fe36be0f994015a4ca0e8f1f2b1b6c1c20c1fe4f6f3d98146c74",
+      "size": 56027,
       "source_path": "crates/fission-sleigh/specs/languages/MIPS/mipsfloat.sinc + local (scripts/sleigh/apply_mips_word_count_and_fcc.py)"
     },
     {
@@ -5709,8 +5709,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/FPRC.sinc",
-      "sha256": "243944a8cc87dbdd164675e4363ac08ab1e615589d85da9d93daea9313872c5a",
-      "size": 4891,
+      "sha256": "0438dd8266761751ee8142283470e3e10a4060b7f21ba5f65864e148f0497596",
+      "size": 2765,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/FPRC.sinc"
     },
     {
@@ -5757,8 +5757,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/altivec.sinc",
-      "sha256": "39b8c0d74f8e5d4a66138ff8863f4b1de319c953b6b53575a97e8bb84a224851",
-      "size": 54326,
+      "sha256": "6eb8911414a9db2a7d93459b4a9c57c7dac5c24c4bbea79bac3654b1d1c83641",
+      "size": 71467,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/altivec.sinc"
     },
     {
@@ -5943,8 +5943,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_be.slaspec",
-      "sha256": "ea14294932bf67af9af242170b0c598b31293b3b0354e37712c0516db87418ac",
-      "size": 416,
+      "sha256": "b5962cbddc79b6aa9cdae6aaf1d510cfbfa2f37601d16d832b787d11fdd83ea9",
+      "size": 480,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_be.slaspec"
     },
     {
@@ -5997,8 +5997,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_le.slaspec",
-      "sha256": "fb62310da6f26bb1c5480301d61d58ad2e6f87b92e4000bff8c2901c2aa2eaf3",
-      "size": 422,
+      "sha256": "2f8aeb019a4957fc44e9db880ef7928cd8024a18562d081642ba1f0e8b62e6fe",
+      "size": 486,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_le.slaspec"
     },
     {
@@ -6009,8 +6009,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_common.sinc",
-      "sha256": "29fff933cc547514be19ae5f15a094b00640ad06d830bea10aaeb9e1b9e9fa26",
-      "size": 143796,
+      "sha256": "671920fbd8be904c62117b43919b9f2a856da8792225678827f54a96af2d651a",
+      "size": 144165,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/ppc_common.sinc + local (scripts/sleigh/apply_ppc_reservation_xer_byte_reverse.py)"
     },
     {
@@ -6021,14 +6021,14 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_instructions.sinc",
-      "sha256": "1037697fac3c53bc4c2f1f1c27d4ab1ea52968e3de34cbce5d4c112c5f8791f8",
-      "size": 104276,
+      "sha256": "c93bc85f8aa422e79ad474d25014afb68670029f36024e421875ed71df0a6493",
+      "size": 104412,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/ppc_instructions.sinc + local (scripts/sleigh/apply_ppc_reservation_xer_byte_reverse.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_isa.sinc",
-      "sha256": "6fb6d93336f1827901621e8e57e8223663e130afa3be208c24e373e03d895797",
-      "size": 123070,
+      "sha256": "36a043c2c587504bdbe9789cf314ac45fd6f370872aead3d62caf2f5f64a9a0e",
+      "size": 123406,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/ppc_isa.sinc"
     },
     {
@@ -6057,8 +6057,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/vsx.sinc",
-      "sha256": "fff475cd398c862eb1599657ffe8a0a1e6259b65c64acfd5a7b4255236de43ec",
-      "size": 71075,
+      "sha256": "09fad832ab775460edd0e3b65e03307c2b074759dacaed2b658507a036c8ca51",
+      "size": 110795,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/vsx.sinc"
     },
     {
