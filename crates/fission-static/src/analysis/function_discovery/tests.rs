@@ -2180,3 +2180,102 @@ fn resolve_pc_rel_pair_target_pairs_riscv_auipc_jalr_and_jr() {
         None
     );
 }
+
+/// What the sweep that function discovery starts from finds in `words`, the
+/// stripped RV64 `.text` of an image at 0x10000: the call targets inside the
+/// image, and the jump edges into it. (A `jalr 12(ra)` on its own also reports
+/// its immediate, which discovery drops because no code lies there.)
+fn riscv_sweep(words: &[u32]) -> (Vec<u64>, Vec<(u64, u64)>) {
+    use fission_loader::loader::types::ArchitectureDescriptor;
+
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let size = bytes.len() as u64;
+    let binary = LoadedBinaryBuilder::new("rv64.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .entry_point(RISCV_TEXT)
+        .is_64bit(true)
+        .arch_spec("RISCV:LE:64:default")
+        .architecture(ArchitectureDescriptor {
+            processor: "RISCV".to_string(),
+            endian: "little".to_string(),
+            bitness: 64,
+            variant: "default".to_string(),
+            abi: None,
+            raw_machine: "EM_RISCV".to_string(),
+        })
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: RISCV_TEXT,
+            virtual_size: size,
+            file_offset: 0,
+            file_size: size,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("RV64 image");
+    let _guard = sleigh_runtime_discovery_lock();
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("RISC-V runtime");
+    let found = super::control_flow_scan::scan_executable_sections(&binary, &frontend);
+    let inside = |target: &u64| (RISCV_TEXT..RISCV_TEXT + size).contains(target);
+    let calls = found.call_targets.into_iter().filter(|t| inside(t));
+    let jumps = found.jump_edges.into_iter().filter(|(_, t)| inside(t));
+    (calls.collect(), jumps.collect())
+}
+
+const RISCV_TEXT: u64 = 0x1_0000;
+const RISCV_NOP: u32 = 0x0000_0013;
+const RISCV_RET: u32 = 0x0000_8067;
+/// `auipc ra, 0`
+const RISCV_AUIPC_RA: u32 = 0x0000_0097;
+/// `auipc t1, 0`
+const RISCV_AUIPC_T1: u32 = 0x0000_0317;
+
+/// The linked forms of `call f` and of the tail call `tail f`.
+#[test]
+fn the_executable_sweep_finds_the_target_of_a_riscv_call_pair() {
+    let (calls, jumps) = riscv_sweep(&[
+        RISCV_AUIPC_RA,
+        0x0140_80e7, // jalr 20(ra)
+        RISCV_NOP,
+        RISCV_AUIPC_T1,
+        0x0083_0067, // jr 8(t1)
+        RISCV_RET,   // both callees
+    ]);
+    assert_eq!(calls, [RISCV_TEXT + 20]);
+    assert_eq!(jumps, [(RISCV_TEXT + 16, RISCV_TEXT + 20)]);
+}
+
+/// The unlinked form, in a relocatable object: both immediates are zero until
+/// the relocation is applied, so the pair spells its own address. That is
+/// inside the caller, not a function.
+#[test]
+fn the_executable_sweep_refuses_an_unrelocated_riscv_pair() {
+    let (calls, jumps) = riscv_sweep(&[
+        RISCV_NOP,
+        RISCV_AUIPC_RA,
+        0x0000_80e7, // jalr ra
+        RISCV_AUIPC_T1,
+        0x0003_0067, // jr t1
+        RISCV_RET,
+    ]);
+    assert!(calls.is_empty(), "{calls:x?}");
+    assert!(jumps.is_empty(), "{jumps:x?}");
+}
+
+/// Bytes no instruction decodes from part an `auipc` from a `jalr`: nothing
+/// says the second runs after the first.
+#[test]
+fn the_executable_sweep_does_not_pair_across_undecodable_bytes() {
+    let (calls, _) = riscv_sweep(&[
+        RISCV_AUIPC_RA,
+        0xffff_ffff, // no instruction
+        0x0100_80e7, // jalr 16(ra)
+        RISCV_RET,
+        RISCV_NOP,
+        RISCV_RET,
+    ]);
+    assert!(calls.is_empty(), "{calls:x?}");
+}
