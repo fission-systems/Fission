@@ -103,7 +103,15 @@ impl<'a> PreviewBuilder<'a> {
                 .explicit_merge_bindings
                 .get(&(merge_block, VarnodeKey::from(output)))
                 .cloned()
-                .or_else(|| self.dominating_register_write_name(block_idx, op_idx, output)),
+                .or_else(|| self.dominating_register_write_name(block_idx, op_idx, output))
+                .or_else(|| {
+                    let name = self.merged_register_read_name(merge_block, output)?;
+                    // The register's own name is a local's from here on. The
+                    // parameter it carried on entry is still declared: without
+                    // it the ones after it would move down one register.
+                    self.register_param_for_write(output);
+                    Some(name)
+                }),
             ReachingRegisterCarrier::DominatingWrite => {
                 self.dominating_register_write_name(block_idx, op_idx, output)
             }

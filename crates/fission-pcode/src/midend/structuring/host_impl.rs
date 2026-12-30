@@ -42,6 +42,17 @@ fn commit_isolated_semantic_identities<'a>(
     target
         .load_value_bindings
         .extend(isolated.load_value_bindings);
+    for (web, name) in isolated.register_web_variables {
+        target.register_web_variables.entry(web).or_insert(name);
+    }
+    for (value, names) in isolated.merged_register_reads {
+        let known = target.merged_register_reads.entry(value).or_default();
+        for name in names {
+            if !known.contains(&name) {
+                known.push(name);
+            }
+        }
+    }
     for (key, name) in isolated.explicit_merge_bindings {
         target.explicit_merge_bindings.entry(key).or_insert(name);
     }
