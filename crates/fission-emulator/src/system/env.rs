@@ -181,6 +181,53 @@ impl OsEnvironment for SystemEnv {
                 m.cpu.cr0 &= !cr0::TS;
                 Ok(HleResult::Continue)
             }
+            "xinuse" => {
+                let reg_xcr0 = emu.read_register_u64("XCR0").unwrap_or(0);
+                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                if (reg_xcr0 & 1) != 0 {
+                    m.cpu.xcr0 = reg_xcr0;
+                }
+                emu.callother_result = m.cpu.xcr0 | 1;
+                Ok(HleResult::Continue)
+            }
+            "xsave" | "xsave64" | "xsavec" | "xsavec64" | "xsaveopt" | "xsaveopt64" | "xsaves"
+            | "xsaves64" => {
+                let addr = arg(0);
+                let reg_xcr0 = emu.read_register_u64("XCR0").unwrap_or(0);
+                let xcr0 = if (reg_xcr0 & 1) != 0 {
+                    self.machine
+                        .lock()
+                        .expect("PcMachine lock poisoned")
+                        .cpu
+                        .xcr0 = reg_xcr0;
+                    reg_xcr0
+                } else {
+                    self.machine
+                        .lock()
+                        .expect("PcMachine lock poisoned")
+                        .cpu
+                        .xcr0
+                };
+                // Write 512-byte FX area marker + 64-byte XSTATE header (`xstate_bv = xcr0`).
+                let mut area = vec![0u8; 576];
+                area[24..28].copy_from_slice(&0x1F80u32.to_le_bytes()); // default MXCSR
+                area[512..520].copy_from_slice(&xcr0.to_le_bytes());
+                let ram = emu.state.ram_space();
+                let _ = emu.state.write_space(ram, addr, &area);
+                Ok(HleResult::Continue)
+            }
+            "xrstor" | "xrstor64" | "xrstors" | "xrstors64" => {
+                let addr = arg(0);
+                let ram = emu.state.ram_space();
+                if let Ok(hdr) = emu.state.read_space(ram, addr + 512, 8) {
+                    let bv = u64::from_le_bytes([
+                        hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7],
+                    ]);
+                    let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                    m.cpu.xcr0 = (bv & 0x07) | 1;
+                }
+                Ok(HleResult::Continue)
+            }
             "rdtsc" => {
                 emu.tsc_reads = emu.tsc_reads.wrapping_add(1);
                 emu.callother_result = emu
@@ -355,6 +402,9 @@ mod tests {
         emu.state
             .page_map
             .map_region(CODE_BASE, 0x1000, prot::RWX, true);
+        emu.state
+            .page_map
+            .map_region(0x30_0000, 0x1000, prot::RW, true);
         emu.state.write_space(ram, CODE_BASE, code).unwrap();
         let end = CODE_BASE + code.len() as u64;
         emu.state.write_space(ram, end, &[0xF4]).unwrap();
@@ -446,6 +496,30 @@ mod tests {
             m.bus.device::<LocalApic>(m.lapic).unwrap().enabled(),
             "LAPIC must be enabled via x2APIC MSR"
         );
+        assert_eq!(emu.metrics.unhandled_userops.len(), 0);
+    }
+
+    #[test]
+    fn x64_kernel_xsetbv_xgetbv_xsave_and_xrstor() {
+        // Set XCR0 = 0x3 (x87 + SSE) via XSETBV, read back via XGETBV, then XSAVE/XRSTOR at 0x300000.
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0x31, 0xC9,                                     // xor ecx, ecx
+            0xB8, 0x03, 0x00, 0x00, 0x00,                   // mov eax, 3
+            0x31, 0xD2,                                     // xor edx, edx
+            0x0F, 0x01, 0xD1,                               // xsetbv
+            0x0F, 0x01, 0xD0,                               // xgetbv
+            0x41, 0x89, 0xC0,                               // mov r8d, eax
+            0xBB, 0x00, 0x00, 0x30, 0x00,                   // mov ebx, 0x300000
+            0x48, 0x0F, 0xAE, 0x23,                         // xsave64 [rbx]
+            0x48, 0x0F, 0xAE, 0x2B,                         // xrstor64 [rbx]
+        ];
+        let (mut emu, _shared) = run_x64_kernel_snippet(code);
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0x3);
+        let ram = emu.state.ram_space();
+        let hdr = emu.state.read_space(ram, 0x30_0000 + 512, 8).unwrap();
+        let xstate_bv = u64::from_le_bytes(hdr.try_into().unwrap());
+        assert_eq!(xstate_bv, 0x3);
         assert_eq!(emu.metrics.unhandled_userops.len(), 0);
     }
 }

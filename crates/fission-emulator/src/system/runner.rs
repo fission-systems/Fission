@@ -64,6 +64,12 @@ impl SystemRunner {
             m.cpu.cr3 = v;
             m.mmu.flush_tlb(false);
         }
+        if let Ok(v) = emu.read_register_u64("XCR0")
+            && (v & 1) != 0
+            && v != m.cpu.xcr0
+        {
+            m.cpu.xcr0 = v;
+        }
     }
 
     pub fn run(&self, emu: &mut Emulator, max_steps: u64) -> Result<SystemRunStats> {
