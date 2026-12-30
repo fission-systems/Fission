@@ -43,7 +43,7 @@ The first version of this crate compiled blocks partly: an operation it had no c
 
 ## Consequences
 
-- No workspace dependency is added, `wasm32` and `forbid(unsafe_code)` in `fission-emulator` are unaffected, and default builds contain no JIT.
+- `Cargo.lock` gains no third-party package, `wasm32` and `forbid(unsafe_code)` in `fission-emulator` are unaffected, and default builds contain no JIT.
 - **It does not speed up booting an operating system today.** With system RAM attached the JIT stays off, and code that touches memory is interpreted anyway. It is for register-only loops in a flat-memory guest. No speed-up over the interpreter or another emulator is claimed.
 - Running it for a paged guest needs guest-physical code tracking (writes by the CPU, by DMA and by page-table changes) and translation of every fetch, and a memory path needs loads and stores with faults that restart the instruction exactly. Each is a decision of its own, taken with a measurement of a real boot. The software TLB, indirect-branch cache and MMIO bridge of the first version were removed, not kept for that day: nothing used them correctly.
 - The backends are written by hand. An operation is added to `block.rs` and `lower.rs` for both hosts at once, and the differential tests fail until each agrees with the interpreter.
