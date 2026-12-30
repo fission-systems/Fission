@@ -486,6 +486,19 @@ pub fn install_uefi_dispatch_env(
     Ok((env, fw))
 }
 
+fn parse_virtual_mapping(bus: &SystemBus, base: u64) -> Option<(u64, u64, u64)> {
+    let mut raw = [0u8; 40];
+    bus.read_phys_bytes(base, &mut raw).ok()?;
+    let phys_start = u64::from_le_bytes(raw[8..16].try_into().unwrap());
+    let virt_start = u64::from_le_bytes(raw[16..24].try_into().unwrap());
+    let pages = u64::from_le_bytes(raw[24..32].try_into().unwrap());
+    if virt_start == 0 || pages == 0 {
+        return None;
+    }
+    let phys_end = phys_start.saturating_add(pages.saturating_mul(4096));
+    (phys_end > phys_start).then_some((phys_start, phys_end, virt_start))
+}
+
 fn dispatch_set_virtual_address_map(
     fw: &mut UefiFirmware,
     bus: &SystemBus,
@@ -498,27 +511,16 @@ fn dispatch_set_virtual_address_map(
     if status != EFI_SUCCESS {
         return status;
     }
-    if map_size == 0 || desc_size < 40 || map_ptr == 0 || desc_ver > 1 && desc_ver != 0 {
+    if map_size == 0 || desc_size < 40 || map_ptr == 0 || desc_ver > 1 {
         return EFI_SUCCESS;
     }
     let count = (map_size / desc_size).min(4096) as usize;
-    let mut mappings = Vec::new();
-    for i in 0..count {
-        let base = map_ptr.wrapping_add((i as u64).saturating_mul(desc_size));
-        let mut raw = [0u8; 40];
-        if bus.read_phys_bytes(base, &mut raw).is_err() {
-            break;
-        }
-        let phys_start = u64::from_le_bytes(raw[8..16].try_into().unwrap());
-        let virt_start = u64::from_le_bytes(raw[16..24].try_into().unwrap());
-        let pages = u64::from_le_bytes(raw[24..32].try_into().unwrap());
-        if virt_start != 0 && pages > 0 {
-            let phys_end = phys_start.saturating_add(pages.saturating_mul(4096));
-            if phys_end > phys_start {
-                mappings.push((phys_start, phys_end, virt_start));
-            }
-        }
-    }
+    let mappings: Vec<(u64, u64, u64)> = (0..count)
+        .filter_map(|i| {
+            let base = map_ptr.wrapping_add((i as u64).saturating_mul(desc_size));
+            parse_virtual_mapping(bus, base)
+        })
+        .collect();
     fw.set_virtual_mappings(mappings);
     EFI_SUCCESS
 }
