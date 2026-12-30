@@ -52,6 +52,10 @@ pub enum UefiServiceId {
     ConInReadKeyStroke = 26,
     ConOutNoopSuccess = 27,
     BsCalculateCrc32 = 28,
+    BsOpenProtocol = 29,
+    BsCloseProtocol = 30,
+    RsGetTime = 31,
+    RsResetSystem = 32,
 }
 
 impl UefiServiceId {
@@ -93,6 +97,10 @@ impl UefiServiceId {
             26 => Some(Self::ConInReadKeyStroke),
             27 => Some(Self::ConOutNoopSuccess),
             28 => Some(Self::BsCalculateCrc32),
+            29 => Some(Self::BsOpenProtocol),
+            30 => Some(Self::BsCloseProtocol),
+            31 => Some(Self::RsGetTime),
+            32 => Some(Self::RsResetSystem),
             _ => None,
         }
     }
@@ -246,6 +254,8 @@ pub fn install_uefi_dispatch_env(
         (0x98, UefiServiceId::BsHandleProtocol),
         (0xE8, UefiServiceId::BsExitBootServices),
         (0xF8, UefiServiceId::BsStall),
+        (0x118, UefiServiceId::BsOpenProtocol),
+        (0x120, UefiServiceId::BsCloseProtocol),
         (0x140, UefiServiceId::BsLocateProtocol),
         (0x158, UefiServiceId::BsCalculateCrc32),
         (0x160, UefiServiceId::BsCopyMem),
@@ -264,6 +274,7 @@ pub fn install_uefi_dispatch_env(
     rs[0..8].copy_from_slice(&EFI_RUNTIME_SERVICES_SIG.to_le_bytes());
     rs[8..12].copy_from_slice(&EFI_2_70_REVISION.to_le_bytes());
     rs[12..16].copy_from_slice(&rs_len.to_le_bytes());
+    rs[0x18..0x20].copy_from_slice(&UefiServiceId::RsGetTime.trap_addr().to_le_bytes());
     rs[0x38..0x40].copy_from_slice(
         &UefiServiceId::RsSetVirtualAddressMap
             .trap_addr()
@@ -271,6 +282,7 @@ pub fn install_uefi_dispatch_env(
     );
     rs[0x48..0x50].copy_from_slice(&UefiServiceId::RsGetVariable.trap_addr().to_le_bytes());
     rs[0x58..0x60].copy_from_slice(&UefiServiceId::RsSetVariable.trap_addr().to_le_bytes());
+    rs[0x68..0x70].copy_from_slice(&UefiServiceId::RsResetSystem.trap_addr().to_le_bytes());
     let rs_crc = efi_crc32(&rs);
     rs[16..20].copy_from_slice(&rs_crc.to_le_bytes());
     bus.load_phys_bytes(runtime_services, &rs)?;
@@ -578,6 +590,40 @@ pub fn dispatch_uefi_call(
             if bus.write_phys_bytes(r8, &crc.to_le_bytes()).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
+            EFI_SUCCESS
+        }
+        UefiServiceId::BsOpenProtocol => {
+            let mut guid = [0u8; 16];
+            if bus.read_phys_bytes(rdx, &mut guid).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            match fw.locate_protocol(&guid) {
+                Ok(iface) => {
+                    if r8 != 0 {
+                        let _ = bus.write_phys_bytes(r8, &iface.to_le_bytes());
+                    }
+                    EFI_SUCCESS
+                }
+                Err(status) => status,
+            }
+        }
+        UefiServiceId::BsCloseProtocol => EFI_SUCCESS,
+        UefiServiceId::RsGetTime => {
+            if rcx == 0 {
+                return EFI_INVALID_PARAMETER;
+            }
+            // EFI_TIME (16B): deterministic default UTC timestamp 2026-12-30T00:00:00Z.
+            let mut time = [0u8; 16];
+            time[0..2].copy_from_slice(&2026u16.to_le_bytes());
+            time[2] = 12;
+            time[3] = 30;
+            if bus.write_phys_bytes(rcx, &time).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            EFI_SUCCESS
+        }
+        UefiServiceId::RsResetSystem => {
+            fw.reset_request = Some(rcx as u32);
             EFI_SUCCESS
         }
     }
@@ -1030,6 +1076,71 @@ mod tests {
             EFI_SUCCESS
         );
         assert_eq!(bus.read_phys_u32(0x13_0510), 0xCBF4_3926);
+
+        // OpenProtocol/CloseProtocol, RuntimeServices::GetTime, and ResetSystem.
+        let open_p = bus.read_phys_u64(env.boot_services + 0x118);
+        let close_p = bus.read_phys_u64(env.boot_services + 0x120);
+        let get_time = bus.read_phys_u64(env.runtime_services + 0x18);
+        let reset_sys = bus.read_phys_u64(env.runtime_services + 0x68);
+        bus.write_phys_bytes(0x13_0600, &crate::system::boot::uefi_services::EFI_GOP_GUID)
+            .unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(open_p).unwrap(),
+                1,
+                0x13_0600,
+                0x13_0620,
+                1,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(0x13_0620), env.gop_protocol);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(close_p).unwrap(),
+                1,
+                0x13_0600,
+                1,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(get_time).unwrap(),
+                0x13_0640,
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u16(0x13_0640), 2026);
+        assert_eq!(bus.read_phys_u8(0x13_0642), 12);
+        assert_eq!(bus.read_phys_u8(0x13_0643), 30);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(reset_sys).unwrap(),
+                2, // EfiResetShutdown
+                0,
+                0,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(fw.reset_request, Some(2));
     }
 
     #[test]

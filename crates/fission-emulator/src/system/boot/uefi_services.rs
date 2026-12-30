@@ -187,6 +187,7 @@ pub struct UefiFirmware {
     pub gop: GopMode,
     protocols: BTreeMap<[u8; 16], u64>,
     pub virtual_address_map_set: bool,
+    pub reset_request: Option<u32>,
     esp: Option<MountedEsp>,
     key_queue: std::collections::VecDeque<(u16, u16)>, // (ScanCode, UnicodeChar)
     nvram: BTreeMap<([u8; 16], String), Vec<u8>>,
@@ -217,6 +218,7 @@ impl UefiFirmware {
             gop,
             protocols: BTreeMap::new(),
             virtual_address_map_set: false,
+            reset_request: None,
             esp: None,
             key_queue: std::collections::VecDeque::new(),
             nvram: BTreeMap::new(),
