@@ -1936,6 +1936,7 @@ pub(crate) fn command_tree() -> clap::Command {
 
 pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "info",
+    "boot",
     "list",
     "disasm",
     "raw-pcode",
