@@ -73,35 +73,7 @@ impl<'a> PreviewBuilder<'a> {
     fn build_register_webs(&self) -> RegisterWebs {
         let ssa = &self.scalar_ssa;
         let mut webs = RegisterWebs::new(ssa.values.len());
-        // Phi placement is not pruned by liveness: only a phi some operation
-        // reads, directly or through others, merges values of one variable.
-        let mut read: rustc_hash::FxHashSet<SsaValueId> = ssa
-            .operation_inputs
-            .values()
-            .flatten()
-            .map(|piece| piece.value)
-            .collect();
-        read.extend(
-            self.phi_operand_values
-                .get_or_init(|| Self::operands_of_needed_phis(ssa))
-                .iter()
-                .copied(),
-        );
-        for phi in ssa.phis.values().flatten() {
-            if !is_register_space_id(phi.storage.space_id) || !read.contains(&phi.output) {
-                continue;
-            }
-            for operand in &phi.operands {
-                // The value on entry belongs to the caller, and unrelated
-                // merges of the register share it.
-                let is_entry_value = ssa
-                    .value(operand.value)
-                    .is_none_or(|value| matches!(value.definition, SsaValueDefinition::Input));
-                if !is_entry_value {
-                    webs.join(phi.output, operand.value);
-                }
-            }
-        }
+        let mut replaced_values = Vec::new();
         for (block_idx, block) in self.pcode.blocks.iter().enumerate() {
             let skipped = self.same_block_forward_cmov_spans(block);
             for (op_idx, op) in block.ops.iter().enumerate() {
@@ -125,7 +97,27 @@ impl<'a> PreviewBuilder<'a> {
                             self.register_value_before(block_idx, op_idx, output, storage)
                     {
                         webs.join(value, replaced);
+                        replaced_values.push(replaced);
                     }
+                }
+            }
+        }
+        // Phi placement is not pruned by liveness: only a phi some operation
+        // reads, directly or through others, merges values of one variable. The
+        // path that skips a guarded write reads the value the write replaces.
+        let read = Self::values_read_through_phis(ssa, replaced_values);
+        for phi in ssa.phis.values().flatten() {
+            if !is_register_space_id(phi.storage.space_id) || !read.contains(&phi.output) {
+                continue;
+            }
+            for operand in &phi.operands {
+                // The value on entry belongs to the caller, and unrelated
+                // merges of the register share it.
+                let is_entry_value = ssa
+                    .value(operand.value)
+                    .is_none_or(|value| matches!(value.definition, SsaValueDefinition::Input));
+                if !is_entry_value {
+                    webs.join(phi.output, operand.value);
                 }
             }
         }

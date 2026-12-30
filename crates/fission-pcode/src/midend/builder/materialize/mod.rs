@@ -1182,28 +1182,7 @@ impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn operands_of_needed_phis(
         ssa: &NirScalarSsa,
     ) -> rustc_hash::FxHashSet<SsaValueId> {
-        let mut needed = rustc_hash::FxHashSet::default();
-        for pieces in ssa.operation_inputs.values() {
-            for piece in pieces {
-                needed.insert(piece.value);
-            }
-        }
-        loop {
-            let mut grew = false;
-            for phis in ssa.phis.values() {
-                for phi in phis {
-                    if !needed.contains(&phi.output) {
-                        continue;
-                    }
-                    for operand in &phi.operands {
-                        grew |= needed.insert(operand.value);
-                    }
-                }
-            }
-            if !grew {
-                break;
-            }
-        }
+        let needed = Self::values_read_through_phis(ssa, []);
         let mut operands = rustc_hash::FxHashSet::default();
         for phis in ssa.phis.values() {
             for phi in phis {
@@ -1216,6 +1195,35 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         operands
+    }
+
+    /// The values a real op reads, those in `also_read`, and the operands of
+    /// every phi whose output is one of them.
+    fn values_read_through_phis(
+        ssa: &NirScalarSsa,
+        also_read: impl IntoIterator<Item = SsaValueId>,
+    ) -> rustc_hash::FxHashSet<SsaValueId> {
+        let mut read: rustc_hash::FxHashSet<SsaValueId> = ssa
+            .operation_inputs
+            .values()
+            .flatten()
+            .map(|piece| piece.value)
+            .chain(also_read)
+            .collect();
+        loop {
+            let mut grew = false;
+            for phi in ssa.phis.values().flatten() {
+                if !read.contains(&phi.output) {
+                    continue;
+                }
+                for operand in &phi.operands {
+                    grew |= read.insert(operand.value);
+                }
+            }
+            if !grew {
+                return read;
+            }
+        }
     }
 
     /// Ghidra's `max_implied_ref` (`architecture.cc`: "2 is best"). A value
