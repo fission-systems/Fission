@@ -559,6 +559,67 @@ fn the_body_is_the_one_lowered_without_arguments() {
 }
 
 #[test]
+fn a_loop_of_calls_keeps_the_count_it_returns() {
+    // for (n = 0; 0 < rdx; ) { r = read(rdi, rsi + n, rdx - n); if (r <= 0) break;
+    //     n += r; if (rdx <= n) break; } close(rdi); return n;
+    let branch_if = |opcode: PcodeOpcode, a: Varnode, b: Varnode, block: u64| {
+        let [(_, output, _), branch] = branch_if_zero(RAX, block);
+        vec![(opcode, output, vec![a, b]), branch]
+    };
+    let zero = || Varnode::constant(0, 8);
+    let code = render(vec![
+        (
+            branch_if(PcodeOpcode::IntSLessEqual, register(RDX), zero(), 5),
+            vec![5, 1],
+        ),
+        (
+            vec![copy(R10, RSI), copy(R9, RDX), set(R8, 0), set(RBX, 0)],
+            vec![2],
+        ),
+        (
+            [
+                vec![
+                    (
+                        PcodeOpcode::IntAdd,
+                        Some(register(RSI)),
+                        vec![register(R10), register(R8)],
+                    ),
+                    copy(RDX, R9),
+                    (
+                        PcodeOpcode::IntSub,
+                        Some(register(RDX)),
+                        vec![register(RDX), register(R8)],
+                    ),
+                    copy(RAX, RBX),
+                    syscall(),
+                ],
+                branch_if(PcodeOpcode::IntSLessEqual, register(RAX), zero(), 4),
+            ]
+            .concat(),
+            vec![4, 3],
+        ),
+        (
+            [
+                vec![(
+                    PcodeOpcode::IntAdd,
+                    Some(register(R8)),
+                    vec![register(R8), register(RAX)],
+                )],
+                branch_if(PcodeOpcode::IntSLess, register(R8), register(R9), 2),
+            ]
+            .concat(),
+            vec![2, 4],
+        ),
+        (vec![set(RAX, 3), syscall(), copy(RAX, R8), ret()], vec![]),
+        (vec![set(R8, 0), branch(4)], vec![4]),
+    ]);
+    let count = the_argument(&code, "return ", ";");
+    let starts = code.matches(&format!("{count} = 0;")).count();
+    assert_eq!(starts, 2, "{code}");
+    assert!(code.contains("syscall(3, param_1, "), "{code}");
+}
+
+#[test]
 fn a_choice_by_a_condition_of_the_branch_is_not_made_after_it() {
     // r10 = rcx; if (r10) r9 = syscall(39); else r10 = syscall(41);
     // rdi = r9 - rsi; r8 = r10; syscall(3, rdi, rsi, rdx, r10, r8, r9);
