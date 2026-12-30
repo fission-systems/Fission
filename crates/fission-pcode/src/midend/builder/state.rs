@@ -69,6 +69,9 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) merged_read_name_claims: HashMap<MaterializedVarnodeKey, String>,
     /// The variable a register web is kept in, by web (`keep_register_web_in`).
     pub(crate) register_web_variables: HashMap<u32, String>,
+    /// The names reads of a merged register value came out as, by the value
+    /// (`note_merged_register_read`).
+    pub(crate) merged_register_reads: HashMap<fission_midend_core::ir::SsaValueId, Vec<String>>,
     pub(crate) block_defs: Vec<HashMap<VarnodeKey, Vec<usize>>>,
     /// Per (use site, storage): the definition the legacy scan settles on,
     /// whether it is the only one reaching the use, and whether a call may

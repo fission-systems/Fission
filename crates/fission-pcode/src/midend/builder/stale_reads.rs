@@ -902,7 +902,7 @@ fn returns(block: &crate::pcode::PcodeBasicBlock) -> bool {
 }
 
 /// The name `expr` is a read of, cast or not.
-fn name_read(expr: &PreHirExpr) -> Option<&String> {
+pub(super) fn name_read(expr: &PreHirExpr) -> Option<&String> {
     match expr {
         PreHirExpr::Var(name) => Some(name),
         PreHirExpr::Cast { expr, .. } => name_read(expr),

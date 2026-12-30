@@ -775,6 +775,9 @@ impl<'a> PreviewBuilder<'a> {
         }
         self.with_lowering_trace(false, |this| {
             let mut result = this.lower_varnode_inner(vn, visiting);
+            if let Ok(read) = &result {
+                this.note_merged_register_read(vn, read);
+            }
             if let Ok(read) = &mut result {
                 this.note_named_read(vn, read);
             }
@@ -1371,6 +1374,9 @@ impl<'a> PreviewBuilder<'a> {
         // make up is rebuilt from all of them first.
         if let Some(expr) = self.composed_read(vn, &key, visiting)? {
             return Ok(expr);
+        }
+        if let Some(name) = self.register_web_variable_at_read(vn) {
+            return Ok(PreHirExpr::Var(name));
         }
         if let Some(snapshot) = self.snapshot_name_for_loaded_register(vn) {
             return Ok(snapshot);
