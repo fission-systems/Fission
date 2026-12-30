@@ -402,6 +402,9 @@ fn stmt_writes_memory(s: &PreHirStmt) -> bool {
 /// type (see `alias_explicit_value`), and that type. A cast applied to `dst`
 /// takes this expression in place of the bare root, so the extension or
 /// truncation the assignments performed stays spelled out.
+///
+/// For a folded value (see `type_of_the_other_signedness`): the value with its
+/// own type, which a widening cast to the other signedness reads through.
 type AliasViews = HashMap<String, (PreHirExpr, NirType)>;
 
 fn subst_expr(
@@ -702,6 +705,27 @@ fn alias_explicit_value(
     (matches!(rhs, PreHirExpr::Cast { .. }) || value != *rhs).then(|| (value, dst_ty.clone()))
 }
 
+/// The type of a computed `dst = rhs` that is as wide as `dst` and has the
+/// other signedness. The bits are `dst`'s, so the bare value is every read of
+/// `dst` but one: under a widening cast C extends it by the value's own type.
+fn type_of_the_other_signedness(
+    dst: &str,
+    rhs: &PreHirExpr,
+    types: &HashMap<String, NirType>,
+) -> Option<NirType> {
+    let (
+        NirType::Int { bits, signed },
+        value_ty @ NirType::Int {
+            bits: value_bits,
+            signed: value_signed,
+        },
+    ) = (types.get(dst)?, expr_type(rhs))
+    else {
+        return None;
+    };
+    (*bits == value_bits && *signed != value_signed).then_some(value_ty)
+}
+
 /// `dst = root` where reading the bare `root` in place of `dst` cannot denote
 /// `dst`'s value at `dst`'s width, and `convert_int` cannot spell the
 /// conversion: `root` is an aggregate (an `undefinedN` local) of another byte
@@ -932,6 +956,9 @@ fn run(
                 // the map is dropped at every boundary.
                 map.insert(dst.clone(), rhs.clone());
                 folded.insert(dst.clone());
+                if let Some(ty) = type_of_the_other_signedness(dst, rhs, types) {
+                    views.insert(dst.clone(), (rhs.clone(), ty));
+                }
             }
         }
     }
@@ -1330,6 +1357,38 @@ mod tests {
         );
         assert_eq!(r.matches("Cast").count(), 1, "{r}");
         assert!(r.contains(&cast_of_narrow(32, false)), "{r}");
+    }
+
+    /// `xVar1:int = (uint)(a + b); (long)xVar1` extends the sign the temp has,
+    /// not the zeros of the value folded into it. A cast that extends the way
+    /// the value does, or does not extend, takes the bare value.
+    #[test]
+    fn a_folded_value_is_widened_with_the_sign_of_its_temp() {
+        let word = |signed| (32, signed);
+        let value = |signed| cast_to(word(signed), add(var("a"), var("b")));
+        for (temp_signed, value_signed, outer, operand) in [
+            (true, false, (64, true), cast_to(word(true), value(false))),
+            (false, true, (64, false), cast_to(word(false), value(true))),
+            (true, false, (64, false), value(false)),
+            (true, true, (64, true), value(true)),
+            (false, false, (64, false), value(false)),
+            (true, false, (16, true), value(false)),
+        ] {
+            let mut f = func(
+                vec![
+                    binding("xVar1", word(temp_signed), true),
+                    local("a"),
+                    local("b"),
+                    binding("out", outer, false),
+                ],
+                vec![
+                    set("xVar1", value(value_signed)),
+                    set("out", cast_to(outer, var("xVar1"))),
+                ],
+            );
+            assert!(propagate_copies_in_runs(&mut f));
+            assert_eq!(f.body, vec![set("out", cast_to(outer, operand))]);
+        }
     }
 
     /// Same-width and non-cast uses get no view: the bare source replaces the

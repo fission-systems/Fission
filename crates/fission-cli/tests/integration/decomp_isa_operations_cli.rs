@@ -93,6 +93,26 @@ fn a_mips_r6_quotient_survives_its_divisor_check() {
     }
 }
 
+/// `int sel(int c, int a, int b) { return c ? a + 1 : b - 1; }` with the selects of Release 6: the
+/// `sll $2, $1, 0` before the return extends the sign of the 32-bit result.
+#[test]
+fn a_mips64_r6_select_returns_a_sign_extended_word() {
+    let code: Vec<u8> = [
+        0x24a1_0001u32, // addiu $1, $5, 1
+        0x0024_0837,    // selnez $1, $1, $4
+        0x24c2_ffff,    // addiu $2, $6, -1
+        0x0044_1035,    // seleqz $2, $2, $4
+        0x0041_0825,    // or $1, $2, $1
+        0x03e0_0009,    // jr $31
+        0x0001_1000,    // sll $2, $1, 0
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let code = decompile("r6-select", "MIPS:BE:64:R6", &[0xd8, 0x1f, 0, 0], &code);
+    assert!(code.contains("return (long long)(int)"), "{code}");
+}
+
 /// `fmadd.d $f1, $f0, $f1, $f2; fcmp.slt.d $fcc0, $f0, $f1; movcf2fr $f0, $fcc0;
 /// movfr2gr.s $r4, $f0`: the comparison reads the numbers in the registers, not their bits.
 #[test]
