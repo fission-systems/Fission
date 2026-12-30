@@ -320,6 +320,17 @@ pub fn printf_style_format_string_arg_index(name: &str) -> Option<usize> {
     }
 }
 
+/// Zero-based format-string argument for runtime entries whose variadic
+/// suffix is one pointer per scanf conversion. The secure-CRT entries are left
+/// out: their `%s`, `%c` and `%[` also take a buffer size.
+pub fn scanf_style_format_string_arg_index(name: &str) -> Option<usize> {
+    match canonical_variadic_runtime_symbol(name).as_str() {
+        "scanf" => Some(0),
+        "fscanf" | "sscanf" => Some(1),
+        _ => None,
+    }
+}
+
 /// Apply source-level qualifiers implied by a known runtime API contract to
 /// one stored parameter type. The packed GDT signature tables sometimes lose
 /// `const` from formatted-I/O declarations; C requires their format argument
@@ -897,6 +908,22 @@ mod tests {
         assert!(!is_known_variadic_runtime_symbol("close"));
         assert!(!is_known_variadic_runtime_symbol("read"));
         assert!(!is_known_variadic_runtime_symbol("write"));
+    }
+
+    #[test]
+    fn scanf_format_index_is_known_for_the_plain_entries_only() {
+        assert_eq!(scanf_style_format_string_arg_index("scanf"), Some(0));
+        assert_eq!(
+            scanf_style_format_string_arg_index("__isoc99_sscanf"),
+            Some(1)
+        );
+        assert_eq!(
+            scanf_style_format_string_arg_index("__isoc23_fscanf"),
+            Some(1)
+        );
+        assert_eq!(scanf_style_format_string_arg_index("sscanf_s"), None);
+        assert_eq!(scanf_style_format_string_arg_index("wscanf"), None);
+        assert_eq!(scanf_style_format_string_arg_index("printf"), None);
     }
 
     #[test]

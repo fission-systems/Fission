@@ -45,6 +45,12 @@ jobs:
             crate_dir: crates/fission-loader
           - target: fuzz_any_format
             crate_dir: crates/fission-loader
+          # Model files: the content signatures, and the whole analysis of
+          # arbitrary bytes.
+          - target: fuzz_model_sniff
+            crate_dir: crates/fission-model
+          - target: fuzz_model_analyze
+            crate_dir: crates/fission-model
           # Decoder and lifter on arbitrary bytes, four ISAs.
           - target: fuzz_sleigh_decode
             crate_dir: crates/fission-sleigh

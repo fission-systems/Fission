@@ -5791,6 +5791,175 @@ fn exact_call_argument_merge_of_constants_is_a_variable() {
     }
 }
 
+/// ```text
+/// if (edi != 1) {
+///     if (edi == 0) rdi = 5; else if (edi == 3) rdi = 9; else rdi = 7;
+///     release(rdi);
+/// }
+/// ```
+///
+/// in the lifter's register space, with `release` declared with one parameter.
+/// Nothing but the call reads what the three writes leave.
+///
+/// The function tests the low half of its parameter, so the SSA emission plan
+/// names rdi by halves. The path around the call joins the halves of the
+/// parameter with those of the writes, so no one name covers the whole
+/// register, and each write of it gets a name of its own.
+fn render_release_after_testing_the_parameter() -> String {
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let rdi = reg(0x38, 8);
+    let write_rdi = |address: u64, value: i64| {
+        op(
+            address,
+            PcodeOpcode::Copy,
+            Some(rdi.clone()),
+            vec![cst(value, 8)],
+        )
+    };
+    let block = |index: u32, start_address: u64, successors: Vec<u32>, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
+    };
+    let goto_call = |address| op(address, PcodeOpcode::Branch, None, vec![cst(0x401030, 8)]);
+    let test_edi = |address: u64, value: i64, flag: u64, target: u64| {
+        vec![
+            op(
+                address,
+                PcodeOpcode::IntEqual,
+                Some(uniq(flag, 1)),
+                vec![reg(0x38, 4), cst(value, 4)],
+            ),
+            op(
+                address + 3,
+                PcodeOpcode::CBranch,
+                None,
+                vec![cst(target as i64, 8), uniq(flag, 1)],
+            ),
+        ]
+    };
+    let func = PcodeFunction {
+        blocks: vec![
+            block(
+                0,
+                0x401000,
+                vec![1, 7],
+                test_edi(0x401000, 1, 0x400, 0x401038),
+            ),
+            block(
+                1,
+                0x401008,
+                vec![2, 4],
+                test_edi(0x401008, 0, 0x500, 0x401020),
+            ),
+            block(
+                2,
+                0x401010,
+                vec![3, 5],
+                test_edi(0x401010, 3, 0x600, 0x401028),
+            ),
+            block(
+                3,
+                0x401018,
+                vec![6],
+                vec![write_rdi(0x401018, 7), goto_call(0x40101d)],
+            ),
+            block(
+                4,
+                0x401020,
+                vec![6],
+                vec![write_rdi(0x401020, 5), goto_call(0x401025)],
+            ),
+            block(
+                5,
+                0x401028,
+                vec![6],
+                vec![write_rdi(0x401028, 9), goto_call(0x40102d)],
+            ),
+            block(
+                6,
+                0x401030,
+                vec![7],
+                vec![op(
+                    0x401030,
+                    PcodeOpcode::Call,
+                    None,
+                    vec![cst(0x401200, 8)],
+                )],
+            ),
+            block(
+                7,
+                0x401038,
+                vec![],
+                vec![op(0x401038, PcodeOpcode::Return, None, vec![cst(0, 8)])],
+            ),
+        ],
+    };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        0x401000,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render")
+}
+
+#[test]
+fn a_merged_argument_in_a_register_the_ssa_plan_names_is_a_variable() {
+    // The plan owning rdi kept the merge from being planned, though it had no
+    // name for what the call reads. The call printed
+    // `release(__fission_unrecovered_arg())` and the writes were dropped as
+    // unread.
+    let code = render_release_after_testing_the_parameter();
+    let args = release_call_args(&code);
+    let assigned: Vec<&str> = code
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(&format!("{args} = ")))
+        .collect();
+    for value in ["5", "7", "9"] {
+        assert!(
+            assigned.iter().any(|rhs| {
+                rhs.split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word == value)
+            }),
+            "the path writing {value} assigns the argument's variable: release({args})\n{code}"
+        );
+    }
+}
+
 #[test]
 fn call_without_a_proven_arity_gets_no_merged_argument() {
     // Negative control: with no proof that `release` reads rdi, the merge is

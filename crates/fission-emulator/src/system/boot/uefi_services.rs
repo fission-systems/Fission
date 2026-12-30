@@ -565,15 +565,26 @@ impl UefiFirmware {
 
     /// `EFI_BLOCK_IO_PROTOCOL::WriteBlocks`.
     pub fn block_write(&mut self, media_id: u32, lba: u64, data: &[u8]) -> u64 {
+        const MAX_BLOCK_IO_BYTES: usize = 16 * 1024 * 1024;
         if media_id != 1 {
             return EFI_MEDIA_CHANGED;
         }
         if data.is_empty() || !data.len().is_multiple_of(512) {
             return EFI_BAD_BUFFER_SIZE;
         }
+        if data.len() > MAX_BLOCK_IO_BYTES {
+            return EFI_INVALID_PARAMETER;
+        }
         let Some(esp) = self.esp.as_mut() else {
             return EFI_NOT_FOUND;
         };
+        let sectors = (data.len() / 512) as u64;
+        if lba
+            .checked_add(sectors)
+            .is_none_or(|end| end > esp.disk.sector_count())
+        {
+            return EFI_INVALID_PARAMETER;
+        }
         esp.disk
             .write_sectors(lba, data)
             .map_or(EFI_INVALID_PARAMETER, |()| EFI_SUCCESS)
