@@ -1432,7 +1432,7 @@ impl<'a> PreviewBuilder<'a> {
         lhs.offset < rhs_end && rhs.offset < lhs_end
     }
 
-    fn register_redefinition_is_zero(
+    pub(in crate::midend::builder) fn register_redefinition_is_zero(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         before_idx: usize,

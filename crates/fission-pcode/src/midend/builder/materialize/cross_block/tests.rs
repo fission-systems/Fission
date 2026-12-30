@@ -1695,3 +1695,100 @@ fn merge_select_reuses_materialized_self_update_binding_instead_of_reapplying() 
         "merge select must not reapply already-materialized self-update `-1`: {rendered}"
     );
 }
+
+/// `if (c) r0 = r1 + 1; else r0 = <second>;`, the two arms being blocks 1 and 2.
+fn diamond_writing_r0(second: Varnode) -> PcodeFunction {
+    let r0 = register(0x0, 8);
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x1020), register(0x20, 1)],
+        )],
+    );
+    b0.successors = vec![1, 2];
+    let mut b1 = block_at(
+        0x1010,
+        1,
+        vec![
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(r0.clone()),
+                vec![register(0x8, 8), constant(1)],
+            ),
+            op(2, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+        ],
+    );
+    b1.successors = vec![3];
+    let mut b2 = block_at(
+        0x1020,
+        2,
+        vec![op(3, PcodeOpcode::Copy, Some(r0.clone()), vec![second])],
+    );
+    b2.successors = vec![3];
+    let b3 = block_at(0x1030, 3, vec![op(4, PcodeOpcode::Return, None, vec![r0])]);
+    pcode_function(vec![b0, b1, b2, b3])
+}
+
+/// Only arms that are lowered and left the merged register in two variables, or
+/// one of them in none, need the merge to select a value itself.
+#[test]
+fn arms_with_a_variable_each_or_none_share_no_variable() {
+    let r0 = register(0x0, 8);
+    let arms = [1, 2];
+    let options = test_options();
+    let pcode = diamond_writing_r0(register(0x10, 8));
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let write = |arm: usize| MaterializedVarnodeKey::new(&r0, &pcode.blocks[arm].ops[0]);
+    assert!(
+        !builder.arms_share_no_variable(&r0, arms),
+        "an arm that is not lowered yet takes the name of the merge"
+    );
+    builder
+        .materialized_vns
+        .insert(write(1), "first".to_string());
+    builder
+        .materialized_vns
+        .insert(write(2), "first".to_string());
+    assert!(!builder.arms_share_no_variable(&r0, arms));
+    builder
+        .materialized_vns
+        .insert(write(2), "second".to_string());
+    assert!(builder.arms_share_no_variable(&r0, arms));
+    builder.materialized_vns.remove(&write(2));
+    builder
+        .lowered_block_stmts_cache
+        .insert(2, std::rc::Rc::new(Vec::new()));
+    assert!(builder.arms_share_no_variable(&r0, arms));
+    builder.ssa_emission.storages.insert(SsaStorageKey {
+        space_id: r0.space_id,
+        offset: r0.offset,
+        size: r0.size,
+    });
+    assert!(
+        !builder.arms_share_no_variable(&r0, arms),
+        "an SSA plan has its own variable for the merge"
+    );
+}
+
+/// A read of the merge makes a zero of one arm the initial value of the
+/// variable the other arm assigns.
+#[test]
+fn an_arm_that_leaves_a_zero_needs_no_variable_of_its_own() {
+    let r0 = register(0x0, 8);
+    let options = test_options();
+    let pcode = diamond_writing_r0(constant(0));
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&r0, &pcode.blocks[1].ops[0]),
+        "first".to_string(),
+    );
+    builder
+        .lowered_block_stmts_cache
+        .insert(2, std::rc::Rc::new(Vec::new()));
+    assert!(!builder.arms_share_no_variable(&r0, [1, 2]));
+}
