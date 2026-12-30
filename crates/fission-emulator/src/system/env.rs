@@ -15,7 +15,46 @@ use crate::os::env::{HleResult, OsEnvironment};
 use crate::pcode::state::MachineState;
 use crate::system::devices::LocalApic;
 use crate::system::machine::PcMachine;
-use crate::system::x86::{cr0, msr, query_cpuid};
+use crate::system::x86::{cr0, msr, query_cpuid, rflags};
+
+const LIVE_FLAG_BITS: [(&str, u64); 9] = [
+    ("CF", 0),
+    ("PF", 2),
+    ("AF", 4),
+    ("ZF", 6),
+    ("SF", 7),
+    ("TF", 8),
+    ("IF", 9),
+    ("DF", 10),
+    ("OF", 11),
+];
+
+/// Pack live per-flag SLEIGH registers (`CF`/`PF`/`AF`/`ZF`/`SF`/`TF`/`IF`/`DF`/`OF`)
+/// into the architectural `RFLAGS` value.
+pub(crate) fn pack_live_rflags(emu: &mut Emulator) -> u64 {
+    let mut rf = emu.read_register_u64("rflags").unwrap_or(rflags::RESERVED1) | rflags::RESERVED1;
+    for (name, bit) in LIVE_FLAG_BITS {
+        if let Ok(val) = emu.read_register_u64(name) {
+            let mask = 1u64 << bit;
+            if val != 0 {
+                rf |= mask;
+            } else {
+                rf &= !mask;
+            }
+        }
+    }
+    rf
+}
+
+/// Write `rf` to `rflags` and unpack live per-flag SLEIGH registers so
+/// `CLI`/`STI`/`IRETQ`/`SYSCALL`/`SYSRET` stay coherent.
+pub(crate) fn unpack_live_rflags(emu: &mut Emulator, rf: u64) {
+    let normalized = rf | rflags::RESERVED1;
+    let _ = emu.write_register_u64("rflags", normalized);
+    for (name, bit) in LIVE_FLAG_BITS {
+        let _ = emu.write_register_u64(name, (normalized >> bit) & 1);
+    }
+}
 
 /// Full-system execution environment implementing [`OsEnvironment`].
 pub struct SystemEnv {
@@ -57,7 +96,10 @@ impl OsEnvironment for SystemEnv {
 
     fn dispatch_hle(&self, emu: &mut Emulator, func_name: &str) -> Result<HleResult> {
         if func_name == "syscall" {
-            let (lstar, sfmask, star_cs) = {
+            let live_rf = pack_live_rflags(emu);
+            // SLEIGH's `SYSCALL` writes `R11 = rflags` without calling `packflags`.
+            let _ = emu.write_register_u64("R11", live_rf);
+            let (lstar, sfmask) = {
                 let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                 let lstar = m.cpu.msrs.lstar;
                 if lstar == 0 {
@@ -68,18 +110,10 @@ impl OsEnvironment for SystemEnv {
                 let star_cs = ((m.cpu.msrs.star >> 32) & 0xFFFF) as u16;
                 m.cpu.cs = crate::system::x86::SegmentCache::flat_64_code(star_cs & !3, 0);
                 m.cpu.ss = crate::system::x86::SegmentCache::flat_64_data((star_cs + 8) & !3, 0);
-                (lstar, sfmask, star_cs)
+                (lstar, sfmask)
             };
-            let _ = star_cs;
-            let rf = emu
-                .read_register_u64("rflags")
-                .unwrap_or(crate::system::x86::rflags::RESERVED1);
-            let masked = (rf & !sfmask) | crate::system::x86::rflags::RESERVED1;
-            let _ = emu.write_register_u64("rflags", masked);
-            let _ = emu.write_register_u64(
-                "IF",
-                u64::from((masked & crate::system::x86::rflags::IF) != 0),
-            );
+            let masked = (live_rf & !sfmask) | rflags::RESERVED1;
+            unpack_live_rflags(emu, masked);
             return Ok(HleResult::JumpTo(lstar));
         }
         emu.metrics.note_hle_miss(func_name);
@@ -143,20 +177,38 @@ impl OsEnvironment for SystemEnv {
             "wrmsr" => {
                 let index = arg(0) as u32;
                 let value = arg(1);
-                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-                if (msr::IA32_X2APIC_BASE..=msr::IA32_X2APIC_END).contains(&index) {
-                    let lapic_id = m.lapic;
-                    if m.bus
-                        .device_mut::<LocalApic>(lapic_id)
-                        .is_some_and(|a| a.write_x2apic_msr(index, value))
-                    {
-                        return Ok(HleResult::Continue);
+                let mut sync_fs = false;
+                let mut sync_gs = false;
+                {
+                    let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                    if (msr::IA32_X2APIC_BASE..=msr::IA32_X2APIC_END).contains(&index) {
+                        let lapic_id = m.lapic;
+                        if m.bus
+                            .device_mut::<LocalApic>(lapic_id)
+                            .is_some_and(|a| a.write_x2apic_msr(index, value))
+                        {
+                            return Ok(HleResult::Continue);
+                        }
+                    }
+                    if index == msr::IA32_EFER {
+                        m.cpu.write_efer(value);
+                    } else if m.cpu.msrs.write(index, value).is_ok() {
+                        if index == msr::IA32_FS_BASE {
+                            m.cpu.fs.base = value;
+                            sync_fs = true;
+                        } else if index == msr::IA32_GS_BASE {
+                            m.cpu.gs.base = value;
+                            sync_gs = true;
+                        }
+                    } else {
+                        emu.note_unanswered_userop(userop_name);
                     }
                 }
-                if index == msr::IA32_EFER {
-                    m.cpu.write_efer(value);
-                } else if m.cpu.msrs.write(index, value).is_err() {
-                    emu.note_unanswered_userop(userop_name);
+                if sync_fs {
+                    emu.set_fs_base(value);
+                }
+                if sync_gs {
+                    emu.set_gs_base(value);
                 }
                 Ok(HleResult::Continue)
             }
@@ -172,8 +224,12 @@ impl OsEnvironment for SystemEnv {
                 Ok(HleResult::Continue)
             }
             "swapgs" => {
-                let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-                m.cpu.swapgs();
+                let new_gs = {
+                    let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                    m.cpu.swapgs();
+                    m.cpu.msrs.gs_base
+                };
+                emu.set_gs_base(new_gs);
                 Ok(HleResult::Continue)
             }
             "clts" => {
@@ -281,15 +337,9 @@ impl OsEnvironment for SystemEnv {
                 Ok(HleResult::Continue)
             }
             "sysret" => {
-                let r11 = emu
-                    .read_register_u64("R11")
-                    .unwrap_or(crate::system::x86::rflags::RESERVED1);
-                let restored = (r11 & 0x003C_7FD7) | crate::system::x86::rflags::RESERVED1;
-                let _ = emu.write_register_u64("rflags", restored);
-                let _ = emu.write_register_u64(
-                    "IF",
-                    u64::from((restored & crate::system::x86::rflags::IF) != 0),
-                );
+                let r11 = emu.read_register_u64("R11").unwrap_or(rflags::RESERVED1);
+                let restored = (r11 & 0x003C_7FD7) | rflags::RESERVED1;
+                unpack_live_rflags(emu, restored);
                 let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                 let star_sysret = ((m.cpu.msrs.star >> 48) & 0xFFFF) as u16;
                 m.cpu.cs =

@@ -1200,6 +1200,13 @@ impl MachineState {
             self.unique_file.read(addr, &mut out);
             return Ok(out);
         }
+        if space_id == self.spaces_layout.ram
+            && let Some(sys) = &self.system_ram
+        {
+            let mut out = vec![0; size];
+            sys.read_ram(addr, &mut out)?;
+            return Ok(out);
+        }
         if let Some(space) = self.spaces.get(&space_id) {
             space.read(addr, size)
         } else {

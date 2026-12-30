@@ -8,10 +8,11 @@ use anyhow::Result;
 use crate::core::Emulator;
 use crate::system::boot::{UefiFirmware, UefiServiceId, dispatch_uefi_call};
 use crate::system::devices::{AcpiPmDevice, Ps2Controller};
+use crate::system::env::{pack_live_rflags, unpack_live_rflags};
 #[cfg(feature = "jit")]
 use crate::system::jit::JitSession;
 use crate::system::machine::PcMachine;
-use crate::system::x86::{InterruptRegs, deliver_interrupt, rflags};
+use crate::system::x86::{InterruptRegs, X86Mode, deliver_interrupt, iret_64, iret_real, rflags};
 
 /// Outcome and telemetry returned by [`SystemRunner::run`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -144,10 +145,12 @@ impl SystemRunner {
                 break;
             }
 
-            // 2. Deliver any pending external interrupt if IF=1 (or wake from HLT).
-            let if_set = emu.read_register_u64("IF").is_ok_and(|v| v != 0)
-                || (emu.read_register_u64("rflags").unwrap_or(0) & rflags::IF) != 0;
+            // 2. Deliver any pending external interrupt if live IF=1 (or wake from HLT).
+            // SLEIGH's `CLI`/`STI` update the standalone `IF` register without touching
+            // packed `rflags.IF`, so never OR stale `rflags.IF` here.
+            let if_set = emu.read_register_u64("IF").is_ok_and(|v| v != 0);
             if if_set {
+                let live_rflags = pack_live_rflags(emu);
                 let delivered = {
                     let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                     if m.cpu.interrupt_shadow {
@@ -157,8 +160,7 @@ impl SystemRunner {
                         let regs = InterruptRegs {
                             rip: emu.pc,
                             rsp: emu.read_register_u64("RSP").unwrap_or(0),
-                            rflags: emu.read_register_u64("rflags").unwrap_or(rflags::RESERVED1)
-                                | rflags::IF,
+                            rflags: live_rflags | rflags::IF,
                         };
                         let m_ref = &mut *m;
                         match deliver_interrupt(
@@ -183,13 +185,16 @@ impl SystemRunner {
                 if let Some(outcome) = delivered {
                     emu.pc = outcome.new_rip;
                     let _ = emu.write_register_u64("RSP", outcome.new_rsp);
-                    let _ = emu.write_register_u64("rflags", outcome.new_rflags);
-                    let _ = emu.write_register_u64(
-                        "IF",
-                        u64::from((outcome.new_rflags & rflags::IF) != 0),
-                    );
+                    unpack_live_rflags(emu, outcome.new_rflags);
                     stats.interrupts_delivered = stats.interrupts_delivered.saturating_add(1);
                 }
+            } else {
+                // Consume any STI shadow even if IF was subsequently cleared.
+                self.machine
+                    .lock()
+                    .expect("PcMachine lock poisoned")
+                    .cpu
+                    .interrupt_shadow = false;
             }
 
             if stats.triple_faulted {
@@ -237,19 +242,29 @@ impl SystemRunner {
             }
 
             // 4. Execute one guest instruction (unless halted waiting for IRQ).
-            let halted = self
-                .machine
-                .lock()
-                .expect("PcMachine lock poisoned")
-                .cpu
-                .halted;
+            let (halted, mode) = {
+                let m = self.machine.lock().expect("PcMachine lock poisoned");
+                (m.cpu.halted, m.cpu.mode())
+            };
             if !halted {
-                // Detect architectural HLT (0xF4) before SLEIGH's self-loop lift.
+                // Peek up to 2 bytes for privileged control instructions whose SLEIGH
+                // lifting omits architectural side effects:
+                // - HLT (0xF4): sleep CPU until IRQ instead of looping on `goto inst_start`
+                // - STI (0xFB): record 1-instruction interrupt shadow (`sti; hlt`)
+                // - IRETQ (REX.W + 0xCF) / Real-mode IRET (0xCF): unwind full frame and unpack IF
                 let ram = emu.state.ram_space();
-                let is_hlt = emu
+                let peek = emu
                     .state
-                    .read_space_readonly(ram, emu.pc, 1)
-                    .is_ok_and(|b| b == [0xF4]);
+                    .read_space_readonly(ram, emu.pc, 2)
+                    .unwrap_or_default();
+                let first = peek.first().copied();
+                let is_hlt = first == Some(0xF4);
+                let is_sti = first == Some(0xFB);
+                let is_iretq = mode == X86Mode::Long64
+                    && peek.len() == 2
+                    && (peek[0] & 0xF8) == 0x48
+                    && peek[1] == 0xCF;
+                let is_iret_real = mode == X86Mode::Real && first == Some(0xCF);
                 if is_hlt {
                     emu.pc = emu.pc.wrapping_add(1);
                     self.machine
@@ -258,9 +273,44 @@ impl SystemRunner {
                         .cpu
                         .halted = true;
                     stats.instructions = stats.instructions.saturating_add(1);
+                } else if is_iretq || is_iret_real {
+                    let rsp = emu.read_register_u64("RSP").unwrap_or(0);
+                    let live_rf = pack_live_rflags(emu);
+                    let outcome = {
+                        let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                        let m_ref = &mut *m;
+                        if is_iretq {
+                            iret_64(&mut m_ref.cpu, &mut m_ref.mmu, &mut m_ref.bus, rsp, live_rf)
+                        } else {
+                            Ok(iret_real(&mut m_ref.cpu, &mut m_ref.bus, rsp as u16))
+                        }
+                    };
+                    match outcome {
+                        Ok(ret) => {
+                            emu.pc = ret.rip;
+                            let _ = emu.write_register_u64("RSP", ret.rsp);
+                            unpack_live_rflags(emu, ret.rflags);
+                            stats.instructions = stats.instructions.saturating_add(1);
+                        }
+                        Err(_) => {
+                            stats.triple_faulted = self
+                                .machine
+                                .lock()
+                                .expect("PcMachine lock poisoned")
+                                .cpu
+                                .triple_faulted;
+                            break;
+                        }
+                    }
+                    self.machine
+                        .lock()
+                        .expect("PcMachine lock poisoned")
+                        .tick_and_route(self.cycles_per_instruction);
+                    continue;
                 } else {
                     #[cfg(feature = "jit")]
-                    let jit_stepped: Option<u64> = if let Some(jit_arc) = &self.jit
+                    let jit_stepped: Option<u64> = if !is_sti
+                        && let Some(jit_arc) = &self.jit
                         && JitSession::can_accelerate(
                             emu.shadow_mode == crate::observe::ShadowMode::Off,
                             emu.observers.is_empty(),
@@ -293,7 +343,11 @@ impl SystemRunner {
                                 else {
                                     break;
                                 };
-                                if bytes.first() == Some(&0xF4) {
+                                if matches!(bytes.first(), Some(0xF4 | 0xFA | 0xFB | 0xCF))
+                                    || (bytes.len() >= 2
+                                        && (bytes[0] & 0xF8) == 0x48
+                                        && bytes[1] == 0xCF)
+                                {
                                     break;
                                 }
                                 let Ok((ops, len, _)) = emu
@@ -390,6 +444,13 @@ impl SystemRunner {
                     if jit_stepped.is_none() {
                         let keep_going = emu.step_single_instruction()?;
                         stats.instructions = stats.instructions.saturating_add(1);
+                        if is_sti {
+                            self.machine
+                                .lock()
+                                .expect("PcMachine lock poisoned")
+                                .cpu
+                                .interrupt_shadow = true;
+                        }
                         self.sync_control_regs(emu);
                         if !keep_going {
                             break;
@@ -1141,5 +1202,239 @@ mod tests {
         assert!(!stats.reset_requested);
         assert_eq!(stats.uefi_calls, 1);
         assert_ne!(rbx, 0xDEAD);
+    }
+
+    #[test]
+    fn gs_fs_msr_swapgs_syncs_segment_offsets_and_cli_masks_stale_rflags_if() {
+        // Real x86-64 code verifying:
+        //   1. wrmsr IA32_GS_BASE=0x300000 -> mov r8, gs:[0x18]
+        //   2. wrmsr IA32_KERNEL_GS_BASE=0x310000 -> swapgs -> mov r9, gs:[0x18]
+        //   3. wrmsr IA32_FS_BASE=0x320000 -> mov r10, fs:[0x20]
+        //   4. cli masks pending LAPIC vector even when stale rflags.IF=1
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            // IA32_GS_BASE = 0x300000
+            0xB9, 0x01, 0x01, 0x00, 0xC0,       // mov ecx, 0xC0000101
+            0xB8, 0x00, 0x00, 0x30, 0x00,       // mov eax, 0x300000
+            0x31, 0xD2,                         // xor edx, edx
+            0x0F, 0x30,                         // wrmsr
+            0x65, 0x4C, 0x8B, 0x04, 0x25, 0x18, 0x00, 0x00, 0x00, // mov r8, gs:[0x18]
+            // IA32_KERNEL_GS_BASE = 0x310000; swapgs
+            0xB9, 0x02, 0x01, 0x00, 0xC0,       // mov ecx, 0xC0000102
+            0xB8, 0x00, 0x00, 0x31, 0x00,       // mov eax, 0x310000
+            0x31, 0xD2,                         // xor edx, edx
+            0x0F, 0x30,                         // wrmsr
+            0x0F, 0x01, 0xF8,                   // swapgs
+            0x65, 0x4C, 0x8B, 0x0C, 0x25, 0x18, 0x00, 0x00, 0x00, // mov r9, gs:[0x18]
+            // IA32_FS_BASE = 0x320000
+            0xB9, 0x00, 0x01, 0x00, 0xC0,       // mov ecx, 0xC0000100
+            0xB8, 0x00, 0x00, 0x32, 0x00,       // mov eax, 0x320000
+            0x31, 0xD2,                         // xor edx, edx
+            0x0F, 0x30,                         // wrmsr
+            0x64, 0x4C, 0x8B, 0x14, 0x25, 0x20, 0x00, 0x00, 0x00, // mov r10, fs:[0x20]
+            // cli with stale rflags.IF=1 must NOT deliver pending IRQ before S5 poweroff
+            0xFA,                               // cli
+            0x90, 0x90,                         // nop; nop
+            0x66, 0xBA, 0x04, 0x06,             // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,             // mov ax, 0x2000
+            0x66, 0xEF,                         // out dx, ax
+            0xF4,                               // hlt
+        ];
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.cpu.cr0 &= !cr0::PG;
+        machine.bus.load_phys_bytes(CODE_BASE, code).unwrap();
+        machine.bus.write_phys_u64(0x30_0018, 0x1111_2222_3333_4444);
+        machine.bus.write_phys_u64(0x31_0018, 0xAAAA_BBBB_CCCC_DDDD);
+        machine.bus.write_phys_u64(0x32_0020, 0x5555_6666_7777_8888);
+        // Queue a pending LAPIC vector (software-enabled SVR=0x1FF) that would fire if IF leaked.
+        machine.bus.write_phys_u32(0xFEE0_00F0, 0x1FF);
+        assert!(machine.deliver_msi(0xFEE0_0000, 0x45));
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("gs.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        // Deliberately seed stale rflags.IF=1 with standalone IF=0 to prove CLI/IF is authoritative.
+        emu.write_register_u64("rflags", rflags::IF | rflags::RESERVED1)
+            .unwrap();
+        emu.write_register_u64("IF", 0).unwrap();
+
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .run(&mut emu, 64)
+            .unwrap();
+        assert!(stats.powered_off);
+        assert_eq!(stats.interrupts_delivered, 0);
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0x1111_2222_3333_4444);
+        assert_eq!(emu.read_register_u64("R9").unwrap(), 0xAAAA_BBBB_CCCC_DDDD);
+        assert_eq!(emu.read_register_u64("R10").unwrap(), 0x5555_6666_7777_8888);
+        assert_eq!(emu.read_register_u64("GS_OFFSET").unwrap(), 0x31_0000);
+        assert_eq!(emu.read_register_u64("FS_OFFSET").unwrap(), 0x32_0000);
+    }
+
+    #[test]
+    fn sti_hlt_shadow_and_iretq_roundtrip_over_system_ram() {
+        // Real x86-64 test with `system_ram` attached (proving read_space_readonly
+        // sees HLT/STI/IRETQ directly from physical RAM):
+        //   - Pending LAPIC vector 0x45 is ALREADY asserted before `sti; hlt`.
+        //   - Without STI shadow, IRQ fires before HLT, iretq returns into HLT, and hangs.
+        //   - With STI shadow, HLT sleeps, IRQ wakes to handler, handler prints 'Q' and runs iretq.
+        //   - Guest resumes right after HLT with exact original RSP and IF=1, prints '!', powers off.
+        let mut code = vec![0x90u8; 0x180];
+        #[rustfmt::skip]
+        let main: &[u8] = &[
+            0x49, 0x89, 0xE6,                   // mov r14, rsp (save exact RSP)
+            0xFB,                               // sti (must hold shadow over hlt!)
+            0xF4,                               // hlt (wakes to handler; iretq returns here)
+            0x66, 0xBA, 0xF8, 0x03,             // mov dx, 0x3F8
+            0xB0, b'!',                         // mov al, '!'
+            0xEE,                               // out dx, al
+            0x66, 0xBA, 0x04, 0x06,             // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,             // mov ax, 0x2000
+            0x66, 0xEF,                         // out dx, ax (S5 poweroff)
+            0xF4,                               // hlt
+        ];
+        #[rustfmt::skip]
+        let handler: &[u8] = &[
+            0x66, 0xBA, 0xF8, 0x03,             // mov dx, 0x3F8
+            0xB0, b'Q',                         // mov al, 'Q'
+            0xEE,                               // out dx, al
+            0x48, 0xCF,                         // iretq (full 5-qword pop + IF restore)
+        ];
+        code[..main.len()].copy_from_slice(main);
+        code[0x100..0x100 + handler.len()].copy_from_slice(handler);
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.cpu.cr0 &= !cr0::PG;
+        machine.bus.load_phys_bytes(CODE_BASE, &code).unwrap();
+        // Install 64-bit IDT gate for vector 0x45 -> CODE_BASE + 0x100.
+        let idt = 0x5000u64;
+        let haddr = CODE_BASE + 0x100;
+        let lo =
+            (haddr & 0xFFFF) | (0x10u64 << 16) | (0x8Eu64 << 40) | ((haddr & 0xFFFF_0000) << 32);
+        machine.bus.write_phys_u64(idt + 0x45 * 16, lo);
+        machine.bus.write_phys_u64(idt + 0x45 * 16 + 8, haddr >> 32);
+        machine.cpu.idtr.base = idt;
+        machine.cpu.idtr.limit = 0x0FFF;
+        // Enable LAPIC and assert vector 0x45 BEFORE `sti; hlt` executes.
+        machine.bus.write_phys_u32(0xFEE0_00F0, 0x1FF);
+        assert!(machine.deliver_msi(0xFEE0_0000, 0x45));
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("iretq.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        emu.write_register_u64("RSP", STACK_BASE + 0x3000).unwrap();
+        emu.write_register_u64("IF", 0).unwrap();
+
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .run(&mut emu, 64)
+            .unwrap();
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
+        assert_eq!(stats.interrupts_delivered, 1);
+        assert_eq!(stats.serial_output, b"Q!");
+        // Exact 5-qword IRETQ unwind restores original RSP and IF=1.
+        assert_eq!(
+            emu.read_register_u64("RSP").unwrap(),
+            emu.read_register_u64("R14").unwrap()
+        );
+        assert_eq!(emu.read_register_u64("IF").unwrap(), 1);
+        assert_ne!(emu.read_register_u64("rflags").unwrap() & rflags::IF, 0);
+    }
+
+    #[test]
+    fn syscall_sysret_preserves_live_if_and_arithmetic_flags() {
+        let mut code = vec![0xF4u8; 0x180];
+        #[rustfmt::skip]
+        let main: &[u8] = &[
+            0xFB,                               // sti (IF=1, rflags.IF still 0 before syscall!)
+            0x31, 0xC0,                         // xor eax, eax (ZF=1, CF=0)
+            0x0F, 0x05,                         // syscall -> handler sees R11 with IF=1 & ZF=1
+            0x66, 0xBA, 0x04, 0x06,             // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,             // mov ax, 0x2000
+            0x66, 0xEF,                         // out dx, ax
+            0xF4,                               // hlt
+        ];
+        #[rustfmt::skip]
+        let handler: &[u8] = &[
+            0x4D, 0x89, 0xDD,                   // mov r13, r11 (capture saved RFLAGS)
+            0x48, 0x0F, 0x07,                   // sysretq (restores IF=1 & ZF=1)
+        ];
+        code[..main.len()].copy_from_slice(main);
+        code[0x100..0x100 + handler.len()].copy_from_slice(handler);
+
+        let (mut emu, shared) = make_emu(&code);
+        {
+            let mut m = shared.lock().unwrap();
+            m.cpu.msrs.lstar = CODE_BASE + 0x100;
+            m.cpu.msrs.star = (0x0018u64 << 48) | (0x0008u64 << 32);
+            m.cpu.msrs.sfmask = rflags::IF;
+        }
+        emu.write_register_u64("rflags", rflags::RESERVED1).unwrap();
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .run(&mut emu, 32)
+            .unwrap();
+        assert!(stats.powered_off);
+        let saved_r11 = emu.read_register_u64("R13").unwrap();
+        assert_ne!(saved_r11 & rflags::IF, 0, "R11 must capture live IF=1");
+        assert_ne!(saved_r11 & (1 << 6), 0, "R11 must capture live ZF=1");
+        assert_eq!(emu.read_register_u64("IF").unwrap(), 1);
+        assert_eq!(emu.read_register_u64("ZF").unwrap(), 1);
     }
 }
