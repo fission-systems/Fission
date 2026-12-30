@@ -712,6 +712,9 @@ pub(crate) fn dead_value_ops(
     let memory = |vn: &Varnode| {
         !vn.is_constant && vn.space_id != 0 && vn.space_id != register && vn.space_id != unique
     };
+    // The end of a varnode may be 2^64, which is no `u64`.
+    let last_byte =
+        |offset: u64, size: u32| offset.saturating_add(u64::from(size).saturating_sub(1));
     let barrier = |op: &PcodeOp| {
         matches!(
             op.opcode,
@@ -762,12 +765,9 @@ pub(crate) fn dead_value_ops(
             pending.insert(key);
         }
         for input in op.inputs.iter().filter(|vn| !vn.is_constant) {
-            let lo = input.offset;
-            let hi = input.offset.saturating_add(u64::from(input.size));
-            pending.retain(|(space, offset, size)| {
-                *space != input.space_id
-                    || offset.saturating_add(u64::from(*size)) <= lo
-                    || *offset >= hi
+            let (first, last) = (input.offset, last_byte(input.offset, input.size));
+            pending.retain(|&(space, offset, size)| {
+                space != input.space_id || last_byte(offset, size) < first || offset > last
             });
         }
     }
@@ -3540,6 +3540,28 @@ mod tests {
             value_op(PcodeOpcode::Copy, register(0, 4), vec![constant(1, 4)]),
             value_op(PcodeOpcode::Copy, register(0x18, 8), vec![register(0, 8)]),
             value_op(PcodeOpcode::Copy, register(0, 4), vec![constant(2, 4)]),
+        ];
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false, false]);
+    }
+
+    #[test]
+    fn a_read_of_the_last_byte_of_a_space_keeps_the_write() {
+        // Four temporary bytes up to 2^64; a read of the last; four more.
+        let write = |value| {
+            let four = Varnode {
+                space_id: UNIQ,
+                ..ram(u64::MAX - 3, 4)
+            };
+            value_op(PcodeOpcode::Copy, four, vec![constant(value, 4)])
+        };
+        let last = Varnode {
+            space_id: UNIQ,
+            ..ram(u64::MAX, 1)
+        };
+        let flat = [
+            write(1),
+            value_op(PcodeOpcode::Copy, register(0, 1), vec![last]),
+            write(2),
         ];
         assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false, false]);
     }
