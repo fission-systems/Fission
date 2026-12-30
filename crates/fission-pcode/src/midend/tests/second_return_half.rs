@@ -7,7 +7,9 @@ use fission_midend_core::ir::NirStructTypeHint;
 const RAX: u64 = 0x0;
 const RCX: u64 = 0x8;
 const RDX: u64 = 0x10;
+const RBX: u64 = 0x18;
 const RSP: u64 = 0x20;
+const RBP: u64 = 0x28;
 const RSI: u64 = 0x30;
 const RDI: u64 = 0x38;
 const R8: u64 = 0x80;
@@ -43,6 +45,50 @@ fn pop(to: Varnode) -> Instruction {
         (PcodeOpcode::Load, Some(to), vec![cst(3, 8), rsp.clone()]),
         (PcodeOpcode::IntAdd, Some(rsp.clone()), vec![rsp, cst(8, 8)]),
     ]
+}
+
+/// `mov rsp, rbp; pop rbp`, as one instruction.
+fn leave() -> Instruction {
+    let mut ops = mov(RSP, RBP);
+    ops.extend(pop(reg(RBP, 8)));
+    ops
+}
+
+/// Call another function.
+fn call() -> Instruction {
+    let rsp = reg(RSP, 8);
+    let below = vec![rsp.clone(), cst(8, 8)];
+    let push = vec![cst(3, 8), rsp.clone(), cst(0x1234, 8)];
+    let mut ops = set(rsp, PcodeOpcode::IntSub, below);
+    ops.push((PcodeOpcode::Store, None, push));
+    ops.push((PcodeOpcode::Call, None, vec![cst(OTHER as i64, 8)]));
+    ops
+}
+
+/// `mov [rbp - below], from`
+fn spill(below: i64, from: u64) -> Instruction {
+    let slot = uniq(0x500, 8);
+    let address = vec![reg(RBP, 8), cst(-below, 8)];
+    let mut ops = set(slot.clone(), PcodeOpcode::IntAdd, address);
+    let store = vec![cst(3, 8), slot, reg(from, 8)];
+    ops.push((PcodeOpcode::Store, None, store));
+    ops
+}
+
+/// `mov to, [rbp - below]`
+fn reload(to: u64, below: i64) -> Instruction {
+    let slot = uniq(0x500, 8);
+    let address = vec![reg(RBP, 8), cst(-below, 8)];
+    let mut ops = set(slot.clone(), PcodeOpcode::IntAdd, address);
+    ops.extend(load(to, slot));
+    ops
+}
+
+/// `add register, value`
+fn add(register: u64, value: i64) -> Instruction {
+    let register = reg(register, 8);
+    let sum = vec![register.clone(), cst(value, 8)];
+    set(register, PcodeOpcode::IntAdd, sum)
 }
 
 /// `rax / rsi`, whose remainder goes to `rdx`.
@@ -216,6 +262,156 @@ fn a_register_left_over_from_the_computation_is_no_half() {
         let code = render(&[instructions], None);
         assert!(!code.contains("__int128"), "{what}:\n{code}");
         assert!(code.contains("return "), "{what}:\n{code}");
+    }
+}
+
+/// `pop rax; pop rdx; leave` drops two stack arguments of the last call. The
+/// frame sets the stack pointer anew, so nothing reads what `pop` made of it,
+/// and the two unwritten slots came out as the halves of a result.
+#[test]
+fn stack_slots_released_before_the_frame_are_no_halves() {
+    let frame = set(
+        reg(RSP, 8),
+        PcodeOpcode::IntAdd,
+        vec![reg(RBP, 8), cst(-0x28, 8)],
+    );
+    for release in [leave(), frame] {
+        let (rax, rdx) = (reg(RAX, 8), reg(RDX, 8));
+        let body = vec![mov(RBP, RSP), call(), pop(rax), pop(rdx), release];
+        let code = render(&[body], None);
+        assert!(!code.contains("__int128"), "{code}");
+    }
+}
+
+/// Only the first return register of a call has a value here. The second one
+/// read as what it held before the call: `return g(x);` of a `g` that returns
+/// two registers printed `return (unsigned __int128)param_3 << 64 | g(x);`.
+#[test]
+fn what_a_callee_left_in_the_second_register_is_no_half() {
+    let keep_unless_zero = {
+        let skip = uniq(0x600, 1);
+        let mut ops = set(
+            skip.clone(),
+            PcodeOpcode::IntEqual,
+            vec![reg(RBX, 8), cst(0, 8)],
+        );
+        // The third instruction of the block, which this skips the rest of.
+        let next = cst(STARTS[0] as i64 + 3 * 4, 8);
+        ops.push((PcodeOpcode::CBranch, None, vec![next, skip]));
+        ops.extend(mov(RDX, RBX));
+        ops
+    };
+    let cases: [(&str, Vec<Instruction>); 6] = [
+        (
+            "copied through registers",
+            vec![
+                call(),
+                mov(RCX, RAX),
+                mov(RBX, RDX),
+                mov(RAX, RCX),
+                mov(RDX, RBX),
+            ],
+        ),
+        (
+            "copied through the stack",
+            vec![
+                mov(RBP, RSP),
+                call(),
+                spill(16, RAX),
+                spill(8, RDX),
+                reload(RAX, 16),
+                reload(RDX, 8),
+            ],
+        ),
+        (
+            "copied through memory",
+            vec![
+                mov(RBX, RSI),
+                call(),
+                store(RBX, RDX),
+                add(RAX, 1),
+                load(RDX, reg(RBX, 8)),
+            ],
+        ),
+        ("computed with", vec![call(), add(RAX, 1), add(RDX, 1)]),
+        (
+            "as the first half",
+            vec![
+                call(),
+                mov(RCX, RAX),
+                mov(RBX, RDX),
+                mov(RAX, RBX),
+                mov(RDX, RCX),
+            ],
+        ),
+        (
+            "kept where a conditional move is skipped",
+            vec![mov(RBX, RSI), call(), keep_unless_zero, add(RAX, 1)],
+        ),
+    ];
+    for (what, instructions) in cases {
+        let code = render(&[instructions], None);
+        assert!(!code.contains("__int128"), "{what}:\n{code}");
+        assert!(code.contains("return "), "{what}:\n{code}");
+    }
+}
+
+/// `if (x) p = g(x); return p;`: one way into the `ret` is enough.
+#[test]
+fn a_callee_half_of_one_path_is_no_half_of_any() {
+    let code = render_flow(
+        &[
+            (vec![mov(RCX, RDI), mov(RBX, RSI)], End::IfZero(2)),
+            (vec![call(), mov(RCX, RAX), mov(RBX, RDX)], End::Next),
+            (vec![mov(RAX, RCX), mov(RDX, RBX)], End::Return),
+        ],
+        None,
+    );
+    assert!(!code.contains("__int128"), "{code}");
+}
+
+/// A call takes only its own second register: a half the function kept over it,
+/// or wrote after it, is still one.
+#[test]
+fn a_half_a_callee_did_not_touch_stays_one() {
+    let all_ones = set(
+        reg(RDX, 8),
+        PcodeOpcode::IntOr,
+        vec![reg(RDX, 8), cst(-1, 8)],
+    );
+    let cases: [(&str, Vec<Instruction>); 4] = [
+        (
+            "kept in a register",
+            vec![mov(RBX, RSI), call(), add(RAX, 1), mov(RDX, RBX)],
+        ),
+        (
+            "kept on the stack",
+            vec![
+                mov(RBP, RSP),
+                spill(8, RSI),
+                call(),
+                add(RAX, 1),
+                reload(RDX, 8),
+            ],
+        ),
+        (
+            "written over the callee's",
+            vec![
+                mov(RBP, RSP),
+                mov(RBX, RSI),
+                call(),
+                spill(8, RDX),
+                spill(8, RBX),
+                add(RAX, 1),
+                reload(RDX, 8),
+            ],
+        ),
+        ("a constant", vec![call(), add(RAX, 1), all_ones]),
+    ];
+    for (what, instructions) in cases {
+        let code = render(&[instructions], None);
+        assert!(returns_two_halves(&code), "{what}:\n{code}");
+        assert!(code.contains("<< 64"), "{what}:\n{code}");
     }
 }
 

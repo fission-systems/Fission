@@ -4,6 +4,7 @@
 //! Such a register is written at most returns: `idiv` leaves its remainder
 //! there, `pop` releases a stack slot into it, a flag is computed through it.
 //! What sets half of a result apart is that its instruction has no other use.
+//! Moving the stack pointer is one, even where `leave` then sets it anew.
 use super::*;
 use predicate_matching::varnodes_overlap;
 
@@ -17,6 +18,7 @@ pub(super) fn is_written_for_the_caller(
     term_idx: usize,
     first_def: usize,
     second: &Varnode,
+    is_stack_pointer: impl Fn(&Varnode) -> bool,
 ) -> bool {
     let Some(last) = last_write(&ops[..term_idx], second) else {
         return false;
@@ -36,7 +38,8 @@ pub(super) fn is_written_for_the_caller(
         .filter(|output| is_register_space_id(output.space_id));
     !(start..end).contains(&first_def)
         && !ops[start..=term_idx].iter().any(has_an_effect)
-        && products.all(|product| !is_read_before_overwritten(rest, product))
+        && products
+            .all(|product| !is_stack_pointer(product) && !is_read_before_overwritten(rest, product))
 }
 
 /// What `ops` leave in `register`, when moves and extensions alone put it

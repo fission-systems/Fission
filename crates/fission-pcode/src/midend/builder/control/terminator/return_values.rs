@@ -83,7 +83,11 @@ impl<'a> PreviewBuilder<'a> {
             });
             if low_is_read
                 || !second_return_half::is_written_for_the_caller(
-                    &block.ops, term_idx, low_idx, &high_vn,
+                    &block.ops,
+                    term_idx,
+                    low_idx,
+                    &high_vn,
+                    |register| self.is_stack_pointer_operand(register),
                 )
             {
                 return None;
@@ -203,9 +207,11 @@ impl<'a> PreviewBuilder<'a> {
     /// register is scratch, not a high word. On SysV one of them has to return
     /// more than a zero there: a cleared scratch register is no high half. A
     /// path that ends in a tail call returns what the callee does, of which no
-    /// instruction here shows a second half.
+    /// instruction here shows a second half, and one that hands on the second
+    /// half of a call returns what has no value here ([`callee_second_half`]).
     pub(super) fn function_returns_consistent_pair(&self) -> bool {
         let zero_is_evidence = self.options.calling_convention == CallingConvention::Arm32;
+        let mut halves = None;
         let mut saw_pair = false;
         for block in &self.pcode.blocks {
             let Some(term_idx) = self.block_terminator_index(block) else {
@@ -214,13 +220,18 @@ impl<'a> PreviewBuilder<'a> {
             if block.ops.get(term_idx).map(|op| op.opcode) != Some(PcodeOpcode::Return) {
                 continue;
             }
-            let Some((_, (_, high))) = self.return_pair_def_after_barrier(block, term_idx) else {
+            let Some(((_, low), (_, high))) = self.return_pair_def_after_barrier(block, term_idx)
+            else {
                 return false;
             };
             saw_pair |=
                 zero_is_evidence || !second_return_half::is_zeroed(&block.ops[..term_idx], &high);
+            halves = Some((low, high));
         }
-        saw_pair && (zero_is_evidence || !self.hands_its_return_to_another_function())
+        saw_pair
+            && (zero_is_evidence
+                || !self.hands_its_return_to_another_function()
+                    && !halves.is_some_and(|(low, high)| self.returns_a_callee_half(&low, &high)))
     }
 
     /// Whether the declared return type (debug info or type context) has no

@@ -2,6 +2,7 @@ use super::*;
 use fission_midend_core::ir::sanitize_c_identifier;
 
 mod branch_condition;
+mod callee_second_half;
 mod dispatch;
 mod pair_returns;
 mod predicate_matching;
