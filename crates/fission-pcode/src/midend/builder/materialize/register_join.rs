@@ -245,11 +245,11 @@ impl<'a> PreviewBuilder<'a> {
         Some(carrier)
     }
 
-    /// Whether `expr`, the value of the write at `def_idx`, reads a parameter
-    /// that a later write of the block before `end_idx` updates in place
-    /// (`entry_carrier_shared_at_merge`): `b = c + 1; c = c - a`. At the merge
-    /// the parameter no longer holds what the expression was computed from.
-    pub(in crate::midend::builder) fn reads_entry_carrier_updated_before(
+    /// Whether `expr`, the value of the write at `def_idx`, reads a variable that
+    /// a later write of the block before `end_idx` assigns: `b = c + 1; c = c - a`.
+    /// At the merge the variable no longer holds what the expression was
+    /// computed from.
+    pub(in crate::midend::builder) fn reads_variable_assigned_before(
         &mut self,
         block_idx: usize,
         def_idx: usize,
@@ -258,25 +258,44 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         let mut read = HashSet::default();
         Self::collect_var_names_in_expr(expr, &mut read);
-        if read.is_empty() {
-            return false;
-        }
+        !read.is_empty() && self.assigns_one_of(block_idx, def_idx + 1..end_idx, &read)
+    }
+
+    /// Whether a write in `span` of the block assigns one of `variables`. A
+    /// write not lowered yet counts when it is known to update a parameter in
+    /// place: under a guard, or as the other arm of one
+    /// (`entry_carrier_shared_at_merge`).
+    pub(in crate::midend::builder) fn assigns_one_of(
+        &mut self,
+        block_idx: usize,
+        span: std::ops::Range<usize>,
+        variables: &HashSet<String>,
+    ) -> bool {
         let pcode = self.pcode;
         let Some(block) = pcode.blocks.get(block_idx) else {
             return false;
         };
-        (def_idx + 1..end_idx.min(block.ops.len())).any(|later_idx| {
-            block.ops[later_idx]
-                .output
-                .as_ref()
-                .and_then(|written| {
-                    self.register_namer()
-                        .register_name_with_param_owned(written.offset, written.size)
-                })
-                .is_some_and(|(name, _)| read.contains(&name))
-                && self
-                    .entry_carrier_shared_at_merge(block_idx, later_idx)
-                    .is_some_and(|carrier| read.contains(&carrier))
+        (span.start..span.end.min(block.ops.len())).any(|op_idx| {
+            let op = &block.ops[op_idx];
+            let Some(output) = op.output.as_ref() else {
+                return false;
+            };
+            if let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(output, op))
+            {
+                return variables.contains(name);
+            }
+            let updates_parameter = self
+                .register_namer()
+                .register_name_with_param_owned(output.offset, output.size)
+                .is_some_and(|(name, index)| index.is_some() && variables.contains(&name))
+                && is_register_space_id(output.space_id);
+            updates_parameter
+                && (self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+                    || self
+                        .entry_carrier_shared_at_merge(block_idx, op_idx)
+                        .is_some_and(|carrier| variables.contains(&carrier)))
         })
     }
 
