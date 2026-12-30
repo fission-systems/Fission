@@ -11,16 +11,16 @@ use crate::midend::builder::materialize::test_support::{
 };
 use crate::midend::builder::split_joins::JoinRead;
 
-fn rax() -> Varnode {
+pub(super) fn rax() -> Varnode {
     register(0)
 }
 
 /// A register calls preserve, for what must outlive them.
-fn saved() -> Varnode {
+pub(super) fn saved() -> Varnode {
     register(0x18)
 }
 
-fn low_half(whole: Varnode) -> Varnode {
+pub(super) fn low_half(whole: Varnode) -> Varnode {
     Varnode { size: 4, ..whole }
 }
 
@@ -30,26 +30,26 @@ fn effect(opcode: PcodeOpcode, inputs: Vec<Varnode>) -> Vec<PcodeOp> {
     vec![op(0, opcode, None, inputs)]
 }
 
-fn save_param() -> Vec<PcodeOp> {
+pub(super) fn save_param() -> Vec<PcodeOp> {
     let from = vec![register(PARAM_REG)];
     vec![op(0, PcodeOpcode::Copy, Some(saved()), from)]
 }
 
-fn call() -> Vec<PcodeOp> {
+pub(super) fn call() -> Vec<PcodeOp> {
     effect(PcodeOpcode::Call, vec![constant(0x9000)])
 }
 
-fn ret() -> Vec<PcodeOp> {
+pub(super) fn ret() -> Vec<PcodeOp> {
     // As lifted: the operand is the return address, not the value.
     effect(PcodeOpcode::Return, vec![varnode(0x908)])
 }
 
-fn goto(target: i64) -> Vec<PcodeOp> {
+pub(super) fn goto(target: i64) -> Vec<PcodeOp> {
     effect(PcodeOpcode::Branch, vec![constant(target)])
 }
 
 /// `if (left == 0) goto target`, falling through otherwise.
-fn goto_if_zero(left: Varnode, target: i64) -> Vec<PcodeOp> {
+pub(super) fn goto_if_zero(left: Varnode, target: i64) -> Vec<PcodeOp> {
     let cond = varnode(0x900);
     let test = vec![left.clone(), Varnode::constant(0, left.size)];
     let taken = vec![constant(target), cond.clone()];
@@ -82,8 +82,10 @@ fn load_eax() -> Vec<PcodeOp> {
     ]
 }
 
-/// A function of blocks given as `(address, successors, instructions)`.
-fn function(blocks: Vec<(u64, Vec<u32>, Vec<Vec<PcodeOp>>)>) -> PcodeFunction {
+/// Address, successors and instructions of a block.
+pub(super) type Block = (u64, Vec<u32>, Vec<Vec<PcodeOp>>);
+
+pub(super) fn function(blocks: Vec<Block>) -> PcodeFunction {
     let mut seq = 0..;
     let blocks = (0..).zip(blocks).map(|(index, (start, successors, code))| {
         let ops = code.concat().into_iter().zip(&mut seq);
@@ -98,12 +100,12 @@ fn function(blocks: Vec<(u64, Vec<u32>, Vec<Vec<PcodeOp>>)>) -> PcodeFunction {
 // ---- the emitted body -----------------------------------------------------
 
 /// `eax = [rcx]; if (eax == 0) { eax = call(); if (eax != 0) return eax;
-/// eax = [rcx]; } return eax + 1`.
-#[test]
-fn a_write_lowered_before_the_join_had_a_name_still_reaches_it() {
+/// eax = [rcx]; } return eax + 1`. The write in block 4 is lowered before the
+/// join has a name, so the function is rebuilt with a copy.
+pub(super) fn a_join_named_after_one_of_its_writes() -> PcodeFunction {
     let eax = || low_half(rax());
     let entry = vec![save_param(), load_eax(), goto_if_zero(eax(), 0x3000)];
-    let pcode = function(vec![
+    function(vec![
         (0x1000, vec![1, 2], entry),
         (0x2000, vec![3], vec![increment_eax(), goto(0x4000)]),
         (
@@ -113,7 +115,12 @@ fn a_write_lowered_before_the_join_had_a_name_still_reaches_it() {
         ),
         (0x4000, vec![], vec![ret()]),
         (0x5000, vec![1], vec![load_eax(), goto(0x2000)]),
-    ]);
+    ])
+}
+
+#[test]
+fn a_write_lowered_before_the_join_had_a_name_still_reaches_it() {
+    let pcode = a_join_named_after_one_of_its_writes();
     let options = test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     let hir = builder.build_hir("fixture", 0x1000).expect("lowers");

@@ -65,6 +65,11 @@ pub(crate) struct MockVirtualGotoHost {
     pub(crate) computing_blocks: FxHashSet<usize>,
     /// What [`StructuringHost::variable_bits`] says of every name.
     pub(crate) variable_bits: Option<u32>,
+    /// Labels of the blocks the unwinder enters.
+    pub(crate) landing_pads: FxHashSet<String>,
+    /// Make of a jump a call without a `return`, as the real host does for a
+    /// block that has successors.
+    pub(crate) bare_surface: bool,
 }
 
 impl MockVirtualGotoHost {
@@ -113,6 +118,8 @@ impl MockVirtualGotoHost {
             return_values: Default::default(),
             computing_blocks: FxHashSet::default(),
             variable_bits: None,
+            landing_pads: FxHashSet::default(),
+            bare_surface: false,
         }
     }
 }
@@ -378,7 +385,7 @@ impl StructuringHost for MockVirtualGotoHost {
         Ok(FxHashSet::default())
     }
     fn lsda_landing_pad_labels(&self) -> FxHashSet<String> {
-        FxHashSet::default()
+        self.landing_pads.clone()
     }
     fn accept_structured_region(
         &mut self,
@@ -604,6 +611,15 @@ impl StructuringHost for MockVirtualGotoHost {
     ) -> PreHirStmt {
         // As the real host: a recovered tail call returns the callee's value.
         match target_expr {
+            Some(e) if self.bare_surface => PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "jump".into(),
+                    args: vec![e],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             Some(e) => PreHirStmt::Return(Some(e), Default::default()),
             None => PreHirStmt::Break,
         }

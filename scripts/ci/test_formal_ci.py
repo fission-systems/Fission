@@ -65,9 +65,9 @@ class BaseRevalidationTests(unittest.TestCase):
             with patch.object(subprocess, "check_output", side_effect=outputs):
                 recovery.verify_checkout(self.root, "anchor", "base")
 
-        check("HEAD", "", "Cargo.lock")
-        for args in (("main", "", "Cargo.lock"), ("HEAD", " M Cargo.lock", "Cargo.lock"),
-                     ("HEAD", "", "Cargo.lock\nformal/Tests.lean"), ("HEAD", "", "")):
+        check("HEAD", "", "Cargo.toml")
+        for args in (("main", "", "Cargo.toml"), ("HEAD", " M Cargo.toml", "Cargo.toml"),
+                     ("HEAD", "", "Cargo.lock"), ("HEAD", "", "Cargo.toml\nformal/Tests.lean"), ("HEAD", "", "")):
             with self.assertRaises(ValueError):
                 check(*args)
 

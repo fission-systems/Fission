@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-compile-data.v1.schema.json",
+  "title": "fission_cli compile data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli compile --json` and `fission_cli --contract v1 compile`.",
+  "type": "object",
+  "required": [
+    "schema",
+    "source",
+    "backend",
+    "emit",
+    "target",
+    "opt",
+    "functions",
+    "verification_level",
+    "verification_note"
+  ],
+  "properties": {
+    "schema": {
+      "const": "fission.compile.v1"
+    },
+    "source": {
+      "type": "string"
+    },
+    "backend": {
+      "type": "string"
+    },
+    "emit": {
+      "enum": ["pcode", "llvm-ir", "object"]
+    },
+    "target": {
+      "type": "string"
+    },
+    "opt": {
+      "enum": ["O0", "O1", "O2", "O3"]
+    },
+    "functions": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "verification_level": {
+      "type": "string"
+    },
+    "verification_note": {
+      "type": "string"
+    },
+    "output_path": {
+      "type": "string"
+    },
+    "artifact_text": {
+      "type": "string"
+    },
+    "artifact_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "run_result": {
+      "type": "object"
+    },
+    "equivalence": {
+      "type": "object",
+      "required": ["verdict", "method"],
+      "properties": {
+        "verdict": { "enum": ["equivalent", "diverged", "unknown"] },
+        "method": { "type": "string" },
+        "reason": { "type": "string" },
+        "counterexample": { "type": "object" }
+      }
+    }
+  }
+}

@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 use fission_core::{FissionError, Result as FissionResult};
 use fission_plugin_protocol::debug::{
     self as contract, AttachParams, AttachResult, BreakpointKind, BreakpointRemoveParams,
-    BreakpointSetParams, BreakpointSetResult, Context, ContextId, ContinueParams, MemoryReadParams,
-    MemoryReadResult, MemoryWriteParams, Module, NoParams, NoResult, Register, RegistersReadParams,
-    RegistersWriteParams, StepParams, StepResult, Stop, Target, WatchAccess,
+    BreakpointSetParams, BreakpointSetResult, Context, ContextId, ContinueParams, Event,
+    EventsPollParams, EventsPollResult, MemoryReadParams, MemoryReadResult, MemoryWriteParams,
+    Module, NoParams, NoResult, Register, RegistersReadParams, RegistersWriteParams, StepParams,
+    StepResult, Stop, Target, WatchAccess,
 };
 use fission_plugin_protocol::{Error, NamespaceInfo, Notification, codes, parse_address};
 use fission_provider::{CallError, ErrorClass, MAX_QUEUED_NOTIFICATIONS, ProviderError, Session};
@@ -39,6 +40,10 @@ const MAX_CHUNK: u64 = 64 * 1024;
 /// The most bytes the wide registers of one context take together. The largest
 /// real sets (x86 with AVX-512 and AMX) need about 10 KiB.
 const MAX_WIDE_REGISTER_BYTES: usize = 1 << 20;
+
+/// The longest one `debug.events.poll` asks a provider to wait: the contract
+/// lets it answer `timeout` past that.
+const MAX_POLL_WAIT_MS: u64 = 30_000;
 
 /// The requests the adapter needs from a running provider. [`Session`] is the
 /// real one; tests answer from a transcript.
@@ -222,7 +227,7 @@ impl ProviderExecutionBackend {
             .iter()
             .any(|name| name == contract::STOPPED);
         let features = namespace.features.clone();
-        let backend = Self {
+        Ok(Self {
             channel: Mutex::new(channel),
             provider,
             methods,
@@ -238,17 +243,7 @@ impl ProviderExecutionBackend {
             registers: BTreeMap::new(),
             events: VecDeque::new(),
             stop_reason: None,
-        };
-        // A running step is not a stop, and a provider that is polled never
-        // sends one; this adapter follows neither yet.
-        for feature in ["pull_events", "async_step"] {
-            if backend.flag(feature) {
-                return Err(unusable(format!(
-                    "needs `features.{feature}`, which Fission cannot follow yet"
-                )));
-            }
-        }
-        Ok(backend)
+        })
     }
 
     /// The `features` the provider advertised.
@@ -372,6 +367,16 @@ impl ProviderExecutionBackend {
         id
     }
 
+    /// The session's thread for a context named by an event or a stop.
+    fn known_thread(&mut self, context: &ContextId) -> u32 {
+        let id = self.thread_id(context);
+        self.state
+            .threads
+            .entry(id)
+            .or_insert_with(|| thread_info(id));
+        id
+    }
+
     fn context_of(&self, thread_id: u32) -> FissionResult<ContextId> {
         self.contexts
             .get(&thread_id)
@@ -458,6 +463,11 @@ impl ProviderExecutionBackend {
         if notification.method != contract::STOPPED {
             return Ok(false);
         }
+        if self.flag("pull_events") {
+            return Err(
+                self.violation("`debug.stopped` from a provider with `features.pull_events`")
+            );
+        }
         let stop: Stop = serde_json::from_value(notification.params)
             .map_err(|error| self.violation(format!("invalid `debug.stopped`: {error}")))?;
         self.apply_stop(stop)?;
@@ -510,11 +520,7 @@ impl ProviderExecutionBackend {
             )));
         };
         let pc = self.address(pc)?;
-        let thread_id = self.thread_id(context);
-        self.state
-            .threads
-            .entry(thread_id)
-            .or_insert_with(|| thread_info(thread_id));
+        let thread_id = self.known_thread(context);
         self.state.status = DebugStatus::Suspended;
         self.state.last_thread_id = Some(thread_id);
         self.state.current_thread_id = Some(thread_id);
@@ -543,6 +549,92 @@ impl ProviderExecutionBackend {
             None => stop.reason.clone(),
         });
         self.events.extend(event);
+        Ok(())
+    }
+
+    /// Wait for the event of a provider that is asked for it
+    /// (`features.pull_events`). Every event leaves the target stopped until it
+    /// is continued, as a stop does.
+    fn pull_event(&mut self, timeout_ms: u32) -> FissionResult<Option<DebugEvent>> {
+        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        let mut left = u64::from(timeout_ms);
+        loop {
+            let wait = left.min(MAX_POLL_WAIT_MS);
+            let params = EventsPollParams { timeout_ms: wait };
+            let result: EventsPollResult = self.request("debug.events.poll", &params)?;
+            // Takes what the provider logged meanwhile, and refuses a stop it
+            // was not to send.
+            self.report_unread_stops()?;
+            match result.event {
+                None if left <= wait => return Ok(None),
+                None => left -= wait,
+                // A type this version does not know is passed over, and the
+                // target it holds runs on.
+                Some(Event::Unknown) => {
+                    let NoResult {} =
+                        self.request("debug.continue", &ContinueParams { context: None })?;
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    left = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
+                    if left == 0 {
+                        return Ok(None);
+                    }
+                }
+                Some(event) => {
+                    self.apply_event(event)?;
+                    return Ok(self.events.pop_front());
+                }
+            }
+        }
+    }
+
+    /// Record a polled event: the state it leaves and the event to report.
+    fn apply_event(&mut self, event: Event) -> FissionResult<()> {
+        // The thread the event names, which becomes the selected one.
+        let (event, thread) = match event {
+            Event::Stop { stop } => {
+                self.apply_stop(stop)?;
+                return self.refresh_contexts();
+            }
+            Event::ProcessCreated { pid, context } => {
+                let thread = self.known_thread(&context);
+                self.state.attached_pid = Some(pid);
+                let event = DebugEvent::ProcessCreated {
+                    pid,
+                    main_thread_id: thread,
+                };
+                (event, Some(thread))
+            }
+            Event::ThreadCreated { context } => {
+                let thread = self.known_thread(&context);
+                (
+                    DebugEvent::ThreadCreated { thread_id: thread },
+                    Some(thread),
+                )
+            }
+            Event::ThreadExited { context } => {
+                let thread = self.thread_id(&context);
+                self.contexts.remove(&thread);
+                self.thread_ids.remove(&context);
+                (DebugEvent::ThreadExited { thread_id: thread }, Some(thread))
+            }
+            Event::ModuleLoaded { base, name } => {
+                let base_address = self.address(&base)?;
+                (DebugEvent::DllLoaded { base_address, name }, None)
+            }
+            Event::ModuleUnloaded { base } => {
+                let base_address = self.address(&base)?;
+                (DebugEvent::DllUnloaded { base_address }, None)
+            }
+            Event::Output { message } => (DebugEvent::OutputString { message }, None),
+            Event::Unknown => return Ok(()),
+        };
+        self.registers.clear();
+        self.state.status = DebugStatus::Suspended;
+        self.stop_reason = Some(stop_reason_for_event(&event));
+        if let Some(thread) = thread {
+            self.state.observe_event_thread(thread, Some(&event));
+        }
+        self.events.push_back(event);
         Ok(())
     }
 
@@ -598,6 +690,11 @@ impl ProviderExecutionBackend {
                 Ok(StepResult::Stopped(stop)) => {
                     self.apply_stop(stop)?;
                     self.refresh_contexts()
+                }
+                // The stop arrives as after `continue`.
+                Ok(StepResult::Running { running: true }) if self.flag("async_step") => {
+                    self.resumed();
+                    Ok(())
                 }
                 Ok(StepResult::Running { .. }) => {
                     Err(self
@@ -690,7 +787,12 @@ impl ExecutionBackend for ProviderExecutionBackend {
             (serves("debug.attach"), Op::Attach),
             (serves("debug.detach"), Op::Detach),
             (serves("debug.continue"), Op::ContinueExecution),
-            (serves("debug.continue") && self.pushes_stops, Op::PollEvent),
+            (
+                serves("debug.continue")
+                    && (self.pushes_stops
+                        || (self.flag("pull_events") && serves("debug.events.poll"))),
+                Op::PollEvent,
+            ),
             (step, Op::SingleStep),
             (step && self.flag("step_over"), Op::StepOver),
             (step && self.flag("step_out"), Op::StepOut),
@@ -784,6 +886,9 @@ impl ExecutionBackend for ProviderExecutionBackend {
         // Only a running target has a stop to report.
         if self.state.status != DebugStatus::Running {
             return Ok(None);
+        }
+        if self.flag("pull_events") {
+            return self.pull_event(timeout_ms);
         }
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         // Past the deadline, look only through what the session may have read

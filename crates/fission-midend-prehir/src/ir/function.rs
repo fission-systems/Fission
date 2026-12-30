@@ -126,6 +126,7 @@ impl PreHirFunction {
             suppress_entry_register_params: self.suppress_entry_register_params,
             callee_observed_max_arity: self.callee_observed_max_arity,
             callee_summaries: self.callee_summaries,
+            protected_labels: Vec::new(),
         }
     }
 }
