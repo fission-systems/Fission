@@ -144,6 +144,9 @@ define register offset=0x2000 size=16 [
 define pcodeop segment;
 define pcodeop sw_trap;
 define pcodeop reset;
+# Fission: an 8-byte dividend by an 8-byte divisor, as the nearest 4-byte value
+define pcodeop saturating_divide;
+define pcodeop signed_saturating_divide;
 
 define token instr(32)
 	op       = (30,31)
@@ -942,43 +945,26 @@ callreloff: reloc  is disp30 [reloc=inst_start+4*disp30;] { export *:$(SIZE) rel
 {
 	numerator:8 = (zext(Y) << 32) + zext(RS1:4);
 	denom:8 = zext(regorimm:4);
-	local res:8 = numerator / denom;
-	local over:1 = res > 0xffffffff;
-	if (!over) goto <fits>;
-	res = 0xffffffff;
-<fits>
-	RD = zext(res:4);
+	local res:4 = saturating_divide(numerator, denom);
+	RD = zext(res);
 }
 :sdiv    RS1,regorimm,RD             is op=2 & RD & op3=0x0f & RS1 & regorimm
 {
 	numerator:8 = (sext(Y) << 32) + zext(RS1:4);
 	denom:8 = sext(regorimm:4);
-	local most:1 = (numerator == 0x8000000000000000) && (denom == 0xffffffffffffffff);
-	local res:8 = numerator s/ denom;
-	local high:1 = most || (res s> 0x7fffffff);
-	local low:1 = !most && (res s< 0xffffffff80000000);
-	local over:1 = high || low;
-	if (!high) goto <not_high>;
-	res = 0x7fffffff;
-<not_high>
-	if (!low) goto <fits>;
-	res = 0xffffffff80000000;
-<fits>
-	RD = sext(res:4);
+	local res:4 = signed_saturating_divide(numerator, denom);
+	RD = sext(res);
 }
 
 :udivcc    RS1,regorimm,RD           is op=2 & RD & op3=0x1e & RS1 & regorimm
 {
 	numerator:8 = (zext(Y) << 32) + zext(RS1:4);
 	denom:8 = zext(regorimm:4);
-	local res:8 = numerator / denom;
-	local over:1 = res > 0xffffffff;
-	if (!over) goto <fits>;
-	res = 0xffffffff;
-<fits>
-	zeroflags(res);
-	RD = zext(res:4);
-	i_vf = over;
+	local res:4 = saturating_divide(numerator, denom);
+	local wide:8 = zext(res);
+	zeroflags(wide);
+	RD = zext(res);
+	i_vf = (numerator / denom) != wide;
 	i_cf = 0;
 	x_vf = 0;
 	x_cf = 0;
@@ -987,20 +973,11 @@ callreloff: reloc  is disp30 [reloc=inst_start+4*disp30;] { export *:$(SIZE) rel
 {
 	numerator:8 = (sext(Y) << 32) + zext(RS1:4);
 	denom:8 = sext(regorimm:4);
-	local most:1 = (numerator == 0x8000000000000000) && (denom == 0xffffffffffffffff);
-	local res:8 = numerator s/ denom;
-	local high:1 = most || (res s> 0x7fffffff);
-	local low:1 = !most && (res s< 0xffffffff80000000);
-	local over:1 = high || low;
-	if (!high) goto <not_high>;
-	res = 0x7fffffff;
-<not_high>
-	if (!low) goto <fits>;
-	res = 0xffffffff80000000;
-<fits>
-	zeroflags(res);
-	RD = sext(res:4);
-	i_vf = over;
+	local res:4 = signed_saturating_divide(numerator, denom);
+	local wide:8 = sext(res);
+	zeroflags(wide);
+	RD = sext(res);
+	i_vf = (numerator s/ denom) != wide;
 	i_cf = 0;
 	x_vf = 0;
 	x_cf = 0;

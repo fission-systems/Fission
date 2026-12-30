@@ -484,3 +484,13 @@ args = ["Atmel/avr8.sinc"]
 id = "mos6502_family"
 form = "in-place"
 args = ["6502", "65816", "HuC6280"]
+
+[[patch]]
+id = "ppc_fused_negation_userop"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "sparc_saturating_divide"
+form = "in-place"
+args = ["Sparc/SparcV9.sinc"]

@@ -831,6 +831,30 @@ fn ppc_single_format_userop(name: &str, inputs: &[u64]) -> anyhow::Result<Option
     Ok(Some(convert(value)))
 }
 
+/// SPARC `UDIV` and `SDIV` (V9 A.10): the 64-bit dividend by the divisor, or
+/// the nearest 32-bit value to a quotient that does not fit. Dividing by zero
+/// gives 0, as `INT_DIV` does here. `None` for any other userop.
+fn saturating_divide_userop(name: &str, inputs: &[u64]) -> anyhow::Result<Option<u64>> {
+    let signed = match name {
+        "saturating_divide" => false,
+        "signed_saturating_divide" => true,
+        _ => return Ok(None),
+    };
+    let &[dividend, divisor] = inputs else {
+        bail!("{name} takes a dividend and a divisor");
+    };
+    Ok(Some(if divisor == 0 {
+        tracing::warn!("{name} by zero");
+        0
+    } else if signed {
+        let quotient = i128::from(dividend as i64) / i128::from(divisor as i64);
+        let nearest = quotient.clamp(i128::from(i32::MIN), i128::from(i32::MAX));
+        u64::from(nearest as i32 as u32)
+    } else {
+        (dividend / divisor).min(u64::from(u32::MAX))
+    }))
+}
+
 impl Emulator {
     /// Which x87 instruction the ten-byte `round` or `trunc` at `idx`
     /// belongs to, from its operand and the rest of the instruction's p-code:
@@ -1774,6 +1798,24 @@ impl Emulator {
         Ok(result as u64)
     }
 
+    /// `negate_unless_nan(x)`: `-x`, and a NaN unchanged, its sign included.
+    /// It is the negation of a fused `-(a * b + c)` or `c - a * b` where the
+    /// ISA applies it to numbers only.
+    fn negate_unless_nan(op: &PcodeOp, input_vals: &[u64]) -> anyhow::Result<u64> {
+        use crate::softfloat::{Format, is_nan, negate};
+        let ([_, operand], &[value, ..]) = (op.inputs.as_slice(), input_vals) else {
+            anyhow::bail!("negate_unless_nan takes one operand");
+        };
+        let format = Format::from_size(operand.size)
+            .ok_or_else(|| anyhow::anyhow!("negate_unless_nan: no float format for {operand:?}"))?;
+        let bits = u128::from(value);
+        Ok(if is_nan(format, bits) {
+            value
+        } else {
+            negate(format, bits) as u64
+        })
+    }
+
     /// Run a userop (`CALLOTHER`) through the OS layer: a syscall, or a
     /// named userop the environment answers. Its data result is left in
     /// `callother_result`; the control result is applied to the emulator
@@ -1855,11 +1897,19 @@ impl Emulator {
             self.callother_result = result;
             return Ok(());
         }
+        if let Some(result) = saturating_divide_userop(&userop_name, input_vals)? {
+            self.callother_result = result;
+            return Ok(());
+        }
         // Float operations SLEIGH has no operator for, on every ISA alike.
         if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
             userop_name.as_str()
         {
             self.callother_result = self.float_userop(&userop_name, op)?;
+            return Ok(());
+        }
+        if userop_name == "negate_unless_nan" {
+            self.callother_result = Self::negate_unless_nan(op, input_vals)?;
             return Ok(());
         }
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.

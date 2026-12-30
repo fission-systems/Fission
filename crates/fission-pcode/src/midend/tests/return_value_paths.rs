@@ -463,6 +463,7 @@ fn a_pure_user_operation_defines_the_returned_value() {
         ("roundeven", vec![d(0)], "return roundeven("),
         ("lane_add", vec![d(0), d(1), cst(2, 1)], "return lane_add("),
         ("fused_multiply_add", vec![d(0), d(1), d(2)], " * "),
+        ("negate_unless_nan", vec![d(0)], "return -"),
     ] {
         let mut ops = vec![op(
             0,
@@ -490,6 +491,7 @@ fn a_pure_user_operation_defines_the_returned_value() {
             "{name}:\n{code}"
         );
         assert!(!code.contains("fused"), "{name}:\n{code}");
+        assert!(!code.contains("negate"), "{name}:\n{code}");
     }
 }
 

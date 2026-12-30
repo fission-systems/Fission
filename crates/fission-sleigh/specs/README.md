@@ -191,6 +191,8 @@ and logged here.
 | 2026-12-30 | `STM8/STM8_{large,medium}`, `HCS08/{HC05,HC08,HCS08}`, `8051/{8051,80251,80390,cip-51,mx51}` | STM8 SBC carry, SUBW H, JRH/JRNH, indexed and indirect JP/CALL; HC08 BGE, CPHX direct, DAA, TPA; MCS-51 MOVX @Ri page from P2 direct 0x81 as SP and direct 0-7 as R0-R7. `HC05`, `80251`, `80390`, `cip-51` and `mx51` change only because lines moved (the unchanged source with blank lines at the same places gives the same digests); control: unchanged source reproduced all ten pinned digests first | `apply_stm8_carry_halfcarry_indirect_flow.py`, `apply_hcs08_branch_compare_adjust.py`, `apply_mcs51_movx_page.py` |
 | 2026-12-30 | `Atmel/avr8`, `Atmel/avr8e`, `Atmel/avr8eind`, `Atmel/avr8xmega` | AVR8 return addresses are big-endian in data memory; `H` is computed; `ADIW` V uses the old pair; `LDS`/`STS` of the SPL, SPH and SREG data addresses reach them; `FMUL`/`FMULS`/`FMULSU` compute (and lose the `fracmul` name); `ELPM` decodes with a 2-byte PC, so `codebyte` is 3 bytes wide; control: the unchanged source reproduced the four pinned digests first, and only these four include the edited file | `apply_avr8_flags_stack_and_fmul.py` |
 | 2026-12-30 | `6502/6502`, `6502/65c02`, `65816/65816`, `HuC6280/huc6280` | MOS 6502 family: ADC/SBC carry, overflow and decimal mode; JSR/RTS return address; TSB/TRB and BIT #imm flags; NMOS pointer wraps; 65816 compare carry, XBA, long and absolute jump targets, program bank, pushed M/X; control: unchanged source reproduced all four pinned digests first | #3306 |
+| 2026-12-31 | `PowerPC/ppc_*` (18) | The negation of the scalar fused multiply-adds is the user operation `negate_unless_nan`, with the same results: spelled in p-code, C got an integer XOR of a float; control: the unchanged source reproduced these digests first, and no other digest moved | `apply_ppc_fused_negation_userop.py` |
+| 2026-12-31 | `Sparc/SparcV9_{32,64}` | The saturated quotient of the 32-bit divides is the user operation `[signed_]saturating_divide`, with the same results: with branches inside the instruction, C got the overflow flag for a quotient; same control | `apply_sparc_saturating_divide.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -914,3 +916,7 @@ Regenerate `ghidra_language_manifest.json` with
   (V9 A.10), and `%fsr` loads and stores move 4 or 8 bytes, so `FSR.RD` can be set.
   On PowerPC `mtfsfi` also read its U field one bit off, and `mffscrni` swapped the two bits
   of RM, so neither set `FPSCR.RN`.
+  `scripts/sleigh/apply_ppc_fused_negation_userop.py` and
+  `scripts/sleigh/apply_sparc_saturating_divide.py` then state the NaN-preserving negation and
+  the saturating quotient as the user operations `negate_unless_nan`, `saturating_divide` and
+  `signed_saturating_divide`, which are `-x` and `a / b` to the decompiler.

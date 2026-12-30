@@ -1428,6 +1428,8 @@ attach variables vrC_8_15 [vr0_8_15 vr1_8_15 vr2_8_15 vr3_8_15 vr4_8_15 vr5_8_15
 # a * b + c and a * b - c, rounded once
 define pcodeop fused_multiply_add;
 define pcodeop fused_multiply_sub;
+# -x, and a NaN x unchanged, its sign included
+define pcodeop negate_unless_nan;
 # x rounded to an integral value of the same format, a NaN quieted
 define pcodeop roundeven;
 # mode 0 nearest even, 1 zero, 2 up, 3 down

@@ -736,6 +736,27 @@ const SPARC_FLOAT_CASES: &[Case] = &[
         mem: 0x0,
         out: ("o0", 0x7fffffff),
     },
+    Case {
+        name: "sdiv saturates below",
+        code: "81803ffb907a0009",
+        regs: &[("o0", 0x0), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o0", 0xffffffff80000000),
+    },
+    Case {
+        name: "sdivcc of a negative dividend",
+        code: "81803fff90fa0009",
+        regs: &[("o0", 0xfffffff8), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("o0", 0xfffffffffffffffc),
+    },
+    Case {
+        name: "udivcc sets icc.N and not V for a quotient that fits",
+        code: "8180200090f2000993408000",
+        regs: &[("o0", 0xffffffff), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o1", 0x8),
+    },
 ];
 
 const S390X_FLOAT_CASES: &[Case] = &[
