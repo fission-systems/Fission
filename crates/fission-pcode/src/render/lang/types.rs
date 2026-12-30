@@ -335,24 +335,62 @@ pub(crate) enum Arith {
     Plain(Scalar),
 }
 
+/// `ptr ± n` under `node`.
+fn pointer_step(node: &NirType, ptr: Scalar, ptr_on_left: bool) -> Arith {
+    let stride = match (node, ptr) {
+        (NirType::Int { .. }, _) => 1,
+        (_, Scalar::Ptr { stride }) => stride,
+        _ => unreachable!("a pointer step steps a pointer"),
+    };
+    Arith::PtrStep {
+        ptr,
+        stride,
+        ptr_on_left,
+    }
+}
+
+/// The type both operands of the comparison `op` are converted to.
+fn comparison_type(op: HirBinaryOp, lhs: Scalar, rhs: Scalar) -> Scalar {
+    use HirBinaryOp::*;
+    let common = if lhs.is_ptr() || rhs.is_ptr() {
+        Scalar::U64
+    } else {
+        usual(lhs, rhs)
+    };
+    // The signed and unsigned orderings name the p-code comparison;
+    // the C print gets the same result through the operand views the
+    // builder inserted, so naming it here changes nothing it did not.
+    match op {
+        Lt | Le | Gt | Ge if common.is_int() => common.with_signedness(false),
+        SLt | SLe | SGt | SGe if common.is_int() => common.with_signedness(true),
+        _ => common,
+    }
+}
+
+/// The shift `op` of `operand`, its left side already read as an integer.
+fn shift(op: HirBinaryOp, operand: Scalar) -> Arith {
+    use HirBinaryOp::*;
+    // A logical shift reads the value unsigned, an arithmetic one
+    // signed, at the operand's own width, whatever its declared type;
+    // C then promotes that view.
+    let view = match op {
+        Shr => operand.with_signedness(false),
+        Sar => operand.with_signedness(true),
+        _ => operand,
+    };
+    let value = match op {
+        Shr => promote(view).with_signedness(false),
+        _ => promote(view),
+    };
+    Arith::Shift { view, value }
+}
+
 /// Classify `lhs op rhs` the way the C print evaluates it.
 pub(crate) fn arith(op: HirBinaryOp, lhs: Scalar, rhs: Scalar, node: &NirType) -> Arith {
     use HirBinaryOp::*;
     // A signed node divides a pointer as a signed integer, as the C print does.
     let signed_division =
         matches!(op, Div | Mod) && matches!(node, NirType::Int { signed: true, .. });
-    let step = |ptr: Scalar, ptr_on_left| {
-        let stride = match (node, ptr) {
-            (NirType::Int { .. }, _) => 1,
-            (_, Scalar::Ptr { stride }) => stride,
-            _ => unreachable!("a pointer step steps a pointer"),
-        };
-        Arith::PtrStep {
-            ptr,
-            stride,
-            ptr_on_left,
-        }
-    };
     let bit_op = matches!(op, And | Or | Xor | Shl | Shr | Sar | Mod);
     let as_int = |value: Scalar| match value {
         Scalar::Ptr { .. } if signed_division => Scalar::I64,
@@ -365,41 +403,14 @@ pub(crate) fn arith(op: HirBinaryOp, lhs: Scalar, rhs: Scalar, node: &NirType) -
     match op {
         LogicalAnd | LogicalOr => Arith::Logical,
         Eq | Ne | Lt | Le | Gt | Ge | SLt | SLe | SGt | SGe => {
-            let common = if lhs.is_ptr() || rhs.is_ptr() {
-                Scalar::U64
-            } else {
-                usual(lhs, rhs)
-            };
-            // The signed and unsigned orderings name the p-code comparison;
-            // the C print gets the same result through the operand views the
-            // builder inserted, so naming it here changes nothing it did not.
-            let common = match op {
-                Lt | Le | Gt | Ge if common.is_int() => common.with_signedness(false),
-                SLt | SLe | SGt | SGe if common.is_int() => common.with_signedness(true),
-                _ => common,
-            };
-            Arith::Compare(common)
+            Arith::Compare(comparison_type(op, lhs, rhs))
         }
-        Add if lhs.is_ptr() => step(lhs, true),
-        Add if rhs.is_ptr() => step(rhs, false),
+        Add if lhs.is_ptr() => pointer_step(node, lhs, true),
+        Add if rhs.is_ptr() => pointer_step(node, rhs, false),
         // `ptr - ptr` takes the right side as an integer: with a one-byte
         // stride the result holds the byte difference the C print computes.
-        Sub if lhs.is_ptr() => step(lhs, true),
-        Shl | Shr | Sar => {
-            // A logical shift reads the value unsigned, an arithmetic one
-            // signed, at the operand's own width, whatever its declared type;
-            // C then promotes that view.
-            let view = match op {
-                Shr => as_int(lhs).with_signedness(false),
-                Sar => as_int(lhs).with_signedness(true),
-                _ => as_int(lhs),
-            };
-            let value = match op {
-                Shr => promote(view).with_signedness(false),
-                _ => promote(view),
-            };
-            Arith::Shift { view, value }
-        }
+        Sub if lhs.is_ptr() => pointer_step(node, lhs, true),
+        Shl | Shr | Sar => shift(op, as_int(lhs)),
         _ => Arith::Plain(usual(as_int(lhs), as_int(rhs))),
     }
 }

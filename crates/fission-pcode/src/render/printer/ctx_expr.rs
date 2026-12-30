@@ -685,59 +685,10 @@ fn print_binary_ctx(
         Some(name) => printed.named_cast(name, ctx.target),
         None => printed,
     };
+    let node = BinaryNode { op, lhs, rhs, ty };
     // C takes no pointer for these, or reads one unsigned.
-    let signed_read = match op {
-        HirBinaryOp::Sar
-        | HirBinaryOp::SLt
-        | HirBinaryOp::SLe
-        | HirBinaryOp::SGt
-        | HirBinaryOp::SGe => Some(true),
-        HirBinaryOp::Div | HirBinaryOp::Mod => {
-            Some(matches!(ty, NirType::Int { signed: true, .. }))
-        }
-        HirBinaryOp::Mul
-        | HirBinaryOp::And
-        | HirBinaryOp::Or
-        | HirBinaryOp::Xor
-        | HirBinaryOp::Shl
-        | HirBinaryOp::Shr => Some(false),
-        _ => None,
-    };
-    if let Some(signed) = signed_read {
-        let refused = rejects_pointer_operands(op);
-        left = ctx.integer_operand(lhs, left, refused, signed);
-        right = ctx.integer_operand(rhs, right, refused, signed);
-    }
-    // Pointer plus pointer, and pointer minus pointer of unrelated
-    // types, are both things C will not do. One side becomes an
-    // integer and the operation keeps the meaning the machine gave it.
-    // C subtracts an integer from a pointer and one pointer from
-    // another, but never a pointer from an integer -- so a pointer on
-    // the right of `-` always has to become one. Addition is
-    // commutative and only pointer *plus pointer* is out of bounds.
-    let mut rhs_cast = ctx.operand_prints_as_pointer(rhs)
-        && (matches!(op, HirBinaryOp::Sub)
-            || (matches!(op, HirBinaryOp::Add) && ctx.operand_prints_as_pointer(lhs)));
-    // A right side that is an integer in the result is converted here, before
-    // the node is typed, so that the operator above reads the type C gives the
-    // node: the pointer of `integer - pointer`, and a node narrower than a
-    // pointer added to or taken from one.
-    let integer_side = matches!(ty, NirType::Int { .. })
-        && right.pointer.is_some()
-        && match op {
-            HirBinaryOp::Sub if left.pointer.is_none() => true,
-            HirBinaryOp::Add | HirBinaryOp::Sub => {
-                left.pointer.is_some() && ctx.narrow_node(rhs).is_some()
-            }
-            _ => false,
-        };
-    if integer_side || rhs_cast && left.pointer.is_none() {
-        right = ctx.operand_integer(rhs, right, false);
-        if let NirType::Int { bits, .. } = ty {
-            right = widen_operand(right, *bits);
-        }
-        rhs_cast = false;
-    }
+    (left, right) = ctx.read_as_integers(node, left, right);
+    let (mut right, rhs_cast) = ctx.right_operand(node, &left, right);
     let value = match op {
         HirBinaryOp::Add
         | HirBinaryOp::Sub
@@ -828,24 +779,33 @@ fn print_binary_ctx(
     if rhs_cast {
         rhs_str = format!("(unsigned long long){rhs_str}");
     }
-    let mut pointer = None;
     // Address arithmetic on a global or local is in bytes, while C
     // steps `&g` / `&v` by the declared size of the variable (a whole
     // array can print as one wide scalar). A declared pointer is stepped
     // by `byte_step`.
-    if matches!(op, HirBinaryOp::Add | HirBinaryOp::Sub) {
-        match ctx.byte_step(op, ty, (lhs, &left), (rhs, &right), rhs_cast) {
-            Step::Bytes(printed) => {
-                return BinaryPrint {
-                    printed,
-                    lhs: left,
-                    rhs: right,
-                    value: None,
-                    in_bytes: true,
-                };
-            }
-            Step::Keep(kept) => pointer = kept,
+    let additive = matches!(op, HirBinaryOp::Add | HirBinaryOp::Sub);
+    let step = additive.then(|| {
+        ctx.byte_step(&Additive {
+            node,
+            left: &left,
+            right: &right,
+            rhs_cast,
+        })
+    });
+    let pointer = match step {
+        Some(Step::Bytes(printed)) => {
+            return BinaryPrint {
+                printed,
+                lhs: left,
+                rhs: right,
+                value: None,
+                in_bytes: true,
+            };
         }
+        Some(Step::Keep(kept)) => kept,
+        None => None,
+    };
+    if additive {
         lhs_str = as_byte_address(lhs, lhs_str);
         rhs_str = as_byte_address(rhs, rhs_str);
     }
@@ -1006,35 +966,6 @@ pub(super) fn is_integer_bitop(op: HirBinaryOp) -> bool {
     )
 }
 
-/// Whether `expr` prints as a pointer using only what the node itself says.
-///
-/// The ctx-free printer has no declarations to consult, so this sees less than
-/// [`PrintCtx::operand_prints_as_pointer`] -- but `&global` and a cast to a
-/// pointer type are unambiguous without one, and those are what reach a bitop
-/// or a subtraction in practice.
-pub(super) fn expr_prints_as_pointer_ctx_free(expr: &HirExpr) -> bool {
-    match expr {
-        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => true,
-        HirExpr::Cast { ty, .. } => matches!(ty, NirType::Ptr(_)),
-        HirExpr::Load { ty, .. } | HirExpr::Index { elem_ty: ty, .. } => {
-            matches!(ty, NirType::Ptr(_))
-        }
-        HirExpr::Binary {
-            op: HirBinaryOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => expr_prints_as_pointer_ctx_free(lhs) || expr_prints_as_pointer_ctx_free(rhs),
-        HirExpr::Binary {
-            op: HirBinaryOp::Sub,
-            lhs,
-            rhs,
-            ..
-        } => expr_prints_as_pointer_ctx_free(lhs) && !expr_prints_as_pointer_ctx_free(rhs),
-        _ => false,
-    }
-}
-
 /// Operators C refuses a pointer operand for outright.
 ///
 /// `+` and `-` are not here: pointer plus integer is exactly what they are
@@ -1075,12 +1006,6 @@ fn has_symbol_named_const(expr: &HirExpr, ctx: &PrintCtx<'_>) -> bool {
         }
         _ => false,
     }
-}
-
-pub(super) fn printed_operand_is_pointer_var(operand: &str, ctx: &PrintCtx<'_>) -> bool {
-    ctx.var_types
-        .get(operand)
-        .is_some_and(|ty| matches!(ty, NirType::Ptr(_)))
 }
 
 pub(super) fn try_compound_assignment(

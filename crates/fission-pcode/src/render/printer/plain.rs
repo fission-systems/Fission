@@ -290,6 +290,35 @@ fn print_member_base(base: &HirExpr, depth: usize) -> String {
     }
 }
 
+/// Whether `expr` prints as a pointer using only what the node itself says.
+///
+/// The ctx-free printer has no declarations to consult, so this sees less than
+/// [`PrintCtx::operand_prints_as_pointer`] -- but `&global` and a cast to a
+/// pointer type are unambiguous without one, and those are what reach a bitop
+/// or a subtraction in practice.
+fn expr_prints_as_pointer_ctx_free(expr: &HirExpr) -> bool {
+    match expr {
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => true,
+        HirExpr::Cast { ty, .. } => matches!(ty, NirType::Ptr(_)),
+        HirExpr::Load { ty, .. } | HirExpr::Index { elem_ty: ty, .. } => {
+            matches!(ty, NirType::Ptr(_))
+        }
+        HirExpr::Binary {
+            op: HirBinaryOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => expr_prints_as_pointer_ctx_free(lhs) || expr_prints_as_pointer_ctx_free(rhs),
+        HirExpr::Binary {
+            op: HirBinaryOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } => expr_prints_as_pointer_ctx_free(lhs) && !expr_prints_as_pointer_ctx_free(rhs),
+        _ => false,
+    }
+}
+
 pub(crate) fn print_expr(expr: &HirExpr) -> String {
     print_expr_prec(expr, 0, 0)
 }
