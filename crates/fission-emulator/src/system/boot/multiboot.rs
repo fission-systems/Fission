@@ -120,6 +120,24 @@ pub fn load_multiboot1(
 
     bus.load_phys_bytes(u64::from(header.load_addr), &image[file_start..file_end])?;
 
+    // Zero-fill `.bss` range `[bss_start, bss_end_addr)` per Multiboot1 §3.1.3.
+    if header.bss_end_addr != 0 {
+        let bss_start = u64::from(header.load_addr)
+            .checked_add(load_len as u64)
+            .ok_or(MultibootError::InvalidRange)?;
+        let bss_end = u64::from(header.bss_end_addr);
+        if bss_end < bss_start {
+            return Err(MultibootError::InvalidRange);
+        }
+        let mut cur = bss_start;
+        let zeros = [0u8; 4096];
+        while cur < bss_end {
+            let chunk = ((bss_end - cur) as usize).min(zeros.len());
+            bus.load_phys_bytes(cur, &zeros[..chunk])?;
+            cur += chunk as u64;
+        }
+    }
+
     // Write NUL-terminated command line.
     let mut cmd = cmdline.as_bytes().to_vec();
     cmd.push(0);
@@ -184,14 +202,17 @@ mod tests {
         img[12..16].copy_from_slice(&0x10_0000u32.to_le_bytes()); // header_addr
         img[16..20].copy_from_slice(&0x10_0000u32.to_le_bytes()); // load_addr
         img[20..24].copy_from_slice(&0x10_0080u32.to_le_bytes()); // load_end_addr
-        img[24..28].copy_from_slice(&0x10_0080u32.to_le_bytes()); // bss_end_addr
+        img[24..28].copy_from_slice(&0x10_0200u32.to_le_bytes()); // bss_end_addr
         img[28..32].copy_from_slice(&0x10_0040u32.to_le_bytes()); // entry_addr
         img[0x40] = 0xF4;
+        // Dirty `.bss` RAM before loading to prove loader zeroes `[0x10_0080, 0x10_0200)`.
+        bus.write_phys_u64(0x10_0100, 0xDEAD_BEEF_CAFE_BABE);
 
         let plan = load_multiboot1(&mut bus, &img, "quiet", 0x40_0000).unwrap();
         assert_eq!(plan.magic_eax, MULTIBOOT1_BOOTLOADER_MAGIC);
         assert_eq!(plan.entry_eip, 0x10_0040);
         assert_eq!(bus.read_phys_u8(0x10_0040), 0xF4);
+        assert_eq!(bus.read_phys_u64(0x10_0100), 0);
         assert_eq!(bus.read_phys_u32(MULTIBOOT_INFO_ADDR + 4), 640);
     }
 }

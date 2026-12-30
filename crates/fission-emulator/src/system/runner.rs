@@ -1849,4 +1849,88 @@ mod tests {
         }
         assert_eq!(session.lock().unwrap().smc_flushes, 0);
     }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn system_runner_jit_smc_write_flushes_and_reexecutes_modified_code() {
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        // Self-modifying x86-64 loop (hot_threshold=1 so the TB compiles on iteration 1):
+        //   mov ebx, CODE_BASE + 12 (address of immediate inside `mov r8d, 0x11`)
+        //   mov ecx, 2
+        // loop @ +7:
+        //   mov r8d, 0x11           (patched to 0x22 by `mov byte [rbx], 0x22` on iter 1!)
+        //   mov byte [rbx], 0x22
+        //   dec rcx
+        //   jnz loop
+        //   mov dx, 0x604; mov ax, 0x2000; out dx, ax; hlt
+        let patch_addr = (CODE_BASE + 12) as u32;
+        let mut code = vec![
+            0xBB, 0x00, 0x00, 0x00, 0x00, // mov ebx, patch_addr
+            0xB9, 0x02, 0x00, 0x00, 0x00, // mov ecx, 2
+            // loop @ +10 (imm32 at +12):
+            0x41, 0xB8, 0x11, 0x00, 0x00, 0x00, // mov r8d, 0x11
+            0xC6, 0x03, 0x22, // mov byte [rbx], 0x22
+            0x48, 0xFF, 0xC9, // dec rcx
+            0x75, 0xF2, // jnz -14 (back to +10)
+            0x66, 0xBA, 0x04, 0x06, // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20, // mov ax, 0x2000
+            0x66, 0xEF, // out dx, ax
+            0xF4, // hlt
+        ];
+        code[1..5].copy_from_slice(&patch_addr.to_le_bytes());
+
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.cpu.cr0 &= !cr0::PG;
+        machine.bus.load_phys_bytes(CODE_BASE, &code).unwrap();
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("smc.bin".into(), DataBuffer::Heap(code.clone()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        let session = Arc::new(Mutex::new(
+            JitSession::from_machine_state(&emu.state, 128 * 1024, 1).unwrap(),
+        ));
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .with_jit(Arc::clone(&session))
+            .run(&mut emu, 64)
+            .unwrap();
+
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
+        assert_eq!(emu.read_register_u64("RCX").unwrap(), 0);
+        // After SMC patch on iteration 1, iteration 2 MUST observe 0x22, not stale 0x11.
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 0x22);
+        assert!(
+            session.lock().unwrap().smc_flushes >= 1,
+            "expected O(1) SMC guard to flush compiled TB"
+        );
+    }
 }
