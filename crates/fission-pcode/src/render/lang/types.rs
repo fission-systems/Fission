@@ -269,7 +269,7 @@ impl TypeEnv {
                 HirUnaryOp::Not => Scalar::Bool,
                 HirUnaryOp::Neg | HirUnaryOp::BitNot => promote(of(expr)),
             },
-            HirExpr::Binary { op, lhs, rhs, .. } => self.binary_type(*op, of(lhs), of(rhs)),
+            HirExpr::Binary { op, lhs, rhs, ty } => self.binary_type(*op, of(lhs), of(rhs), ty),
             HirExpr::Select {
                 then_expr,
                 else_expr,
@@ -295,8 +295,14 @@ impl TypeEnv {
     }
 
     /// The result type of `lhs op rhs` in the C print.
-    pub(crate) fn binary_type(&self, op: HirBinaryOp, lhs: Scalar, rhs: Scalar) -> Scalar {
-        match arith(op, lhs, rhs) {
+    pub(crate) fn binary_type(
+        &self,
+        op: HirBinaryOp,
+        lhs: Scalar,
+        rhs: Scalar,
+        node: &NirType,
+    ) -> Scalar {
+        match arith(op, lhs, rhs, node) {
             Arith::Compare(_) | Arith::Logical => Scalar::Bool,
             Arith::PtrStep { ptr, .. } => ptr,
             Arith::Shift { value, .. } => value,
@@ -312,9 +318,16 @@ pub(crate) enum Arith {
     Logical,
     /// A comparison carried out on operands converted to this type.
     Compare(Scalar),
-    /// `ptr ± n`: the pointer moves by `n * stride` bytes. `ptr_on_left` says
-    /// which operand is the pointer (only `+` allows it on the right).
-    PtrStep { ptr: Scalar, ptr_on_left: bool },
+    /// `ptr ± n`: the pointer moves by `n * stride` bytes and stays `ptr`.
+    /// The stride is one byte under an integer node, where the C print steps
+    /// through `uint8_t *`, and the pointee's size under a pointer node.
+    /// `ptr_on_left` says which operand is the pointer (only `+` allows it on
+    /// the right).
+    PtrStep {
+        ptr: Scalar,
+        stride: u32,
+        ptr_on_left: bool,
+    },
     /// `value << n` / `value >> n`: the left operand is read as `view`, then
     /// widened to `value`, the type the shift is computed in.
     Shift { view: Scalar, value: Scalar },
@@ -323,10 +336,26 @@ pub(crate) enum Arith {
 }
 
 /// Classify `lhs op rhs` the way the C print evaluates it.
-pub(crate) fn arith(op: HirBinaryOp, lhs: Scalar, rhs: Scalar) -> Arith {
+pub(crate) fn arith(op: HirBinaryOp, lhs: Scalar, rhs: Scalar, node: &NirType) -> Arith {
     use HirBinaryOp::*;
+    // A signed node divides a pointer as a signed integer, as the C print does.
+    let signed_division =
+        matches!(op, Div | Mod) && matches!(node, NirType::Int { signed: true, .. });
+    let step = |ptr: Scalar, ptr_on_left| {
+        let stride = match (node, ptr) {
+            (NirType::Int { .. }, _) => 1,
+            (_, Scalar::Ptr { stride }) => stride,
+            _ => unreachable!("a pointer step steps a pointer"),
+        };
+        Arith::PtrStep {
+            ptr,
+            stride,
+            ptr_on_left,
+        }
+    };
     let bit_op = matches!(op, And | Or | Xor | Shl | Shr | Sar | Mod);
     let as_int = |value: Scalar| match value {
+        Scalar::Ptr { .. } if signed_division => Scalar::I64,
         Scalar::Ptr { .. } => Scalar::U64,
         // A bitwise operator on a float or an aggregate is an operation on
         // its bits (C would not compile it; p-code means exactly that).
@@ -351,20 +380,11 @@ pub(crate) fn arith(op: HirBinaryOp, lhs: Scalar, rhs: Scalar) -> Arith {
             };
             Arith::Compare(common)
         }
-        Add if lhs.is_ptr() => Arith::PtrStep {
-            ptr: lhs,
-            ptr_on_left: true,
-        },
-        Add if rhs.is_ptr() => Arith::PtrStep {
-            ptr: rhs,
-            ptr_on_left: false,
-        },
-        // The C print spells `ptr - ptr` as `ptr - (unsigned long long)ptr`,
-        // so the right side is an integer and the result a pointer.
-        Sub if lhs.is_ptr() => Arith::PtrStep {
-            ptr: lhs,
-            ptr_on_left: true,
-        },
+        Add if lhs.is_ptr() => step(lhs, true),
+        Add if rhs.is_ptr() => step(rhs, false),
+        // `ptr - ptr` takes the right side as an integer: with a one-byte
+        // stride the result holds the byte difference the C print computes.
+        Sub if lhs.is_ptr() => step(lhs, true),
         Shl | Shr | Sar => {
             // A logical shift reads the value unsigned, an arithmetic one
             // signed, at the operand's own width, whatever its declared type;

@@ -99,11 +99,15 @@ fn printed_function(
         .map(str::trim)
         .find(|line| {
             line.starts_with("v = ")
+                || line.starts_with("u = ")
                 || line.starts_with("w = ")
                 || line.starts_with("v ")
                 || line.starts_with("v+")
                 || line.starts_with("v-")
                 || line.starts_with("p[")
+                || line.starts_with("*pp = ")
+                || line.starts_with("*(")
+                || line.starts_with("((")
                 || line.starts_with("return")
         })
         .unwrap_or_else(|| panic!("no statement in:\n{text}"))
@@ -1063,5 +1067,894 @@ fn a_reinterpretation_c_already_made_prints_no_cast() {
     assert_eq!(
         printed(&locals, assign("v", reinterpreted(unsigned))),
         "v = (int)((uint)a + b);"
+    );
+}
+
+fn ptr(pointee: NirType) -> NirType {
+    NirType::Ptr(Box::new(pointee))
+}
+
+fn int_ptr() -> NirType {
+    ptr(int(32, true))
+}
+
+fn load(address: HirExpr, ty: NirType) -> HirExpr {
+    HirExpr::Load {
+        ptr: Box::new(address),
+        ty,
+    }
+}
+
+fn index(base: HirExpr, subscript: HirExpr, elem_ty: NirType) -> HirExpr {
+    HirExpr::Index {
+        base: Box::new(base),
+        index: Box::new(subscript),
+        elem_ty,
+    }
+}
+
+fn cast(ty: NirType, expr: HirExpr) -> HirExpr {
+    HirExpr::Cast {
+        ty,
+        expr: Box::new(expr),
+    }
+}
+
+/// An integer node counts bytes, where C counts elements of the type the
+/// pointer is declared with.
+#[test]
+fn an_integer_sum_with_a_pointer_is_computed_in_bytes() {
+    let locals = [("p", int_ptr()), ("n", int(64, false)), ("w", int_ptr())];
+    let sum = |op, lhs: &str, rhs: &str, ty| assign("w", bin(op, var(lhs), var(rhs), ty));
+    assert_eq!(
+        printed(&locals, sum(HirBinaryOp::Add, "p", "n", int(64, false))),
+        "w = (int *)((uint8_t *)p + n);"
+    );
+    assert_eq!(
+        printed(&locals, sum(HirBinaryOp::Add, "n", "p", int(64, false))),
+        "w = (int *)(n + (uint8_t *)p);"
+    );
+    assert_eq!(
+        printed(&locals, sum(HirBinaryOp::Sub, "p", "n", int(64, false))),
+        "w = (int *)((uint8_t *)p - n);"
+    );
+    // A load names its own pointer type: the address is converted once.
+    let stepped = bin(HirBinaryOp::Add, var("p"), var("n"), int(64, false));
+    let locals = [
+        ("p", int_ptr()),
+        ("n", int(64, false)),
+        ("u", int(64, true)),
+    ];
+    assert_eq!(
+        printed(&locals, assign("u", load(stepped, int(64, true)))),
+        "u = *(long long *)((uint8_t *)p + n);"
+    );
+}
+
+/// Negative control: a pointer node counts elements, and a byte pointer steps
+/// by one byte either way, so C's own arithmetic stays.
+#[test]
+fn element_and_byte_pointer_sums_keep_the_c_arithmetic() {
+    let locals = [("p", int_ptr()), ("n", int(64, false)), ("w", int_ptr())];
+    assert_eq!(
+        printed(
+            &locals,
+            assign("w", bin(HirBinaryOp::Add, var("p"), var("n"), int_ptr()))
+        ),
+        "w = p + n;"
+    );
+    for pointee in [int(8, true), int(8, false), NirType::Unknown] {
+        let locals = [
+            ("p", ptr(pointee.clone())),
+            ("n", int(64, false)),
+            ("w", ptr(pointee.clone())),
+        ];
+        assert_eq!(
+            printed(
+                &locals,
+                assign(
+                    "w",
+                    bin(HirBinaryOp::Add, var("p"), var("n"), int(64, false))
+                )
+            ),
+            "w = p + n;",
+            "{pointee:?}"
+        );
+    }
+}
+
+#[test]
+fn a_chain_of_integer_sums_converts_back_once() {
+    let locals = [
+        ("p", int_ptr()),
+        ("n", int(64, false)),
+        ("m", int(64, false)),
+        ("w", int_ptr()),
+    ];
+    let sum = bin(HirBinaryOp::Add, var("p"), var("n"), int(64, false));
+    let chain = bin(HirBinaryOp::Sub, sum, var("m"), int(64, false));
+    assert_eq!(
+        printed(&locals, assign("w", chain)),
+        "w = (int *)((uint8_t *)p + n - m);"
+    );
+}
+
+/// `*pp` and `pp[i]` of a `T **` read a `T *`, whatever integer type the load
+/// has.
+#[test]
+fn a_pointer_read_through_a_double_pointer_is_a_pointer() {
+    let locals = [
+        ("pp", ptr(int_ptr())),
+        ("n", int(64, false)),
+        ("c", int(32, false)),
+        ("w", int_ptr()),
+        ("u", int(64, false)),
+    ];
+    let deref = || load(var("pp"), int(64, false));
+    let element = |i| index(var("pp"), i, int(64, false));
+    let add = |lhs| bin(HirBinaryOp::Add, lhs, var("n"), int(64, false));
+    assert_eq!(
+        printed(&locals, assign("w", add(deref()))),
+        "w = (int *)((uint8_t *)*pp + n);"
+    );
+    assert_eq!(
+        printed(&locals, assign("w", add(element(var("n"))))),
+        "w = (int *)((uint8_t *)pp[n] + n);"
+    );
+    // C refuses a pointer as an operand of `&` altogether.
+    let masked = bin(HirBinaryOp::And, deref(), var("n"), int(64, false));
+    assert_eq!(
+        printed(&locals, assign("u", masked)),
+        "u = (unsigned long long)*pp & n;"
+    );
+    let chosen = select(
+        var("c"),
+        element(num(1, int(32, false))),
+        deref(),
+        int(64, false),
+    );
+    assert_eq!(
+        printed(&locals, assign("w", add(chosen))),
+        "w = (int *)((uint8_t *)(c ? pp[1] : *pp) + n);"
+    );
+    // A subscript has to be an integer.
+    let subscripted = index(var("w"), element(var("n")), int(32, true));
+    assert_eq!(
+        printed(&locals, assign("u", subscripted)),
+        "u = w[(unsigned long long)pp[n]];"
+    );
+}
+
+#[test]
+fn a_pointer_difference_is_the_byte_difference() {
+    let difference = || bin(HirBinaryOp::Sub, var("p"), var("q"), int(64, false));
+    // Received by an integer, it stays one.
+    let locals = [("p", int_ptr()), ("q", int_ptr()), ("w", int(64, true))];
+    assert_eq!(
+        printed(&locals, assign("w", difference())),
+        "w = (uint8_t *)p - (uint8_t *)q;"
+    );
+    assert_eq!(
+        printed(&locals, assign("w", cast(int(64, true), difference()))),
+        "w = (long long)((uint8_t *)(p) - (uint8_t *)(q));"
+    );
+    let doubled = bin(
+        HirBinaryOp::Mul,
+        difference(),
+        num(2, int(64, false)),
+        int(64, false),
+    );
+    assert_eq!(
+        printed(&locals, assign("w", doubled)),
+        "w = (unsigned long long)((uint8_t *)p - (uint8_t *)q) * 2;"
+    );
+    // Elsewhere it keeps the pointer type the text had.
+    let locals = [("p", int_ptr()), ("q", int_ptr()), ("w", int_ptr())];
+    assert_eq!(
+        printed(&locals, assign("w", difference())),
+        "w = (int *)((uint8_t *)p - (uint8_t *)q);"
+    );
+}
+
+/// An integer object takes the address, where C refuses to convert the pointer
+/// a byte result is otherwise converted back to.
+#[test]
+fn an_integer_object_takes_the_address_of_a_byte_result() {
+    let locals = [
+        ("p", int_ptr()),
+        ("pp", ptr(int_ptr())),
+        ("n", int(64, false)),
+        ("w", int(64, false)),
+    ];
+    let sum = |lhs| bin(HirBinaryOp::Add, lhs, var("n"), int(64, false));
+    assert_eq!(
+        printed(&locals, assign("w", sum(var("p")))),
+        "w = (unsigned long long)((uint8_t *)p + n);"
+    );
+    assert_eq!(
+        printed(&locals, assign("w", sum(load(var("pp"), int(64, false))))),
+        "w = (unsigned long long)((uint8_t *)*pp + n);"
+    );
+    let returned = HirStmt::Return(Some(sum(var("p"))), Default::default());
+    assert_eq!(
+        printed(&locals, returned),
+        "return (unsigned long long)((uint8_t *)p + n);"
+    );
+    // A store keeps the pointer: its integer type does not say what the target
+    // is declared as.
+    let store = HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(var("pp")),
+            ty: int(64, false),
+        },
+        rhs: sum(var("p")),
+    };
+    assert_eq!(printed(&locals, store), "*pp = (int *)((uint8_t *)p + n);");
+    // A store that casts its address does name the target's type.
+    let cast_store = HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(bin(
+                HirBinaryOp::Add,
+                var("n"),
+                num(8, int(64, false)),
+                int(64, false),
+            )),
+            ty: int(64, true),
+        },
+        rhs: sum(var("p")),
+    };
+    assert_eq!(
+        printed(&locals, cast_store),
+        "*(long long *)(n + 8) = (unsigned long long)((uint8_t *)p + n);"
+    );
+}
+
+/// C leaves it to the compiler how a pointer widens past its own size, so the
+/// node's sign has to say: clang zero-extends a negative byte result.
+#[test]
+fn a_byte_result_widens_with_the_sign_of_its_node() {
+    let locals = [
+        ("p", int_ptr()),
+        ("n", int(64, false)),
+        ("w", int(64, true)),
+    ];
+    for (signed, text) in [
+        (true, "w = (__int128)(long long)((uint8_t *)p - n);"),
+        (
+            false,
+            "w = (__int128)(unsigned long long)((uint8_t *)p - n);",
+        ),
+    ] {
+        let difference = bin(HirBinaryOp::Sub, var("p"), var("n"), int(64, signed));
+        assert_eq!(
+            printed(&locals, assign("w", cast(int(128, true), difference))),
+            text
+        );
+    }
+}
+
+/// C subtracts only pointers to the same type, so both sides are cast.
+#[test]
+fn a_difference_with_a_byte_pointer_casts_both_sides() {
+    let difference = bin(HirBinaryOp::Sub, var("p"), var("c"), int(64, false));
+    let locals = [
+        ("p", int_ptr()),
+        ("c", ptr(int(8, true))),
+        ("w", int(64, true)),
+    ];
+    assert_eq!(
+        printed(&locals, assign("w", difference)),
+        "w = (uint8_t *)p - (uint8_t *)c;"
+    );
+}
+
+/// `&x` is stepped by bytes when the other side turns out to be a pointer too.
+#[test]
+fn an_address_added_to_a_loaded_pointer_is_a_byte_sum() {
+    let sum = bin(
+        HirBinaryOp::Add,
+        HirExpr::AddressOfLocal("x".into()),
+        load(var("pp"), int(64, false)),
+        int(64, false),
+    );
+    let locals = [
+        ("x", int(32, true)),
+        ("pp", ptr(int_ptr())),
+        ("w", int_ptr()),
+    ];
+    assert_eq!(
+        printed(&locals, assign("w", sum)),
+        "w = (uint8_t *)&x + (unsigned long long)*pp;"
+    );
+}
+
+#[test]
+fn a_signed_operator_reads_a_pointer_as_a_signed_integer() {
+    let zero = || num(0, int(64, true));
+    let locals = [("p", int_ptr()), ("w", int(64, true))];
+    let less = bin(HirBinaryOp::SLt, var("p"), zero(), NirType::Bool);
+    assert_eq!(printed(&locals, assign("w", less)), "w = (long long)p < 0;");
+    for (op, text) in [
+        (HirBinaryOp::Sar, "w = (long long)p >> 4;"),
+        (HirBinaryOp::Div, "w = (long long)p / 4;"),
+        (HirBinaryOp::Mod, "w = (long long)p % 4;"),
+        (HirBinaryOp::Shr, "w = (unsigned long long)p >> 4;"),
+    ] {
+        let value = bin(op, var("p"), num(4, int(64, true)), int(64, true));
+        assert_eq!(printed(&locals, assign("w", value)), text, "{op:?}");
+    }
+    // A debug name alone makes the object a pointer.
+    let less = bin(HirBinaryOp::SLt, var("p"), zero(), NirType::Bool);
+    assert_eq!(
+        printed_declared(
+            &[
+                ("p", int(64, false), Some("int *")),
+                ("w", int(64, true), None)
+            ],
+            assign("w", less)
+        ),
+        "w = (long long)p < 0;"
+    );
+    let x86 = CTarget {
+        char_signed: Some(true),
+        long_bits: Some(32),
+        pointer_bits: Some(32),
+    };
+    let less = bin(
+        HirBinaryOp::SLt,
+        var("p"),
+        num(0, int(32, true)),
+        NirType::Bool,
+    );
+    assert_eq!(
+        printed_with(
+            x86,
+            &[],
+            &[("p", int_ptr()), ("w", int(32, true))],
+            assign("w", less)
+        ),
+        "w = (int)(unsigned long long)p < 0;"
+    );
+}
+
+/// Debug information declares the pointer; the tree still holds integers.
+#[test]
+fn a_debug_pointer_declaration_is_stepped_in_bytes() {
+    let inner = bin(
+        HirBinaryOp::Add,
+        num(16, int(64, false)),
+        var("p"),
+        int(64, false),
+    );
+    let sum = bin(HirBinaryOp::Add, inner, var("n"), int(64, false));
+    assert_eq!(
+        printed_declared(
+            &[
+                ("p", int(64, false), Some("int *")),
+                ("n", int(64, false), None)
+            ],
+            returned(sum)
+        ),
+        "return (unsigned long long)(16 + (uint8_t *)p + n);"
+    );
+    let negated = HirExpr::Unary {
+        op: HirUnaryOp::Neg,
+        expr: Box::new(var("p")),
+        ty: int(64, false),
+    };
+    assert_eq!(
+        printed_declared(
+            &[
+                ("p", int(64, false), Some("int *")),
+                ("w", int(64, false), None)
+            ],
+            assign("w", negated)
+        ),
+        "w = -(unsigned long long)p;"
+    );
+}
+
+/// The address of an object is stepped by bytes already.
+#[test]
+fn an_address_of_an_object_keeps_its_spelling() {
+    let locals = [
+        ("x", int(32, true)),
+        ("n", int(64, false)),
+        ("w", int_ptr()),
+    ];
+    for (address, text) in [
+        (HirExpr::AddressOfLocal("x".into()), "(uint8_t *)&x"),
+        (HirExpr::AddressOfGlobal("g".into()), "(uint8_t *)&g"),
+    ] {
+        let sum = bin(HirBinaryOp::Add, address, var("n"), int(64, false));
+        let chain = bin(HirBinaryOp::Add, sum, var("n"), int(64, false));
+        assert_eq!(
+            printed(&locals, assign("w", chain)),
+            format!("w = (int *)({text} + n + n);")
+        );
+    }
+}
+
+#[test]
+fn other_pointer_spellings_are_stepped_in_bytes() {
+    let add = |lhs| bin(HirBinaryOp::Add, lhs, var("n"), int(64, false));
+    let locals = [("n", int(64, false)), ("w", int_ptr())];
+    let call = HirExpr::Call {
+        origin: None,
+        target: "g".into(),
+        args: vec![],
+        ty: int_ptr(),
+    };
+    assert_eq!(
+        printed(&locals, assign("w", add(call))),
+        "w = (int *)((uint8_t *)g() + n);"
+    );
+    let casted = cast(int_ptr(), var("n"));
+    assert_eq!(
+        printed(&locals, assign("w", add(casted))),
+        "w = (int *)((uint8_t *)(int *)n + n);"
+    );
+    let wide = HirExpr::AddressOfGlobal("u\"ab\"".into());
+    assert_eq!(
+        printed(&locals, assign("w", add(wide))),
+        "w = (const ushort *)((uint8_t *)u\"ab\" + n);"
+    );
+    assert_eq!(
+        printed_with(
+            CTarget::default(),
+            &[("g", int_ptr())],
+            &locals,
+            assign("w", add(var("g")))
+        ),
+        "w = (int *)((uint8_t *)g + n);"
+    );
+    assert_eq!(
+        printed_declared(
+            &[
+                ("a", int(32, true), Some("int [4]")),
+                ("n", int(64, false), None),
+                ("w", int_ptr(), None)
+            ],
+            assign("w", add(var("a")))
+        ),
+        "w = (int *)((uint8_t *)a + n);"
+    );
+}
+
+/// `v += n` on a pointer counts elements, so it cannot stand for a byte step.
+#[test]
+fn a_byte_step_of_a_pointer_is_not_printed_as_a_compound_assignment() {
+    let step = |by: HirExpr, ty| assign("v", bin(HirBinaryOp::Add, var("v"), by, ty));
+    let locals = [("v", int_ptr()), ("n", int(64, false))];
+    assert_eq!(
+        printed(&locals, step(var("n"), int(64, false))),
+        "v = (int *)((uint8_t *)v + n);"
+    );
+    assert_eq!(
+        printed(&locals, step(num(1, int(64, false)), int(64, false))),
+        "v = (int *)((uint8_t *)v + 1);"
+    );
+    assert_eq!(printed(&locals, step(var("n"), int_ptr())), "v += n;");
+    assert_eq!(
+        printed(
+            &[("v", ptr(int(8, true))), ("n", int(64, false))],
+            step(var("n"), int(64, false))
+        ),
+        "v += n;"
+    );
+    let shifted = bin(
+        HirBinaryOp::Sar,
+        var("v"),
+        num(4, int(32, false)),
+        int(64, true),
+    );
+    assert_eq!(
+        printed(&locals, assign("v", shifted)),
+        "v = (int *)((long long)v >> 4);"
+    );
+}
+
+#[test]
+fn a_declaration_initializer_steps_in_bytes() {
+    let binding = |name: &str, ty: NirType, initializer| NirBinding {
+        name: name.into(),
+        ty,
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::TempPreserved),
+        initializer,
+    };
+    let function = HirFunction {
+        name: "f".into(),
+        return_type: int(32, false),
+        locals: vec![
+            binding("p", int_ptr(), None),
+            binding(
+                "w",
+                int_ptr(),
+                Some(bin(
+                    HirBinaryOp::Add,
+                    var("p"),
+                    num(8, int(64, false)),
+                    int(64, false),
+                )),
+            ),
+        ],
+        ..HirFunction::default()
+    };
+    let mut ctx = PrintCtx::build(&function);
+    ctx.profile = PrintProfile::Hir;
+    let text = print_hir_function_impl(&function, ctx);
+    assert!(
+        text.contains("int * w = (int *)((uint8_t *)p + 8);"),
+        "{text}"
+    );
+}
+
+/// The printer without declarations knows the pointers the nodes spell.
+#[test]
+fn the_context_free_printer_steps_in_bytes_and_reads_signs() {
+    let pointer = || cast(int_ptr(), var("x"));
+    let sum = bin(HirBinaryOp::Add, pointer(), var("n"), int(64, false));
+    assert_eq!(print_expr(&sum), "(int *)((uint8_t *)(int *)x + n)");
+    let zero = num(0, int(64, true));
+    let less = bin(HirBinaryOp::SLt, pointer(), zero, NirType::Bool);
+    assert_eq!(print_expr(&less), "(long long)(int *)x < 0");
+    let shift = bin(
+        HirBinaryOp::Sar,
+        pointer(),
+        num(4, int(32, false)),
+        int(64, true),
+    );
+    assert_eq!(print_expr(&shift), "(long long)(int *)x >> 4");
+    // A second pointer is an integer too, or C refuses the byte sum.
+    let call = HirExpr::Call {
+        origin: None,
+        target: "g".into(),
+        args: vec![],
+        ty: int_ptr(),
+    };
+    let difference = bin(HirBinaryOp::Sub, pointer(), call, int(64, false));
+    assert_eq!(
+        print_expr(&difference),
+        "(int *)((uint8_t *)(int *)x - (unsigned long long)g())"
+    );
+}
+
+/// C computes an integer minus a pointer unsigned once the pointer is an
+/// integer, so a signed operator above the difference still has to cast it.
+/// `pp[n]` is a pointer only by the declaration of `pp`.
+#[test]
+fn an_integer_minus_a_pointer_is_unsigned_to_the_operators_above_it() {
+    let locals = [
+        ("a", int(64, true)),
+        ("p", int_ptr()),
+        ("pp", ptr(int_ptr())),
+        ("n", int(64, false)),
+        ("w", int(64, true)),
+    ];
+    let element = || index(var("pp"), var("n"), int(64, false));
+    for (pointer, spelled) in [(element(), "pp[n]"), (var("p"), "p")] {
+        let difference = || bin(HirBinaryOp::Sub, var("a"), pointer.clone(), int(64, true));
+        let text = format!("a - (unsigned long long){spelled}");
+        assert_eq!(
+            printed(&locals, assign("w", difference())),
+            format!("w = {text};")
+        );
+        for (op, expected) in [
+            (HirBinaryOp::Sar, format!("w = (long long)({text}) >> 7;")),
+            (HirBinaryOp::Div, format!("w = (long long)({text}) / 7;")),
+            (HirBinaryOp::Mod, format!("w = (long long)({text}) % 7;")),
+        ] {
+            let value = bin(op, difference(), num(7, int(64, true)), int(64, true));
+            assert_eq!(printed(&locals, assign("w", value)), expected, "{op:?}");
+        }
+        let less = bin(
+            HirBinaryOp::SLt,
+            difference(),
+            num(0, int(64, true)),
+            NirType::Bool,
+        );
+        assert_eq!(
+            printed(&locals, assign("w", less)),
+            format!("w = (long long)({text}) < 0;")
+        );
+        assert_eq!(
+            printed(&locals, assign("w", cast(int(128, true), difference()))),
+            format!("w = (__int128)(long long)({text});")
+        );
+    }
+}
+
+/// On a 32-bit target the pointer is still spelled as a 64-bit integer, so the
+/// difference is cut back to the node's width before it is shifted.
+#[test]
+fn an_integer_minus_a_pointer_wraps_at_the_width_of_a_32_bit_node() {
+    let x86 = CTarget {
+        char_signed: Some(true),
+        long_bits: Some(32),
+        pointer_bits: Some(32),
+    };
+    let locals = [("v", int(32, true)), ("p", int_ptr()), ("w", int(32, true))];
+    let difference = bin(HirBinaryOp::Sub, var("v"), var("p"), int(32, true));
+    let shifted = bin(
+        HirBinaryOp::Sar,
+        difference,
+        num(4, int(32, false)),
+        int(32, true),
+    );
+    assert_eq!(
+        printed_with(x86, &[], &locals, assign("w", shifted)),
+        "w = (int)(v - (unsigned long long)p) >> 4;"
+    );
+}
+
+/// A node narrower than a pointer holds only its own low bits, though C
+/// computes it as a full pointer.
+#[test]
+fn a_narrow_node_over_a_pointer_is_cut_to_its_width() {
+    let locals = [
+        ("c", ptr(int(8, true))),
+        ("s", int(32, true)),
+        ("pp", ptr(int_ptr())),
+        ("w", int(64, false)),
+    ];
+    let sum = || bin(HirBinaryOp::Add, var("c"), var("s"), int(32, true));
+    let zero = || num(0, int(32, true));
+    for (op, rhs, node, expected) in [
+        (
+            HirBinaryOp::Shr,
+            num(4, int(32, false)),
+            int(32, false),
+            "w = (unsigned int)(unsigned long long)(c + s) >> 4;",
+        ),
+        (
+            HirBinaryOp::Sar,
+            num(31, int(32, false)),
+            int(32, true),
+            "w = (int)(long long)(c + s) >> 31;",
+        ),
+        (
+            HirBinaryOp::Div,
+            num(4, int(32, true)),
+            int(32, true),
+            "w = (int)(long long)(c + s) / 4;",
+        ),
+        (
+            HirBinaryOp::SLt,
+            zero(),
+            NirType::Bool,
+            "w = (int)(long long)(c + s) < 0;",
+        ),
+    ] {
+        let value = bin(op, sum(), rhs, node);
+        assert_eq!(printed(&locals, assign("w", value)), expected, "{op:?}");
+    }
+    // The same over a pointer that is stepped through `uint8_t *`.
+    let loaded = load(var("pp"), int(64, false));
+    let stepped = bin(HirBinaryOp::Add, loaded, var("s"), int(32, true));
+    let less = bin(HirBinaryOp::SLt, stepped, zero(), NirType::Bool);
+    assert_eq!(
+        printed(&locals, assign("w", less)),
+        "w = (int)(long long)((uint8_t *)*pp + s) < 0;"
+    );
+}
+
+/// The same where `+` or `-` reads the narrow node's pointer as its integer
+/// side.
+#[test]
+fn a_narrow_node_is_cut_where_it_is_the_integer_side_of_a_sum() {
+    let locals = [
+        ("c", ptr(int(8, true))),
+        ("s", int(32, true)),
+        ("p", int_ptr()),
+        ("a", int(64, false)),
+        ("u", int(64, false)),
+        ("w", int_ptr()),
+    ];
+    let narrow = || bin(HirBinaryOp::Add, var("c"), var("s"), int(32, false));
+    let sum = bin(HirBinaryOp::Add, var("p"), narrow(), int(64, false));
+    assert_eq!(
+        printed(&locals, assign("w", sum)),
+        "w = (int *)((uint8_t *)p + (uint)(unsigned long long)(c + s));"
+    );
+    let difference = bin(HirBinaryOp::Sub, var("a"), narrow(), int(64, false));
+    assert_eq!(
+        printed(&locals, assign("u", difference)),
+        "u = a - (uint)(unsigned long long)(c + s);"
+    );
+    // A byte pointer keeps C's own sum, with the integer side cut the same way.
+    let locals = [
+        ("c", ptr(int(8, true))),
+        ("s", int(32, true)),
+        ("v", ptr(int(8, true))),
+        ("b", ptr(int(8, true))),
+    ];
+    let sum = bin(HirBinaryOp::Add, var("b"), narrow(), int(64, false));
+    assert_eq!(
+        printed(&locals, assign("v", sum)),
+        "v = b + (uint)(unsigned long long)(c + s);"
+    );
+}
+
+/// `.` and `->` bind tighter than the cast a byte result is converted back
+/// with.
+#[test]
+fn a_member_of_a_byte_result_applies_to_the_whole_expression() {
+    let sum = || bin(HirBinaryOp::Add, var("p"), var("n"), int(64, false));
+    let locals = [
+        ("p", int_ptr()),
+        ("n", int(64, false)),
+        ("w", int(32, true)),
+    ];
+    let field = HirExpr::FieldAccess {
+        base: Box::new(sum()),
+        field_name: "field_4".into(),
+        offset: 4,
+        ty: int(32, true),
+    };
+    assert_eq!(
+        printed(&locals, assign("w", field)),
+        "w = ((int *)((uint8_t *)p + n)).field_4;"
+    );
+    let store = HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::FieldAccess {
+            base: Box::new(sum()),
+            field_name: "field_4".into(),
+            offset: 4,
+            ty: int(32, true),
+        },
+        rhs: num(1, int(32, true)),
+    };
+    assert_eq!(
+        printed(&locals, store),
+        "((int *)((uint8_t *)p + n)).field_4 = 1;"
+    );
+}
+
+/// A sum with a pointer on both sides of every level is printed once per
+/// operand: printing an operand again would double the work at each level.
+#[test]
+fn the_context_free_printer_prints_each_operand_once() {
+    let pointer = |name| cast(int_ptr(), var(name));
+    let chain = (0..40).fold(pointer("x"), |sum, _| {
+        bin(HirBinaryOp::Add, sum, pointer("y"), int(64, false))
+    });
+    assert_eq!(print_expr(&chain).matches("(uint8_t *)").count(), 40);
+}
+
+/// Arms of different pointer types give `?:` the type `void *`.
+#[test]
+fn a_choice_between_unlike_pointers_converts_back_to_void() {
+    let chosen = select(var("c"), var("p"), var("q"), int(64, false));
+    let sum = bin(HirBinaryOp::Add, chosen, var("n"), int(64, false));
+    let locals = [
+        ("c", int(32, false)),
+        ("p", int_ptr()),
+        ("q", ptr(int(16, true))),
+        ("n", int(64, false)),
+        ("w", int_ptr()),
+    ];
+    assert_eq!(
+        printed(&locals, assign("w", sum)),
+        "w = (int *)((void *)((uint8_t *)(c ? p : q) + n));"
+    );
+}
+
+/// The element of a global array of pointers is a pointer.
+#[test]
+fn an_element_of_a_global_pointer_array_is_stepped_in_bytes() {
+    let element = index(
+        HirExpr::AddressOfGlobal("g".into()),
+        var("n"),
+        int(64, false),
+    );
+    let sum = bin(HirBinaryOp::Add, element, var("n"), int(64, false));
+    assert_eq!(
+        printed_with(
+            CTarget::default(),
+            &[("g", ptr(int_ptr()))],
+            &[("n", int(64, false)), ("w", int_ptr())],
+            assign("w", sum)
+        ),
+        "w = (int *)((uint8_t *)g[n] + n);"
+    );
+}
+
+/// A returned or negated byte result is converted once, and a byte difference
+/// is a signed integer to the shift above it.
+#[test]
+fn a_byte_result_is_converted_once_by_what_reads_it() {
+    let difference = |signed| bin(HirBinaryOp::Sub, var("p"), var("q"), int(64, signed));
+    let locals = [("p", int_ptr()), ("q", int_ptr()), ("w", int(64, false))];
+    assert_eq!(
+        printed(&locals, returned(difference(true))),
+        "return (uint8_t *)p - (uint8_t *)q;"
+    );
+    let shifted = bin(
+        HirBinaryOp::Shr,
+        difference(false),
+        num(4, int(32, false)),
+        int(64, false),
+    );
+    assert_eq!(
+        printed(&locals, assign("w", shifted)),
+        "w = (unsigned long long)((uint8_t *)p - (uint8_t *)q) >> 4;"
+    );
+    // A difference that stays an integer is read by its signed C type.
+    let element = index(var("pp"), var("n"), int(64, false));
+    let below = bin(
+        HirBinaryOp::Lt,
+        bin(HirBinaryOp::Sub, var("p"), element, int(64, false)),
+        num(5, int(64, false)),
+        NirType::Bool,
+    );
+    assert_eq!(
+        printed(
+            &[
+                ("p", int_ptr()),
+                ("pp", ptr(int_ptr())),
+                ("n", int(64, false)),
+                ("w", int(64, false))
+            ],
+            assign("w", below)
+        ),
+        "w = (unsigned long long)((uint8_t *)p - (uint8_t *)pp[n]) < 5;"
+    );
+    let sum = bin(HirBinaryOp::Add, var("p"), var("w"), int(64, false));
+    let negated = HirExpr::Unary {
+        op: HirUnaryOp::Neg,
+        expr: Box::new(sum),
+        ty: int(64, false),
+    };
+    assert_eq!(
+        printed(&locals, assign("w", negated)),
+        "w = -(unsigned long long)((uint8_t *)p + w);"
+    );
+}
+
+/// The printer without declarations divides a pointer as the node's sign says.
+#[test]
+fn the_context_free_printer_divides_a_pointer_signed() {
+    let pointer = cast(int_ptr(), var("x"));
+    let quotient = bin(
+        HirBinaryOp::Div,
+        pointer,
+        num(4, int(64, true)),
+        int(64, true),
+    );
+    assert_eq!(print_expr(&quotient), "(long long)(int *)x / 4");
+}
+
+/// The same without declarations.
+#[test]
+fn the_context_free_printer_parenthesizes_a_byte_result_before_a_member() {
+    let pointer = cast(int_ptr(), var("x"));
+    let sum = bin(HirBinaryOp::Add, pointer, var("n"), int(64, false));
+    let field = HirExpr::FieldAccess {
+        base: Box::new(sum.clone()),
+        field_name: "field_4".into(),
+        offset: 4,
+        ty: int(32, true),
+    };
+    assert_eq!(
+        print_expr(&field),
+        "((int *)((uint8_t *)(int *)x + n)).field_4"
+    );
+    let store = HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::FieldAccess {
+            base: Box::new(sum),
+            field_name: "field_4".into(),
+            offset: 4,
+            ty: int(32, true),
+        },
+        rhs: num(1, int(32, true)),
+    };
+    assert_eq!(
+        print_stmt(&store),
+        "((int *)((uint8_t *)(int *)x + n)).field_4 = 1;"
     );
 }

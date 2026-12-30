@@ -4,6 +4,7 @@
 //! Policy: `crates/fission-pcode/src/render/AGENTS.md`, ADR 0011.
 
 mod c_operators;
+mod c_pointers;
 #[cfg(test)]
 mod c_semantics_tests;
 mod c_types;
@@ -23,6 +24,7 @@ use super::{
     NirBindingOrigin, NirType, PrintProfile, expr_type,
 };
 use c_operators::*;
+use c_pointers::*;
 pub(crate) use c_types::CTarget;
 use c_types::*;
 use calls::*;
@@ -935,7 +937,7 @@ fn print_hir_function_impl(func: &HirFunction, ctx: PrintCtx<'_>) -> String {
             out.push_str(&format!(
                 "    {} = {};\n",
                 print_binding_declaration(local),
-                print_stored_expr(initializer, bits, &ctx)
+                print_stored_expr(initializer, bits, bits.is_some(), &ctx)
             ));
         } else {
             out.push_str(&format!("    {};\n", print_binding_declaration(local)));

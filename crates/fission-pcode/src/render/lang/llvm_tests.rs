@@ -399,6 +399,29 @@ fn a_step_from_an_address_moves_by_the_object_size() {
 }
 
 #[test]
+fn an_integer_node_steps_a_pointer_by_bytes() {
+    let pointer = ptr(int(32, true));
+    let function = custom_function(
+        int(32, true),
+        vec![binding("p", pointer.clone())],
+        vec![
+            assign("p", add(var("p"), var("n"), int(64, false))),
+            assign("p", add(var("p"), var("n"), pointer)),
+            ret(k32(0)),
+        ],
+    );
+    let text = llvm_of(&function);
+    let scales: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("= mul i64"))
+        .filter_map(|line| line.rsplit(", ").next())
+        .collect();
+    // Only the pointer node counts elements, of 4 bytes each.
+    assert_eq!(scales, ["4"], "{text}");
+    assert_eq!(text.matches("getelementptr i8").count(), 2, "{text}");
+}
+
+#[test]
 fn x87_zeros_use_the_extended_spelling() {
     let function = custom_function(
         float(80),
@@ -811,4 +834,25 @@ fn constructs_without_an_exact_form_are_refused() {
         })
         .collect();
     assert!(printed.is_empty(), "{}", printed.join("\n"));
+}
+
+#[test]
+fn a_signed_division_reads_a_pointer_signed() {
+    let pointer = ptr(int(32, true));
+    let quotient = HirExpr::Binary {
+        op: HirBinaryOp::Div,
+        lhs: Box::new(var("p")),
+        rhs: Box::new(HirExpr::Const(4, int(64, true))),
+        ty: int(64, true),
+    };
+    let function = custom_function(
+        int(32, true),
+        vec![binding("p", pointer), binding("q", int(64, true))],
+        vec![assign("q", quotient), ret(k32(0))],
+    );
+    let text = llvm_of(&function);
+    assert!(
+        text.contains("sdiv i64") && !text.contains("udiv"),
+        "{text}"
+    );
 }

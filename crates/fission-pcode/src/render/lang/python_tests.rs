@@ -677,6 +677,14 @@ fn pointer_arithmetic_scales_by_stride() {
 }
 
 #[test]
+fn an_integer_node_steps_a_pointer_by_bytes() {
+    // p + n under an integer node counts bytes, as the C print casts p.
+    let sum = bin(HirBinaryOp::Add, var("p"), var("n"), int(64, false));
+    let code = py(vec![store(sum, u16t(), var("x")), ret(c32(0))]);
+    assert!(code.contains("    mem.u16[p + n] = u16(x)\n"), "{code}");
+}
+
+#[test]
 fn store_binds_the_address_first_when_both_sides_have_effects() {
     let g = || typed_call("g", vec![], ptr_to(u16t()));
     let code = py(vec![
@@ -1660,4 +1668,20 @@ fn a_field_of_an_aggregate_value_reads_a_target_sized_pointer() {
     function.is_64bit = false;
     let code = py_function(&function, &MlilPreviewOptions::default());
     assert!(code.contains("g()[4:4 + 4]"), "{code}");
+}
+
+#[test]
+fn a_signed_division_reads_a_pointer_signed() {
+    let quotient = bin(
+        HirBinaryOp::Div,
+        var("p"),
+        HirExpr::Const(4, int(64, true)),
+        int(64, true),
+    );
+    let code = py(vec![assign("x", quotient), ret(c32(0))]);
+    let line = code
+        .lines()
+        .find(|line| line.contains("x = "))
+        .unwrap_or("");
+    assert!(line.contains("s64(p)"), "{code}");
 }
