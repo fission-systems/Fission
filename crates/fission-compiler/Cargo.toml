@@ -25,3 +25,7 @@ workspace = true
 [[bench]]
 name = "throughput"
 harness = false
+
+[[bench]]
+name = "cold_start"
+harness = false
