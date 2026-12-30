@@ -255,7 +255,17 @@ impl OsEnvironment for SystemEnv {
             name if name.starts_with("cpuid") => {
                 let leaf = arg(0) as u32;
                 let subleaf = emu.read_register_u64("ECX").unwrap_or(0) as u32;
-                let profile = self.machine.lock().expect("PcMachine lock poisoned").cpuid;
+                let mut profile = {
+                    let m = self.machine.lock().expect("PcMachine lock poisoned");
+                    let mut p = m.cpuid;
+                    p.osxsave = (m.cpu.cr4 & crate::system::x86::cr4::OSXSAVE) != 0;
+                    p
+                };
+                if let Ok(cr4_reg) = emu.read_register_u64("CR4")
+                    && (cr4_reg & crate::system::x86::cr4::OSXSAVE) != 0
+                {
+                    profile.osxsave = true;
+                }
                 let res = query_cpuid(&profile, leaf, subleaf);
                 let Some(ptr) = emu.scratch_bytes(16) else {
                     return Ok(HleResult::Continue);

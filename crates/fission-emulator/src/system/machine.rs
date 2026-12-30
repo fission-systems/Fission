@@ -239,6 +239,7 @@ impl PcMachine {
         disk_sectors: u64,
     ) -> Result<(Self, ModernDeviceIds, UefiInstalledEnv, UefiFirmware), BusError> {
         let mut m = Self::new(ram_bytes)?;
+        m.cpuid.logical_cpus = cpu_count.clamp(1, 255) as u8;
         let fw_cfg = m.attach_fw_cfg(FwCfgDevice::new(ram_bytes, cpu_count))?;
         let ahci = m.attach_ahci(Box::new(MemoryDisk::new(disk_sectors)), 10)?;
         let nvme = m.attach_nvme(Box::new(MemoryDisk::new(disk_sectors)), 11)?;

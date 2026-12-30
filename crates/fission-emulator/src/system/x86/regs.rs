@@ -61,13 +61,16 @@ pub mod rflags {
 
 pub mod msr {
     pub const IA32_TSC: u32 = 0x0000_0010;
+    pub const IA32_PLATFORM_ID: u32 = 0x0000_0017;
     pub const IA32_APIC_BASE: u32 = 0x0000_001B;
+    pub const IA32_FEATURE_CONTROL: u32 = 0x0000_003A;
     pub const IA32_BIOS_SIGN_ID: u32 = 0x0000_008B;
     pub const IA32_MTRRCAP: u32 = 0x0000_00FE;
     pub const IA32_SYSENTER_CS: u32 = 0x0000_0174;
     pub const IA32_SYSENTER_ESP: u32 = 0x0000_0175;
     pub const IA32_SYSENTER_EIP: u32 = 0x0000_0176;
     pub const IA32_MISC_ENABLE: u32 = 0x0000_01A0;
+    pub const IA32_DEBUGCTL: u32 = 0x0000_01D9;
     pub const IA32_PAT: u32 = 0x0000_0277;
     pub const IA32_MTRR_DEF_TYPE: u32 = 0x0000_02FF;
     pub const IA32_TSC_DEADLINE: u32 = 0x0000_06E0;
@@ -243,6 +246,8 @@ pub struct MsrState {
     pub sysenter_esp: u64,
     pub sysenter_eip: u64,
     pub misc_enable: u64,
+    pub feature_control: u64,
+    pub debugctl: u64,
     pub pat: u64,
     pub mtrr_def_type: u64,
     pub tsc_deadline: u64,
@@ -266,6 +271,9 @@ impl Default for MsrState {
             sysenter_esp: 0,
             sysenter_eip: 0,
             misc_enable: 0x0000_0001,
+            // Lock bit set (bit 0) with VMX/SMX disabled — matches non-VMX firmware.
+            feature_control: 0x0000_0001,
+            debugctl: 0,
             // Power-on PAT value per Intel SDM Vol. 3A 11.12.4.
             pat: 0x0007_0406_0007_0406,
             mtrr_def_type: 0,
@@ -286,13 +294,16 @@ impl MsrState {
     pub fn read(&self, index: u32, tsc: u64) -> Result<u64, MsrFault> {
         Ok(match index {
             msr::IA32_TSC => tsc,
+            msr::IA32_PLATFORM_ID => 0,
             msr::IA32_APIC_BASE => self.apic_base,
+            msr::IA32_FEATURE_CONTROL => self.feature_control,
             msr::IA32_BIOS_SIGN_ID => 0,
             msr::IA32_MTRRCAP => 0x0500, // WC + SMRR absent, 0 variable ranges.
             msr::IA32_SYSENTER_CS => self.sysenter_cs,
             msr::IA32_SYSENTER_ESP => self.sysenter_esp,
             msr::IA32_SYSENTER_EIP => self.sysenter_eip,
             msr::IA32_MISC_ENABLE => self.misc_enable,
+            msr::IA32_DEBUGCTL => self.debugctl,
             msr::IA32_PAT => self.pat,
             msr::IA32_MTRR_DEF_TYPE => self.mtrr_def_type,
             msr::IA32_TSC_DEADLINE => self.tsc_deadline,
@@ -312,11 +323,19 @@ impl MsrState {
     pub fn write(&mut self, index: u32, value: u64) -> Result<(), MsrFault> {
         match index {
             msr::IA32_APIC_BASE => self.apic_base = value,
+            msr::IA32_FEATURE_CONTROL => {
+                // Architectural lock bit (bit 0) raises #GP on subsequent writes.
+                if (self.feature_control & 1) != 0 {
+                    return Err(MsrFault::GeneralProtection(index));
+                }
+                self.feature_control = value;
+            }
             msr::IA32_BIOS_SIGN_ID => {}
             msr::IA32_SYSENTER_CS => self.sysenter_cs = value & 0xFFFF,
             msr::IA32_SYSENTER_ESP => self.sysenter_esp = value,
             msr::IA32_SYSENTER_EIP => self.sysenter_eip = value,
             msr::IA32_MISC_ENABLE => self.misc_enable = value,
+            msr::IA32_DEBUGCTL => self.debugctl = value,
             msr::IA32_PAT => self.pat = value,
             msr::IA32_MTRR_DEF_TYPE => self.mtrr_def_type = value,
             msr::IA32_TSC_DEADLINE => self.tsc_deadline = value,
@@ -573,6 +592,16 @@ mod tests {
         assert_eq!(cpu.msrs.gs_base, 0x2222);
         assert_eq!(cpu.msrs.kernel_gs_base, 0x1111);
         assert_eq!(cpu.gs.base, 0x2222);
+
+        // Locked IA32_FEATURE_CONTROL rejects writes with #GP; DEBUGCTL is RW; PLATFORM_ID is 0.
+        assert_eq!(cpu.msrs.read(msr::IA32_FEATURE_CONTROL, 0).unwrap(), 1);
+        assert!(matches!(
+            cpu.msrs.write(msr::IA32_FEATURE_CONTROL, 0),
+            Err(MsrFault::GeneralProtection(msr::IA32_FEATURE_CONTROL))
+        ));
+        assert_eq!(cpu.msrs.read(msr::IA32_PLATFORM_ID, 0).unwrap(), 0);
+        cpu.msrs.write(msr::IA32_DEBUGCTL, 0x03).unwrap();
+        assert_eq!(cpu.msrs.read(msr::IA32_DEBUGCTL, 0).unwrap(), 0x03);
 
         // Unknown MSR raises #GP.
         assert!(matches!(

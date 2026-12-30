@@ -23,6 +23,8 @@ pub struct CpuidProfile {
     pub hypervisor_id: Option<[u8; 12]>,
     pub la57: bool,
     pub x2apic: bool,
+    pub logical_cpus: u8,
+    pub osxsave: bool,
 }
 
 impl Default for CpuidProfile {
@@ -33,13 +35,15 @@ impl Default for CpuidProfile {
         Self {
             vendor: *b"GenuineIntel",
             brand,
-            max_std_leaf: 0x0B,
+            max_std_leaf: 0x0D,
             max_ext_leaf: 0x8000_0008,
             phys_addr_bits: 48,
             virt_addr_bits: 48,
             hypervisor_id: None,
             la57: false,
             x2apic: true,
+            logical_cpus: 1,
+            osxsave: false,
         }
     }
 }
@@ -86,17 +90,22 @@ pub fn query_cpuid(profile: &CpuidProfile, leaf: u32, subleaf: u32) -> CpuidResu
                 | (1 << 24)
                 | (1 << 25)
                 | (1 << 26);
-            // ECX: SSE3, SSSE3, CX16, SSE4.1, SSE4.2, x2APIC (optional), POPCNT, hypervisor bit (optional)
-            let mut ecx = (1 << 0) | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 23);
+            // ECX: SSE3, SSSE3, CX16, SSE4.1, SSE4.2, x2APIC (optional), POPCNT, XSAVE (26), OSXSAVE (27), hypervisor bit (optional)
+            let mut ecx =
+                (1 << 0) | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 23) | (1 << 26);
             if profile.x2apic {
                 ecx |= 1 << 21;
+            }
+            if profile.osxsave {
+                ecx |= 1 << 27;
             }
             if profile.hypervisor_id.is_some() {
                 ecx |= 1 << 31;
             }
+            let logical = u32::from(profile.logical_cpus.max(1));
             CpuidResult {
                 eax: 0x0000_06F1,
-                ebx: 0x0001_0800, // 1 logical CPU, 64-byte CLFLUSH line.
+                ebx: (logical << 16) | 0x0800, // logical CPUs, 64-byte CLFLUSH line.
                 ecx,
                 edx,
             }
@@ -119,17 +128,37 @@ pub fn query_cpuid(profile: &CpuidProfile, leaf: u32, subleaf: u32) -> CpuidResu
                 CpuidResult::default()
             }
         }
-        0x0000_000B => match subleaf {
+        0x0000_000B => {
+            let logical = u32::from(profile.logical_cpus.max(1));
+            match subleaf {
+                0 => CpuidResult {
+                    eax: 0,
+                    ebx: 1,
+                    ecx: 1 << 8, // SMT level.
+                    edx: 0,
+                },
+                1 => CpuidResult {
+                    eax: u32::from(logical).next_power_of_two().trailing_zeros(),
+                    ebx: logical,
+                    ecx: (2 << 8) | 1, // Core level.
+                    edx: 0,
+                },
+                _ => CpuidResult::default(),
+            }
+        }
+        0x0000_000D => match subleaf {
             0 => CpuidResult {
-                eax: 0,
-                ebx: 1,
-                ecx: (1 << 8), // SMT level.
+                // XCR0 supported bits: x87 (0) | SSE (1) | AVX (2); matches `SystemEnv`.
+                eax: 0x07,
+                ebx: 576,
+                ecx: 576,
                 edx: 0,
             },
             1 => CpuidResult {
-                eax: 0,
-                ebx: 1,
-                ecx: (2 << 8) | 1, // Core level.
+                // XSAVEOPT (0) | XSAVEC (1) | XGETBV_ECX1 (2) | XSAVES (3).
+                eax: 0x0F,
+                ebx: 576,
+                ecx: 0,
                 edx: 0,
             },
             _ => CpuidResult::default(),
@@ -202,9 +231,26 @@ mod tests {
 
     #[test]
     fn cpuid_reports_long_mode_nx_syscall_and_address_widths() {
-        let profile = CpuidProfile::default();
+        let mut profile = CpuidProfile::default();
         let leaf0 = query_cpuid(&profile, 0, 0);
-        assert!(leaf0.eax >= 0x0B);
+        assert!(leaf0.eax >= 0x0D);
+        let leaf1 = query_cpuid(&profile, 1, 0);
+        assert_ne!(leaf1.ecx & (1 << 26), 0, "XSAVE");
+        assert_eq!(leaf1.ecx & (1 << 27), 0, "OSXSAVE mirrors CR4.OSXSAVE");
+        profile.osxsave = true;
+        profile.logical_cpus = 4;
+        let leaf1_os = query_cpuid(&profile, 1, 0);
+        assert_ne!(leaf1_os.ecx & (1 << 27), 0, "OSXSAVE enabled");
+        assert_eq!((leaf1_os.ebx >> 16) & 0xFF, 4);
+        let leaf_b1 = query_cpuid(&profile, 0x0B, 1);
+        assert_eq!(leaf_b1.ebx, 4);
+        assert_eq!(leaf_b1.eax, 2);
+        let leaf_d0 = query_cpuid(&profile, 0x0D, 0);
+        assert_eq!(leaf_d0.eax, 0x07);
+        assert_eq!(leaf_d0.ebx, 576);
+        assert_eq!(leaf_d0.ecx, 576);
+        let leaf_d1 = query_cpuid(&profile, 0x0D, 1);
+        assert_eq!(leaf_d1.eax, 0x0F);
         let ext1 = query_cpuid(&profile, 0x8000_0001, 0);
         assert_ne!(ext1.edx & (1 << 29), 0, "LM");
         assert_ne!(ext1.edx & (1 << 20), 0, "NX");
