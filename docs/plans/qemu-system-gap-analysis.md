@@ -5,7 +5,7 @@
 
 This document compares `crates/fission-emulator/src/system/` with what `qemu-system-x86_64` provides to an unmodified operating system. The module is experimental.
 
-**Read this first.** No operating system, boot manager or firmware has been booted on the module, and no result has been compared with QEMU or with hardware. QEMU appears here only as the description of the goal. The module arrived as a stack of pull requests (#3215 to #3283) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes.
+**Read this first.** No operating system, boot manager or firmware has been booted on the module, and no result has been compared with QEMU or with hardware. QEMU appears here only as the description of the goal. The module arrived as a stack of pull requests (#3215 to #3284) whose own status notes in this file claimed more than the code did; a review by execution corrected both, and this version replaces those notes.
 
 ## Subsystems
 
