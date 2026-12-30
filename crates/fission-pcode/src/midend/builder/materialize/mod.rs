@@ -1380,8 +1380,9 @@ impl<'a> PreviewBuilder<'a> {
                 lhs: PreHirLValue::Var(name.clone()),
                 rhs,
             };
-            let mut pieces =
-                self.ssa_definition_piece_stmts(self.lowering_block_index(block), op_idx, &name);
+            let block_idx = self.lowering_block_index(block);
+            let mut pieces = self.ssa_definition_piece_stmts(block_idx, op_idx, &name);
+            pieces.extend(self.call_argument_merge_copy(block_idx, op_idx, output, &name));
             return Ok(Some(if pieces.is_empty() {
                 assignment
             } else {
@@ -1784,9 +1785,12 @@ impl<'a> PreviewBuilder<'a> {
         } else if let Some(name) = merged_read_claim.filter(|n| name_claim_is_safe(self, n)) {
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some((name, widen_to)) =
-            guarded_carried_name.filter(|(n, _)| name_claim_is_safe(self, n))
-        {
+        } else if let Some((name, widen_to)) = guarded_carried_name.filter(|(n, _)| {
+            name_claim_is_safe(self, n)
+                || block_idx_for_rhs.is_some_and(|bi| {
+                    self.is_variable_of_register_past_guarded_call(bi, op_idx, output, n)
+                })
+        }) {
             guarded_join_widen_to = widen_to;
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
@@ -2015,9 +2019,57 @@ impl<'a> PreviewBuilder<'a> {
         // are never observed (`guarded_write_observed_only_at_its_own_width`),
         // but the variable is declared wider and a bare signed source would
         // sign-extend into it where the machine zero-extends, changing the
-        // value of the variable itself.
-        let rhs = match guarded_join_widen_to {
-            Some(bytes) if bytes > output.size => {
+        // value of the variable itself. One whose upper bytes are observed is
+        // written into its own lane instead (`cmovg dx, ax` keeps bits 16..63
+        // of `rdx`).
+        let kept_bits = if guarded_join_widen_to.is_none() {
+            self.guarded_write_lane_of_wider_variable(block, op_idx, output, &lhs_name, &rhs)
+        } else {
+            None
+        };
+        let rhs = match (kept_bits, guarded_join_widen_to) {
+            (Some((wide_bytes, shift)), _) => {
+                let unsigned = |bytes: u32| NirType::Int {
+                    bits: bytes * 8,
+                    signed: false,
+                };
+                let wide_ty = unsigned(wide_bytes);
+                let mask = |bytes: u32| u64::MAX >> (64 - bytes * 8);
+                let keep_mask = mask(wide_bytes) & !(mask(output.size) << shift);
+                let cleared = PreHirExpr::Binary {
+                    op: PreHirBinaryOp::And,
+                    lhs: Box::new(PreHirExpr::Cast {
+                        ty: wide_ty.clone(),
+                        expr: Box::new(PreHirExpr::Var(lhs_name.clone())),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(keep_mask as i64, wide_ty.clone())),
+                    ty: wide_ty.clone(),
+                };
+                let widened = PreHirExpr::Cast {
+                    ty: wide_ty.clone(),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: unsigned(output.size),
+                        expr: Box::new(rhs),
+                    }),
+                };
+                let inserted = if shift == 0 {
+                    widened
+                } else {
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Shl,
+                        lhs: Box::new(widened),
+                        rhs: Box::new(PreHirExpr::Const(i64::from(shift), wide_ty.clone())),
+                        ty: wide_ty.clone(),
+                    }
+                };
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Or,
+                    lhs: Box::new(cleared),
+                    rhs: Box::new(inserted),
+                    ty: wide_ty,
+                }
+            }
+            (None, Some(bytes)) if bytes > output.size => {
                 let unsigned = |bytes: u32| NirType::Int {
                     bits: bytes * 8,
                     signed: false,
@@ -2334,6 +2386,10 @@ mod cmov_default_join_tests;
 mod cmov_merge_select_tests;
 #[cfg(test)]
 mod fcs_host_tests;
+#[cfg(test)]
+mod fcs_loop_tests;
+#[cfg(test)]
+mod fcs_only_tests;
 #[cfg(test)]
 mod fcs_switch_tests;
 #[cfg(test)]

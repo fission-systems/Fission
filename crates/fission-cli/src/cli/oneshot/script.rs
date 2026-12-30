@@ -31,6 +31,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             script,
             json,
             emulator,
+            relations,
             record_interval,
             timeout_ms,
             max_ops,
@@ -56,6 +57,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
                 );
             }
 
+            crate::cli::unpack::refuse_model_file(&binary)?;
             let binary_data = fs::read(&binary)
                 .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("failed to read binary `{}`", binary.display()))?;
@@ -103,6 +105,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
                 fission_script::ScriptOptions {
                     machine: emulator,
                     record_interval,
+                    static_relations: relations,
                 },
             );
 

@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub mod analyzers;
 pub mod code_mode;
 pub mod coff;
+pub mod companions;
 pub mod containers;
 pub mod cpool;
 pub mod demangle;
@@ -19,6 +20,7 @@ pub mod function_view;
 pub mod gcc_lsda;
 pub mod identity;
 pub mod macho;
+mod model;
 pub mod packers;
 pub mod pdb_registers;
 pub mod pdb_sidecar;
@@ -28,6 +30,8 @@ pub mod reader;
 pub mod strings;
 pub mod types;
 pub use analyzers::{cpp, golang, rust};
+pub use fission_model::ModelFormat;
+pub use model::{model_format_of_file, model_refusal, reject_model_file};
 pub use types::*;
 
 impl LoadedBinary {
@@ -37,9 +41,13 @@ impl LoadedBinary {
     /// truncated while loaded raises SIGBUS on the next read past its new end,
     /// and one rewritten in place changes bytes under a live `&[u8]`. The
     /// loaded binary keeps working on the copy it read.
+    ///
+    /// A model file is refused by [`reject_model_file`] without being read
+    /// whole.
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path_ref = path.as_ref();
         let path_str = path_ref.to_string_lossy().to_string();
+        reject_model_file(path_ref)?;
         Self::from_bytes(std::fs::read(path_ref)?, path_str)
     }
 

@@ -19,7 +19,7 @@
 //! `cargo nextest` alone.
 
 use serde_json::{Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const A64: &str = "crates/fission-sleigh/fixtures/a64_csel_select.so";
@@ -43,6 +43,7 @@ const COVERED: &[&str] = &[
     "api",
     "call",
     "compile",
+    "decomp-dir",
     "evidence",
     "fuzz",
     "identify",
@@ -50,6 +51,7 @@ const COVERED: &[&str] = &[
     "languages",
     "leads",
     "list",
+    "model",
     "nir-stats",
     "patch",
     "pcode-stages",
@@ -440,6 +442,86 @@ fn list_discovered_functions_allow_unknown_metadata() {
             .any(|row| row["origin"].is_null() && row["kind"].is_null()),
         "fixture should cover discovered rows with unknown metadata: {rows:?}"
     );
+}
+
+/// A GGUF v3 header with one metadata string and two one-byte tensors that
+/// share their data, which the report lists a finding for.
+fn gguf() -> Vec<u8> {
+    fn string(bytes: &mut Vec<u8>, value: &str) {
+        bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+
+    let mut bytes = b"GGUF".to_vec();
+    bytes.extend_from_slice(&3u32.to_le_bytes());
+    bytes.extend_from_slice(&2u64.to_le_bytes());
+    bytes.extend_from_slice(&1u64.to_le_bytes());
+    string(&mut bytes, "general.name");
+    bytes.extend_from_slice(&8u32.to_le_bytes());
+    string(&mut bytes, "tiny");
+    for name in ["a", "b"] {
+        string(&mut bytes, name);
+        bytes.extend_from_slice(&1u32.to_le_bytes()); // dimensions
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&24u32.to_le_bytes()); // I8
+        bytes.extend_from_slice(&0u64.to_le_bytes()); // offset
+    }
+    bytes.resize(bytes.len().div_ceil(32) * 32 + 32, 0);
+    bytes
+}
+
+#[test]
+fn model() {
+    let scratch = Scratch::new("model");
+    let write = |name: &str, bytes: &[u8]| {
+        let path = scratch.path(name);
+        std::fs::write(&path, bytes).expect("write the input");
+        path
+    };
+    let overlapping = write("overlapping.gguf", &gguf());
+    let report = check("model", &["model", &overlapping, "--json"]);
+    assert!(report["findings"]["total"].as_u64() > Some(0), "{report}");
+    assert!(report["findings"]["items"][0]["location"]["offset"].is_u64());
+    assert!(report["container"]["alignment"].is_u64());
+    assert_eq!(report["tensors"]["total"], 2);
+
+    // Incomplete coverage and an empty container.
+    let pickle = write("p.pkl", b"\x80\x04cos\nsystem\n(S'x'\ntR.");
+    let report = check("model", &["model", &pickle, "--json"]);
+    assert_eq!(report["coverage"]["state"], "incomplete", "{report}");
+
+    let header = br#"{"a":{"dtype":"U8","shape":[4],"data_offsets":[0,4]}}"#;
+    let mut safetensors = (header.len() as u64).to_le_bytes().to_vec();
+    safetensors.extend_from_slice(header);
+    safetensors.extend_from_slice(&[0; 4]);
+    let safetensors = write("x.safetensors", &safetensors);
+    let report = check("model", &["model", &safetensors, "--json"]);
+    assert_eq!(report["tensors"]["items"][0]["offset"], 0, "{report}");
+
+    // `info` has its own shape for a model file.
+    let info = check("info", &["info", &overlapping, "--json"]);
+    assert_eq!(info["format"], "gguf", "{info}");
+    // ... and the schema does not take that shape without its summary.
+    let mut broken = info.clone();
+    broken.as_object_mut().expect("an object").remove("summary");
+    assert!(!is_valid(&committed_schema("info"), &broken));
+}
+
+#[test]
+fn decomp_dir() {
+    let scratch = Scratch::new("decomp-dir");
+    let input = scratch.path("in");
+    std::fs::create_dir_all(&input).expect("create the input folder");
+    std::fs::copy(
+        repo_root().join(STATIC_STRIPPED),
+        Path::new(&input).join("program"),
+    )
+    .expect("copy the program");
+    std::fs::write(Path::new(&input).join("notes.txt"), "text\n").expect("write a text file");
+    let out = scratch.path("out");
+    let run = check("decomp-dir", &["decomp-dir", &input, "-o", &out, "--json"]);
+    assert_eq!(run["results"][0]["path"], "program");
+    assert_eq!(run["skipped"][0]["path"], "notes.txt");
 }
 
 #[test]

@@ -13,6 +13,8 @@ pub type Result<T> = std::result::Result<T, FissionError>;
 pub enum FissionError {
     /// Binary loading/parsing errors
     Loader(String),
+    /// The input is a model file, which is never loaded as a program
+    InputIsModel(String),
     /// Decompilation errors
     Decompiler(String),
     /// Disassembly errors
@@ -39,6 +41,7 @@ impl fmt::Display for FissionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FissionError::Loader(msg) => write!(f, "Loader error: {}", msg),
+            FissionError::InputIsModel(msg) => f.write_str(msg),
             FissionError::Decompiler(msg) => write!(f, "Decompiler error: {}", msg),
             FissionError::Disassembler(msg) => write!(f, "Disassembler error: {}", msg),
             FissionError::Analysis(msg) => write!(f, "Analysis error: {}", msg),

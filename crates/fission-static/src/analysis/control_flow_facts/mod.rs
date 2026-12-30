@@ -20,7 +20,12 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::noreturn::no_return_functions_reusing;
-use crate::analysis::xrefs::{Xref, XrefType, visit_code_flow_xrefs_reusing};
+use crate::analysis::xref_coverage::XrefLayerCoverage;
+use crate::analysis::xrefs::address_taken::reference_scan_sees_every_address_formation;
+use crate::analysis::xrefs::{
+    CollectedReferences, Xref, XrefDatabase, XrefType, visit_code_flow_xrefs_collecting,
+    visit_code_flow_xrefs_reusing,
+};
 
 pub use decode_context::{
     decode_memory_context_for, function_control_flow_facts_batch, function_max_bytes,
@@ -54,6 +59,8 @@ pub struct FunctionControlFlowFacts {
 struct CachedControlFlowFacts {
     facts: ControlFlowFacts,
     storage: fission_loader::loader::LoadedBinaryStorageToken,
+    /// What the assembling sweep kept for [`reference_index`], until taken.
+    references: Mutex<Option<CollectedReferences>>,
 }
 
 static FACTS_CACHE: OnceLock<
@@ -131,6 +138,37 @@ pub fn control_flow_facts_for(binary: &LoadedBinary) -> ControlFlowFacts {
     with_control_flow_facts(binary, |view| view.facts.clone())
 }
 
+/// The full cross-reference index of `binary` and what it covers: what
+/// [`XrefDatabase::build_from_binary_with_coverage`] returns.
+///
+/// The index and the control-flow facts read the same decode of every
+/// executable byte, one of the largest costs of a first single-function
+/// decompile. Where the reference scan can prove something about the image,
+/// the sweep that assembles the facts keeps what the index reads, and this
+/// takes it instead of decoding the code again.
+pub fn reference_index(binary: &LoadedBinary) -> (XrefDatabase, XrefLayerCoverage) {
+    match take_references(binary) {
+        Some(collected) => XrefDatabase::from_collected(binary, collected),
+        None => XrefDatabase::build_from_binary_with_coverage(binary),
+    }
+}
+
+/// The kept references, handed out once and only for the program state they
+/// were read from: the slot's key does not see every field the index reads.
+fn take_references(binary: &LoadedBinary) -> Option<CollectedReferences> {
+    let hash = facts_cache_key(binary);
+    let slot = facts_cache()
+        .lock()
+        .expect("control-flow facts cache poisoned")
+        .get(&hash)
+        .cloned()?;
+    let cached = slot.get()?;
+    if !cached.storage.matches(binary) {
+        return None;
+    }
+    cached.references.lock().ok()?.take()
+}
+
 /// Project immutable cached facts while retaining their initialization slot.
 fn with_control_flow_facts<R>(
     binary: &LoadedBinary,
@@ -156,9 +194,16 @@ fn with_control_flow_facts<R>(
 
     let cached = slot.get_or_init(|| {
         let storage = binary.storage_token();
+        let mut references = None;
+        let facts = assemble_or_restore(
+            fission_core::analysis_cache::active(),
+            binary,
+            &mut references,
+        );
         CachedControlFlowFacts {
-            facts: assemble_or_restore(fission_core::analysis_cache::active(), binary),
+            facts,
             storage,
+            references: Mutex::new(references),
         }
     });
     project(AssembledControlFlowFacts {
@@ -171,10 +216,12 @@ fn with_control_flow_facts<R>(
 const PERSISTED: (&str, u32) = ("control-flow-facts", 1);
 
 /// The facts for `binary`: read from `store` when it holds them for this
-/// exact program state, assembled (and then stored) otherwise.
+/// exact program state, assembled (and then stored) otherwise. Restored facts
+/// need no sweep, so they leave `references` empty.
 fn assemble_or_restore(
     store: Option<std::sync::Arc<fission_core::analysis_cache::Store>>,
     binary: &LoadedBinary,
+    references: &mut Option<CollectedReferences>,
 ) -> ControlFlowFacts {
     let entry = store.and_then(|store| {
         crate::analysis::persisted::slot_in(store, binary, PERSISTED.0, PERSISTED.1)
@@ -188,7 +235,8 @@ fn assemble_or_restore(
     let frontend = binary
         .load_spec()
         .and_then(|load_spec| RuntimeSleighFrontend::new_for_load_spec(load_spec).ok());
-    let facts = ControlFlowFacts::assemble(binary, frontend.as_ref());
+    let (facts, collected) = ControlFlowFacts::assemble_with_references(binary, frontend.as_ref());
+    *references = collected;
     if let Some(entry) = &entry {
         entry.store(|out| facts.encode(out));
     }
@@ -232,6 +280,15 @@ impl ControlFlowFacts {
     }
 
     pub fn assemble(binary: &LoadedBinary, frontend: Option<&RuntimeSleighFrontend>) -> Self {
+        Self::assemble_with_references(binary, frontend).0
+    }
+
+    /// [`Self::assemble`], with what its code sweep read for
+    /// [`reference_index`] where the image is one that index is asked of.
+    fn assemble_with_references(
+        binary: &LoadedBinary,
+        frontend: Option<&RuntimeSleighFrontend>,
+    ) -> (Self, Option<CollectedReferences>) {
         let lsda_landing_pads = collect_lsda_landing_pads(binary);
         let mut label_leaders = collect_label_leaders(binary);
         label_leaders.extend(lsda_landing_pads.iter().copied());
@@ -240,6 +297,7 @@ impl ControlFlowFacts {
 
         let mut flow_edges = collect_lsda_edges(binary);
         let mut noreturn_callsites = BTreeSet::new();
+        let mut references = None;
 
         if let Some(frontend) = frontend {
             let ghidra_format = binary_format_to_ghidra_format(&binary.format);
@@ -280,20 +338,30 @@ impl ControlFlowFacts {
                 }
                 XrefType::Data | XrefType::DataRead | XrefType::DataWrite => {}
             };
-            visit_code_flow_xrefs_reusing(binary, frontend, Some(&reuse), visit);
+            if reference_scan_sees_every_address_formation(binary) {
+                references = Some(visit_code_flow_xrefs_collecting(
+                    binary,
+                    frontend,
+                    Some(&reuse),
+                    visit,
+                ));
+            } else {
+                visit_code_flow_xrefs_reusing(binary, frontend, Some(&reuse), visit);
+            }
         }
 
         flow_edges.sort_unstable();
         flow_edges.dedup();
 
-        Self {
+        let facts = Self {
             label_leaders: label_leaders.into_iter().collect(),
             flow_edges,
             indirect_targets: indirect_targets.into_iter().collect(),
             noreturn_callsites: noreturn_callsites.into_iter().collect(),
             function_extents,
             lsda_landing_pads: lsda_landing_pads.into_iter().collect(),
-        }
+        };
+        (facts, references)
     }
 
     pub fn decode_context_for(
@@ -544,6 +612,7 @@ impl<'a> FlowFactSlices<'a> {
             flow_edges,
             noreturn_callsites,
             noreturn_targets: noreturn_targets_for(binary),
+            noreturn_syscall: noreturn_syscall_for(binary),
             mapped_data: binary.mapped_data_in_range(entry_address, limit_addr),
             additional_decode_entries,
             readonly_windows: readonly_windows_for(binary),
@@ -681,6 +750,31 @@ struct CachedNoReturnTargets {
 
 static NORETURN_TARGETS_CACHE: OnceLock<Mutex<LruCache<String, CachedNoReturnTargets>>> =
     OnceLock::new();
+
+/// The system calls that never return on the operating system `binary` is
+/// for, or `None` where that is not known.
+///
+/// The numbers are the operating system's own: 60 and 231 end the thread or
+/// process on x86-64 Linux, and return on the BSDs, whose programs are ELF
+/// images too.
+fn noreturn_syscall_for(
+    binary: &LoadedBinary,
+) -> Option<fission_sleigh::runtime::NoreturnSyscallSpec> {
+    let is_x86_64 = binary
+        .load_spec()?
+        .pair
+        .language_id
+        .0
+        .starts_with("x86:LE:64:");
+    if !is_x86_64 || !fission_knowledge::elf_is_linux_program(binary.inner().data.as_slice()) {
+        return None;
+    }
+    Some(fission_sleigh::runtime::NoreturnSyscallSpec {
+        nr_reg_offset: 0x0, // RAX in x86-64 SLEIGH register space
+        nr_reg_size: 8,
+        numbers: vec![60, 231], // exit, exit_group
+    })
+}
 
 /// The entries [`no_return_functions_for`](crate::analysis::noreturn::no_return_functions_for)
 /// finds, ascending, shared so that one decode context per function costs no
@@ -1032,7 +1126,7 @@ mod tests {
         let label = "persisted-facts-fixture";
         let (_dir, store) = temp_store();
         let first = seed_fixture(label);
-        let assembled = assemble_or_restore(Some(store.clone()), &first);
+        let assembled = assemble_or_restore(Some(store.clone()), &first, &mut None);
         let frontend = first
             .load_spec()
             .and_then(|load_spec| RuntimeSleighFrontend::new_for_load_spec(load_spec).ok());
@@ -1054,7 +1148,7 @@ mod tests {
         // A fresh load of the same program, as another process holds it.
         let second = seed_fixture(label);
         assert_eq!(
-            assemble_or_restore(Some(store.clone()), &second),
+            assemble_or_restore(Some(store.clone()), &second, &mut None),
             planted,
             "read from the store, not assembled"
         );
@@ -1068,12 +1162,15 @@ mod tests {
             ..Default::default()
         });
         grown.rebuild_function_indices();
-        let fresh = assemble_or_restore(Some(store.clone()), &grown);
+        let fresh = assemble_or_restore(Some(store.clone()), &grown, &mut None);
         assert!(!fresh.label_leaders.contains(&0xdead_0000));
         assert!(fresh.function_extents.contains_key(&0x401010));
 
         // No store: assembled every time, and equal to the first assembly.
-        assert_eq!(assemble_or_restore(None, &seed_fixture(label)), assembled);
+        assert_eq!(
+            assemble_or_restore(None, &seed_fixture(label), &mut None),
+            assembled
+        );
     }
 
     #[test]

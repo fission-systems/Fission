@@ -316,6 +316,7 @@ impl Emulator {
             decode_context,
             context_commit_overrides: std::collections::BTreeMap::new(),
             flowing_context: None,
+            isa_mode_committed: false,
             cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
             image_info: None,
             pe_image_info: None,
@@ -474,6 +475,14 @@ impl Emulator {
         if self.arch.fixed_stack_reset().is_none() {
             crate::os::linux::image_info::apply_stack_pointer(self, &info)?;
         }
+        if let Some(toc) = info.entry_toc {
+            self.write_register_u64("r2", toc)?;
+        }
+        // Linux starts an Alpha process with the FPCR dynamic rounding mode
+        // (bits 59:58) set to round-to-nearest; `/D` instructions read it.
+        if self.arch.name.starts_with("21264:") {
+            self.write_register_u64("FPCR", 2 << 58)?;
+        }
         self.state.page_map.brk = info.brk;
         self.state.page_map.brk_base = info.brk;
         // Heap bump starts at program break.
@@ -566,6 +575,11 @@ impl Emulator {
         let Some(wanted) = self.sleigh.isa_mode_override(raw != 0) else {
             return;
         };
+        // The committed mode supersedes whatever an earlier `globalset` left
+        // flowing (a static `blx` into the other instruction set), even when
+        // `decode_context` already holds the wanted value.
+        self.drop_flowing_isa_mode();
+        self.isa_mode_committed = true;
         if self.decode_context == Some(wanted) {
             return;
         }
@@ -576,6 +590,15 @@ impl Emulator {
         );
         self.decode_context = Some(wanted);
         self.block_cache.flush_all();
+    }
+
+    /// Remove the ISA-mode bits from the flowing decode context.
+    pub(super) fn drop_flowing_isa_mode(&mut self) {
+        if let Some(fields) = self.sleigh.isa_mode_override(true) {
+            self.flowing_context = self
+                .flowing_context
+                .and_then(|flowing| flowing.without_fields(fields));
+        }
     }
 
     pub fn apply_windows_image(

@@ -7,6 +7,9 @@
 //!   (same-key storms, unrelated keys, unwinding owners, eviction,
 //!   cancellation, nested Rayon), issue #1289.
 //! - `incomplete_lift`: a decompile that dropped instructions says so.
+//! - `noreturn_syscall`: a direct `exit` system call ends a Linux function and
+//!   no other system's.
 
 mod concurrency;
 mod incomplete_lift;
+mod noreturn_syscall;

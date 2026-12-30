@@ -6,6 +6,7 @@
 
 use fission_midend_core::ir::NirBindingOrigin;
 use fission_midend_normalize::pipeline::normalize_expr;
+use fission_midend_normalize::recovery::join_coalescing_pass;
 use fission_midend_normalize::{
     apply_rule_normalization, normalize_function_body, normalize_stmt, propagate_copies_in_runs,
 };
@@ -202,6 +203,45 @@ fn make_body(stmt_count: usize) -> Vec<PreHirStmt> {
     body
 }
 
+/// `depth` joins nested one inside the next, the shape a structured body of a
+/// huge function has: each `if` assigns `a_i` in one arm and `b_i` in the
+/// other, holds the next join in its else-arm, and reads `b_i` after it.
+fn make_join_function(depth: usize) -> PreHirFunction {
+    let ty = int_ty();
+    let assign = |name: String| PreHirStmt::Assign {
+        lhs: PreHirLValue::Var(name),
+        rhs: PreHirExpr::Var("seed".to_string()),
+        origin: StmtOrigin::NONE,
+    };
+    let mut inner: Vec<PreHirStmt> = Vec::new();
+    for i in (0..depth).rev() {
+        let mut else_body = vec![assign(format!("b_{i}"))];
+        // The join variable is written last, after the nested join.
+        else_body.splice(0..0, inner);
+        inner = vec![
+            PreHirStmt::If {
+                cond: PreHirExpr::Var("seed".to_string()),
+                then_body: Rc::new(vec![assign(format!("a_{i}"))]),
+                else_body: Rc::new(else_body),
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::Expr(PreHirExpr::Var(format!("b_{i}")), StmtOrigin::NONE),
+        ];
+    }
+    let mut func = make_function(inner);
+    func.locals = (0..depth)
+        .flat_map(|i| [format!("a_{i}"), format!("b_{i}")])
+        .map(|name| PreHirBinding {
+            name,
+            ty: ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        })
+        .collect();
+    func
+}
+
 fn make_function(body: Vec<PreHirStmt>) -> PreHirFunction {
     PreHirFunction {
         name: "bench".to_string(),
@@ -341,6 +381,21 @@ fn main() {
             let mut work = scaled_body.clone();
             normalize_function_body(black_box(&mut work));
             black_box(work.len());
+        });
+    }
+
+    // Includes the clone of the input, which is linear in `depth`.
+    for &depth in &[64usize, 256, 1024] {
+        let func = make_join_function(depth);
+        let name = format!("scaling_join_coalescing_n{depth}");
+        let iters = match depth {
+            64 => 500,
+            256 => 100,
+            _ => 20,
+        };
+        measure(&name, iters, || {
+            let mut work = func.clone();
+            black_box(join_coalescing_pass(black_box(&mut work)));
         });
     }
 

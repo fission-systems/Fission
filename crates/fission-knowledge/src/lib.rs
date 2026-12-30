@@ -357,6 +357,60 @@ pub fn is_musl_loader_path(path: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
+/// Whether an ELF image is a program or shared library to read by Linux's
+/// system-call numbers.
+///
+/// [`elf_linux_os_with_evidence`] asks for positive evidence, which comes from
+/// a C library: a static program without one, the kind that makes its system
+/// calls itself, has none. Its OSABI is SYSV like that of other systems'
+/// programs, but those say whose they are, for their own kernel to accept
+/// them. So this is `true` for OSABI SYSV or Linux unless a note
+/// (`PT_NOTE`) names another system or the program interpreter
+/// (`PT_INTERP`) is not a Linux one.
+///
+/// An object file is never one: nothing brands it until it is linked. Nor is
+/// an image whose program headers or notes cannot be read.
+pub fn elf_is_linux_program(data: &[u8]) -> bool {
+    elf_program_is_linux(data).unwrap_or(false)
+}
+
+fn elf_program_is_linux(data: &[u8]) -> Option<bool> {
+    let little = elf_is_little_endian(data)?;
+    let is_program = matches!(read_elf_u16(data, 16, little)?, 2 | 3); // ET_EXEC, ET_DYN
+    if !is_program || !matches!(data[7], 0 | 3) {
+        return Some(false);
+    }
+    for segment in elf_segments(data)? {
+        let segment = segment?;
+        match segment.kind {
+            SEGMENT_INTERP if !is_linux_loader_path(segment.bytes(data)?) => return Some(false),
+            SEGMENT_NOTE => {
+                let align = if segment.align == 8 { 8 } else { 4 };
+                for note in elf_notes(segment.bytes(data)?, little, align) {
+                    if note?.names_another_os(little) {
+                        return Some(false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(true)
+}
+
+/// Whether `path` is a dynamic loader only Linux has: glibc's, musl's,
+/// uClibc's or Android's. A name other systems use too (`ld.so.1`) is not one.
+fn is_linux_loader_path(path: &[u8]) -> bool {
+    let end = path.iter().position(|&byte| byte == 0);
+    let path = &path[..end.unwrap_or(path.len())];
+    let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
+    is_musl_loader_path(path)
+        || matches!(name, b"linker" | b"linker64")
+        || [&b"ld-linux"[..], b"ld-uClibc", b"ld64-uClibc"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
 fn read_elf_u16(data: &[u8], offset: usize, little: bool) -> Option<u16> {
     let bytes: [u8; 2] = data.get(offset..offset.checked_add(2)?)?.try_into().ok()?;
     Some(if little {
@@ -384,63 +438,96 @@ fn read_elf_u64(data: &[u8], offset: usize, little: bool) -> Option<u64> {
     })
 }
 
-/// Recover the `PT_INTERP` program interpreter bytes from an ELF image, if
-/// well formed and present.
-fn elf_interpreter(data: &[u8]) -> Option<&[u8]> {
+/// `PT_INTERP`.
+const SEGMENT_INTERP: u32 = 3;
+/// `PT_NOTE`.
+const SEGMENT_NOTE: u32 = 4;
+
+/// The parts of a program header that locate a segment in the file.
+struct ElfSegment {
+    kind: u32,
+    offset: u64,
+    file_size: u64,
+    align: u64,
+}
+
+impl ElfSegment {
+    fn bytes<'a>(&self, data: &'a [u8]) -> Option<&'a [u8]> {
+        let start = usize::try_from(self.offset).ok()?;
+        data.get(start..start.checked_add(usize::try_from(self.file_size).ok()?)?)
+    }
+}
+
+/// Whether an ELF image is little-endian; `None` when it is not an ELF image.
+fn elf_is_little_endian(data: &[u8]) -> Option<bool> {
     if data.len() < 16 || &data[..4] != b"\x7fELF" {
         return None;
     }
-    let little = match data[5] {
-        1 => true,
-        2 => false,
+    match data[5] {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// The program headers of an ELF image, each `None` when it cannot be read.
+/// `None` when the image has no readable table.
+fn elf_segments(data: &[u8]) -> Option<impl Iterator<Item = Option<ElfSegment>> + '_> {
+    let little = elf_is_little_endian(data)?;
+    let is_64bit = match data[4] {
+        2 => true,
+        1 => false,
         _ => return None,
     };
-    let class = data[4];
-    let (phoff, phentsize, phnum, entry_size) = match class {
-        2 => (
+    let (phoff, phentsize, phnum, entry_size) = if is_64bit {
+        (
             read_elf_u64(data, 32, little)?,
             read_elf_u16(data, 54, little)?,
             read_elf_u16(data, 56, little)?,
             56usize,
-        ),
-        1 => (
+        )
+    } else {
+        (
             u64::from(read_elf_u32(data, 28, little)?),
             read_elf_u16(data, 42, little)?,
             read_elf_u16(data, 44, little)?,
             32usize,
-        ),
-        _ => return None,
+        )
     };
-    if phoff == 0 || phnum == 0 {
-        return None;
-    }
     let phentsize = usize::from(phentsize);
-    if phentsize < entry_size {
+    if phoff == 0 || phnum == 0 || phentsize < entry_size {
         return None;
     }
     let phoff = usize::try_from(phoff).ok()?;
-    for index in 0..usize::from(phnum) {
+    Some((0..usize::from(phnum)).map(move |index| {
         let offset = phoff.checked_add(index.checked_mul(phentsize)?)?;
         let entry = data.get(offset..offset.checked_add(entry_size)?)?;
-        if read_elf_u32(entry, 0, little)? != 3 {
-            continue;
-        }
-        let (p_offset, p_filesz) = match class {
-            2 => (
-                read_elf_u64(entry, 8, little)?,
-                read_elf_u64(entry, 32, little)?,
-            ),
-            _ => (
-                u64::from(read_elf_u32(entry, 4, little)?),
-                u64::from(read_elf_u32(entry, 16, little)?),
-            ),
+        let word = |at| read_elf_u32(entry, at, little).map(u64::from);
+        let wide = |at| read_elf_u64(entry, at, little);
+        let (offset, file_size, align) = if is_64bit {
+            (wide(8)?, wide(32)?, wide(48)?)
+        } else {
+            (word(4)?, word(16)?, word(28)?)
         };
-        let start = usize::try_from(p_offset).ok()?;
-        let size = usize::try_from(p_filesz).ok()?;
-        if size == 0 || size > 4096 {
-            return None;
+        Some(ElfSegment {
+            kind: read_elf_u32(entry, 0, little)?,
+            offset,
+            file_size,
+            align,
+        })
+    }))
+}
+
+/// Recover the `PT_INTERP` program interpreter bytes from an ELF image, if
+/// well formed and present.
+fn elf_interpreter(data: &[u8]) -> Option<&[u8]> {
+    for segment in elf_segments(data)? {
+        let segment = segment?;
+        if segment.kind == SEGMENT_INTERP {
+            return (1..=4096)
+                .contains(&segment.file_size)
+                .then(|| segment.bytes(data))?;
         }
-        return data.get(start..start.checked_add(size)?);
     }
     None
 }
@@ -449,52 +536,65 @@ fn elf_has_musl_interpreter(data: &[u8]) -> bool {
     elf_interpreter(data).is_some_and(is_musl_loader_path)
 }
 
-fn read_note_u32(note: &[u8], offset: usize, little: bool) -> Option<u32> {
-    read_elf_u32(note, offset, little)
+struct ElfNote<'a> {
+    /// The owner, without its terminating NUL.
+    owner: &'a [u8],
+    kind: u32,
+    desc: &'a [u8],
+}
+
+/// The notes in a note section or segment whose entries are padded to `align`
+/// bytes. A note that does not fit is `None` and ends the walk.
+fn elf_notes(
+    mut bytes: &[u8],
+    little: bool,
+    align: usize,
+) -> impl Iterator<Item = Option<ElfNote<'_>>> {
+    std::iter::from_fn(move || {
+        if bytes.len() < 12 {
+            return None;
+        }
+        let note = read_elf_note(bytes, little, align);
+        bytes = note.as_ref().map_or(&[], |(_, rest)| *rest);
+        Some(note.map(|(note, _)| note))
+    })
+}
+
+fn read_elf_note(bytes: &[u8], little: bool, align: usize) -> Option<(ElfNote<'_>, &[u8])> {
+    let word = |at| read_elf_u32(bytes, at, little).and_then(|word| usize::try_from(word).ok());
+    let name = bytes.get(12..word(0)?.checked_add(12)?)?;
+    let desc_start = (12 + name.len()).checked_next_multiple_of(align)?;
+    let desc_end = desc_start.checked_add(word(4)?)?;
+    let note = ElfNote {
+        owner: name.strip_suffix(b"\0").unwrap_or(name),
+        kind: read_elf_u32(bytes, 8, little)?,
+        desc: bytes.get(desc_start..desc_end)?,
+    };
+    // The padding after the last note may be left out.
+    let next = desc_end.checked_next_multiple_of(align)?;
+    Some((note, bytes.get(next..).unwrap_or(&[])))
+}
+
+impl ElfNote<'_> {
+    /// The operating system a GNU ABI tag names: 0 is Linux.
+    fn gnu_abi_os(&self, little: bool) -> Option<u32> {
+        (self.owner == b"GNU" && self.kind == 1).then(|| read_elf_u32(self.desc, 0, little))?
+    }
+
+    /// Whether this is the note by which an operating system other than Linux
+    /// recognizes its own programs.
+    fn names_another_os(&self, little: bool) -> bool {
+        self.owner.ends_with(b"BSD")
+            || matches!(self.owner, b"DragonFly" | b"Minix" | b"QNX")
+            || self.gnu_abi_os(little).is_some_and(|os| os != 0)
+    }
 }
 
 fn note_contains_gnu_linux_abi(note: &[u8], little: bool) -> bool {
-    let mut offset = 0usize;
-    while offset.checked_add(12).is_some_and(|end| end <= note.len()) {
-        let Some(namesz) = read_note_u32(note, offset, little) else {
-            return false;
-        };
-        let Some(descsz) = read_note_u32(note, offset + 4, little) else {
-            return false;
-        };
-        let Some(note_type) = read_note_u32(note, offset + 8, little) else {
-            return false;
-        };
-        let (Ok(namesz), Ok(descsz)) = (usize::try_from(namesz), usize::try_from(descsz)) else {
-            return false;
-        };
-        let name_start = offset + 12;
-        let Some(name_end) = name_start.checked_add(namesz) else {
-            return false;
-        };
-        let Some(name) = note.get(name_start..name_end) else {
-            return false;
-        };
-        let aligned_name = (namesz + 3) & !3;
-        let Some(desc_start) = name_start.checked_add(aligned_name) else {
-            return false;
-        };
-        if note_type == 1 && (name == b"GNU\0" || name == b"GNU") && descsz >= 4 {
-            if let Some(os) = read_note_u32(note, desc_start, little) {
-                return os == 0;
-            }
-            return false;
-        }
-        let aligned_desc = (descsz + 3) & !3;
-        let Some(next) = desc_start.checked_add(aligned_desc) else {
-            return false;
-        };
-        if next <= offset {
-            return false;
-        }
-        offset = next;
-    }
-    false
+    elf_notes(note, little, 4)
+        .map_while(|note| note)
+        .find_map(|note| note.gnu_abi_os(little))
+        == Some(0)
 }
 
 /// Map a detected source-language marker to the canonical FKB applicability

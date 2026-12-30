@@ -318,27 +318,32 @@ impl Cfg {
         self.pred.of(b)
     }
 
-    /// Reverse postorder from block 0, visiting a block's successors true-edge
-    /// first. Deterministic; one valid topological order of a loop-free graph.
-    /// Blocks that only a later entry reaches are not in it.
+    /// Reverse postorder of every block, visiting a block's successors true-edge
+    /// first, and the entries from the last one to block 0, which so comes first.
+    /// Deterministic; one valid topological order of a loop-free graph.
     pub fn rpo(&self) -> Vec<usize> {
         let mut seen = vec![false; self.n()];
         let mut post = Vec::with_capacity(self.n());
-        // The way down from block 0: each block with the next slot to follow.
-        let mut path = vec![(0, 0)];
-        seen[0] = true;
-        while let Some((b, slot)) = path.last_mut() {
-            let edge = Edge {
-                src: *b,
-                slot: *slot,
-            };
-            *slot += 1;
-            match self.edge_target(edge) {
-                Some(x) if !std::mem::replace(&mut seen[x], true) => path.push((x, 0)),
-                Some(_) => {}
-                None => {
-                    post.push(edge.src);
-                    path.pop();
+        for &entry in self.entries.iter().rev() {
+            if std::mem::replace(&mut seen[entry], true) {
+                continue;
+            }
+            // The way down from the entry: each block with the next slot to
+            // follow.
+            let mut path = vec![(entry, 0)];
+            while let Some((b, slot)) = path.last_mut() {
+                let edge = Edge {
+                    src: *b,
+                    slot: *slot,
+                };
+                *slot += 1;
+                match self.edge_target(edge) {
+                    Some(x) if !std::mem::replace(&mut seen[x], true) => path.push((x, 0)),
+                    Some(_) => {}
+                    None => {
+                        post.push(edge.src);
+                        path.pop();
+                    }
                 }
             }
         }
