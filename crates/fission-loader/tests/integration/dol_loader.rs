@@ -171,16 +171,20 @@ fn a_text_file_is_not_routed_to_the_dol_loader() {
     assert!(LoaderPipeline::route(&text).is_err());
 }
 
-/// An ATmega328P flash image starts with `jmp` vectors, whose words have the
-/// shape of DOL text offsets far past the end of the file.
+/// An ATmega2560's 57 `jmp` vectors end at 0xe4, so zeroed program memory
+/// after them looks like DOL header padding, and the vector words look like DOL
+/// text sections far past the end of the file. `avr-gcc` lays a zeroed
+/// `PROGMEM` table out this way.
 #[test]
 fn an_avr_jmp_vector_table_is_not_a_dol() {
-    let mut avr = [0x0c, 0x94, 0x34, 0x00].to_vec();
-    for _ in 0..63 {
-        avr.extend_from_slice(&[0x0c, 0x94, 0x48, 0x00]);
+    // `jmp __init`, then 56 `jmp __bad_interrupt`, as byte addresses 0x124 and 0x13c.
+    let mut avr = [0x0c, 0x94, 0x92, 0x00].to_vec();
+    for _ in 0..56 {
+        avr.extend_from_slice(&[0x0c, 0x94, 0x9e, 0x00]);
     }
-    avr.resize(0x400, 0);
+    avr.resize(0x124, 0);
+    avr.resize(0x160, 0xff);
     let binary = LoadedBinary::from_bytes(avr, "t.bin".to_string()).expect("AVR image loads");
     assert_eq!(binary.format, "AVR ROM");
-    assert_eq!(binary.entry_point, 0x68);
+    assert_eq!(binary.entry_point, 0x124);
 }

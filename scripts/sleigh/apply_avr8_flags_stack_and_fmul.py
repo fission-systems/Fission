@@ -154,13 +154,13 @@ STS_SPECIAL = """:sts SPL,RdFull                  is phase=1 & ophi7=0x49 & oplo
 """
 
 
-def rewrite(text):
-    if MARK in text:
-        return text
-
+def return_address_order(text):
     # Return address byte order.
     text = between(text, '@if PCBYTESIZE == "2"\nmacro pushPC(val) {', "macro push8(val) {", STACK)
+    return text
 
+
+def half_carry(text):
     # Half-carry.
     text = replace(text, "# .slaspec shortcoming: Hflag isn't computed for most results\nmacro setSflag() {", HFLAG)
     text = replace(
@@ -204,17 +204,26 @@ def rewrite(text):
         "	RdFull = -RdFull;\n	$(Vflag) = (RdFull == 0x80);\n",
         "	$(Hflag) = ((RdFull & 0x0f) != 0);\n	RdFull = -RdFull;\n	$(Vflag) = (RdFull == 0x80);\n",
     )
+    return text
 
+
+def adiw_overflow(text):
     # ADIW overflow.
     text = replace(text, "	$(Vflag) = scarry(Rdw2,zext(K6));\n", "	$(Vflag) = scarry(pre,zext(K6));\n")
+    return text
 
+
+def special_data_addresses(text):
     # SPL, SPH and SREG by data address.
     text = replace(text, "# mem space should really be the default", DATA_DEFINES + "# mem space should really be the default")
     lds = ":lds RdFull,next16memPtrVal1     is"
     text = replace(text, lds, LDS_SPECIAL + lds)
     sts = ":sts next16memPtrVal1,RdFull     is"
     text = replace(text, sts, STS_SPECIAL + sts)
+    return text
 
+
+def fractional_multiplies(text):
     # Fractional multiplies.
     text = between(
         text,
@@ -222,7 +231,10 @@ def rewrite(text):
         ":icall                           is",
         FRACMUL,
     )
+    return text
 
+
+def codebyte_pointers(text):
     # Every pointer into `codebyte` is now 3 bytes, and `code` pointers stay PC-sized.
     text = replace(text, "macro push8(val) {", TOUCH + "macro push8(val) {")
     for indent in ("\t", "    "):
@@ -235,7 +247,10 @@ def rewrite(text):
     for old in ("ptr:$(PCBYTESIZE) = zext(Z);\n\ttouch", "ptr:$(PCBYTESIZE) = zext(Z);\n  touch"):
         text = text.replace(old, old.replace("$(PCBYTESIZE)", "3"))
     text = replace(text, "ptr:$(PCBYTESIZE) = zext(Z) << 1;", "ptr:3 = zext(Z) << 1;", 2)
+    return text
 
+
+def elpm_two_byte_pc(text):
     # ELPM with a 2-byte program counter.
     text = replace(
         text,
@@ -245,6 +260,22 @@ def rewrite(text):
     )
     text = replace(text, '@if PCBYTESIZE == "3"\n:elpm ', ":elpm ")
     text = replace(text, "	RAMPZ = ptr[16,8];\n}\n\n@endif\n", "	RAMPZ = ptr[16,8];\n}\n")
+    return text
+
+
+def rewrite(text):
+    if MARK in text:
+        return text
+    for fix in (
+        return_address_order,
+        half_carry,
+        adiw_overflow,
+        special_data_addresses,
+        fractional_multiplies,
+        codebyte_pointers,
+        elpm_two_byte_pc,
+    ):
+        text = fix(text)
     return text
 
 

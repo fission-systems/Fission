@@ -22,25 +22,31 @@ struct Machine {
 }
 
 impl Machine {
-    fn read_at(&self, space: u64, offset: u64, size: u32) -> u64 {
-        (0..u64::from(size.min(8))).fold(0, |value, i| {
-            let byte = self.bytes.get(&(space, offset + i)).copied().unwrap_or(0);
-            value | u64::from(byte) << (8 * i)
+    fn read(&self, node: &Varnode) -> u64 {
+        if node.is_constant {
+            return Width(node.size).mask(node.constant_val as u64);
+        }
+        (0..u64::from(node.size.min(8))).fold(0, |value, i| {
+            let at = (node.space_id, node.offset + i);
+            value | u64::from(self.bytes.get(&at).copied().unwrap_or(0)) << (8 * i)
         })
     }
 
-    fn write_at(&mut self, space: u64, offset: u64, size: u32, value: u64) {
-        for i in 0..u64::from(size.min(8)) {
-            self.bytes
-                .insert((space, offset + i), (value >> (8 * i)) as u8);
+    fn write(&mut self, node: &Varnode, value: u64) {
+        for i in 0..u64::from(node.size.min(8)) {
+            let at = (node.space_id, node.offset + i);
+            self.bytes.insert(at, (value >> (8 * i)) as u8);
         }
     }
 
-    fn read(&self, node: &Varnode) -> u64 {
-        if node.is_constant {
-            mask(node.constant_val as u64, node.size)
-        } else {
-            self.read_at(node.space_id, node.offset, node.size)
+    /// The varnode a `Load` or `Store` reaches.
+    fn pointee(&self, op: &PcodeOp, size: u32) -> Varnode {
+        Varnode {
+            space_id: op.inputs[0].constant_val as u64,
+            offset: self.read(&op.inputs[1]),
+            size,
+            is_constant: false,
+            constant_val: 0,
         }
     }
 
@@ -50,18 +56,18 @@ impl Machine {
         for op in ops {
             let input = |i: usize| self.read(&op.inputs[i]);
             let size = |i: usize| op.inputs[i].size;
-            let signed = |i: usize| sign_extend(input(i), size(i));
+            let signed = |i: usize| Width(size(i)).sign_extend(input(i));
             let value = match op.opcode {
                 Branch | CBranch | BranchInd | Call | CallInd | Return => return,
                 Store => {
-                    let space = op.inputs[0].constant_val as u64;
-                    let (address, value, width) = (input(1), input(2), size(2));
-                    self.write_at(space, address, width, value);
+                    let target = self.pointee(op, size(2));
+                    let value = input(2);
+                    self.write(&target, value);
                     continue;
                 }
                 Load => {
                     let width = op.output.as_ref().expect("load output").size;
-                    self.read_at(op.inputs[0].constant_val as u64, input(1), width)
+                    self.read(&self.pointee(op, width))
                 }
                 Copy | IntZExt => input(0),
                 IntSExt => signed(0) as u64,
@@ -82,39 +88,40 @@ impl Machine {
                 IntNotEqual => u64::from(input(0) != input(1)),
                 IntLess => u64::from(input(0) < input(1)),
                 IntSLess => u64::from(signed(0) < signed(1)),
-                IntCarry => u64::from(input(0) + input(1) > mask(u64::MAX, size(0))),
-                IntSCarry => u64::from(!fits(signed(0) + signed(1), size(0))),
-                IntSBorrow => u64::from(!fits(signed(0) - signed(1), size(0))),
+                IntCarry => u64::from(input(0) + input(1) > Width(size(0)).mask(u64::MAX)),
+                IntSCarry => u64::from(!Width(size(0)).fits(signed(0) + signed(1))),
+                IntSBorrow => u64::from(!Width(size(0)).fits(signed(0) - signed(1))),
                 SubPiece => input(0) >> (8 * input(1)),
                 Piece => input(0) << (8 * size(1)) | input(1),
                 other => panic!("unhandled p-code {other:?}"),
             };
-            let output = op.output.clone().expect("output");
-            self.write_at(
-                output.space_id,
-                output.offset,
-                output.size,
-                mask(value, output.size),
-            );
+            let output = op.output.as_ref().expect("output");
+            self.write(output, Width(output.size).mask(value));
         }
     }
 }
 
-fn mask(value: u64, size: u32) -> u64 {
-    if size >= 8 {
-        value
-    } else {
-        value & ((1 << (8 * size)) - 1)
+/// A varnode's size in bytes.
+#[derive(Clone, Copy)]
+struct Width(u32);
+
+impl Width {
+    fn mask(self, value: u64) -> u64 {
+        if self.0 >= 8 {
+            value
+        } else {
+            value & ((1 << (8 * self.0)) - 1)
+        }
     }
-}
 
-fn sign_extend(value: u64, size: u32) -> i64 {
-    let shift = 64 - 8 * size.min(8);
-    ((value << shift) as i64) >> shift
-}
+    fn sign_extend(self, value: u64) -> i64 {
+        let shift = 64 - 8 * self.0.min(8);
+        ((value << shift) as i64) >> shift
+    }
 
-fn fits(value: i64, size: u32) -> bool {
-    sign_extend(value as u64, size) == value
+    fn fits(self, value: i64) -> bool {
+        self.sign_extend(value as u64) == value
+    }
 }
 
 fn lift(language: &str, bytes: &[u8]) -> Vec<PcodeOp> {
@@ -129,8 +136,8 @@ fn lift(language: &str, bytes: &[u8]) -> Vec<PcodeOp> {
 /// The storage of registers and flags, read off the instructions that name them.
 struct Avr {
     machine: Machine,
-    /// The space and offset of r0; r`n` is `n` bytes on.
-    r0: (u64, u64),
+    /// r0, which is at data address 0.
+    r0: Varnode,
     /// C, Z, N, V, S, H, T, I in SREG bit order.
     flags: Vec<Varnode>,
     sp: Varnode,
@@ -140,7 +147,7 @@ impl Avr {
     fn new(language: &str) -> Self {
         // `mov r1,r0` names r0; `out 0x3d,r0` writes SPL; `bset n` writes flag n.
         let mov = lift(language, &[0x10, 0x2c]);
-        let r0 = (mov[0].inputs[0].space_id, mov[0].inputs[0].offset);
+        let r0 = mov[0].inputs[0].clone();
         let out = lift(language, &[0x0d, 0xbe]);
         let mut sp = out[0].output.clone().expect("SPL");
         sp.size = 2;
@@ -158,13 +165,20 @@ impl Avr {
         }
     }
 
+    /// `size` bytes of data memory at `address`.
+    fn data(&self, address: u64, size: u32) -> Varnode {
+        let mut node = self.r0.clone();
+        node.offset += address;
+        node.size = size;
+        node
+    }
+
     fn reg(&self, n: u64) -> u8 {
-        self.machine.read_at(self.r0.0, self.r0.1 + n, 1) as u8
+        self.machine.read(&self.data(n, 1)) as u8
     }
 
     fn set_reg(&mut self, n: u64, value: u8) {
-        self.machine
-            .write_at(self.r0.0, self.r0.1 + n, 1, u64::from(value));
+        self.machine.write(&self.data(n, 1), u64::from(value));
     }
 
     fn sreg(&self) -> u8 {
@@ -175,9 +189,8 @@ impl Avr {
 
     fn set_sreg(&mut self, value: u8) {
         for bit in 0..8 {
-            let flag = &self.flags[bit];
             self.machine
-                .write_at(flag.space_id, flag.offset, 1, u64::from(value >> bit & 1));
+                .write(&self.flags[bit], u64::from(value >> bit & 1));
         }
     }
 
@@ -186,8 +199,7 @@ impl Avr {
     }
 
     fn set_sp(&mut self, value: u64) {
-        let sp = self.sp.clone();
-        self.machine.write_at(sp.space_id, sp.offset, 2, value);
+        self.machine.write(&self.sp, value);
     }
 }
 
@@ -804,18 +816,18 @@ fn a_return_address_is_big_endian_in_data_memory() {
         // `call 0x2468` at byte 0x100 returns to word 0x82.
         avr.machine.run(&lift(language, &[0x0e, 0x94, 0x34, 0x12]));
         assert_eq!(avr.sp(), 0x08ff - width, "{language}");
-        let space = avr.r0.0;
         let pushed: Vec<u64> = (0..width)
-            .map(|i| avr.machine.read_at(space, 0x0900 - width + i, 1))
+            .map(|i| avr.machine.read(&avr.data(0x0900 - width + i, 1)))
             .collect();
         let mut expected = vec![0; width as usize];
         expected[width as usize - 1] = 0x82;
         assert_eq!(pushed, expected, "{language}");
 
         // A return address built by hand, `ret`: the low byte is at the top.
-        avr.machine.write_at(space, 0x0900 - width, width as u32, 0);
-        avr.machine.write_at(space, 0x08ff, 1, 0x34);
-        avr.machine.write_at(space, 0x08fe, 1, 0x12);
+        let slot = avr.data(0x0900 - width, width as u32);
+        avr.machine.write(&slot, 0);
+        avr.machine.write(&avr.data(0x08ff, 1), 0x34);
+        avr.machine.write(&avr.data(0x08fe, 1), 0x12);
         let ret = lift(language, &[0x08, 0x95]);
         avr.machine.run(&ret);
         let target = ret.last().expect("return").inputs[0].clone();
