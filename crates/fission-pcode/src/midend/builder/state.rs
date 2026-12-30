@@ -496,23 +496,10 @@ pub(crate) struct CallArgumentMergePlan {
     /// Writes emitted under a name of their own and copied into their
     /// group's variable right after.
     pub(crate) copied: std::collections::BTreeSet<(usize, usize)>,
-    /// Parameter variables a call read for a register whose entry value
-    /// merges there with writes, by the call's site and the parameter's slot:
-    /// the promise is that each of the writes is emitted under that variable.
-    pub(crate) parameter_merges: ParameterMergePromises,
-    /// The parameter merges a lowering broke: the call marks them instead.
-    pub(crate) refused_parameter_merges: std::collections::BTreeSet<(usize, usize, usize)>,
-    /// Whether some call may need such a promise at all.
-    pub(crate) has_parameter_merges: bool,
     /// Whether a call may read a group's variable before every write of the
     /// group has been emitted under it.
     pub(crate) promises_allowed: bool,
 }
-
-/// `(call block, call op, parameter slot)` -> the parameter's variable and
-/// the writes promised to be emitted under it.
-pub(crate) type ParameterMergePromises =
-    std::collections::BTreeMap<(usize, usize, usize), (String, Vec<LoweringSite>)>;
 
 impl Default for CallArgumentMergePlan {
     fn default() -> Self {
@@ -521,9 +508,6 @@ impl Default for CallArgumentMergePlan {
             names: HashMap::default(),
             promised: std::collections::BTreeSet::new(),
             copied: std::collections::BTreeSet::new(),
-            parameter_merges: ParameterMergePromises::new(),
-            refused_parameter_merges: std::collections::BTreeSet::new(),
-            has_parameter_merges: false,
             promises_allowed: true,
         }
     }

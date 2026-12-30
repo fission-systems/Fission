@@ -374,11 +374,14 @@ impl<'a> PreviewBuilder<'a> {
         let abi = self.abi_state();
         debug_assert_eq!(abi.param_slot_for_varnode(vn), Some(param_index));
         let name = abi.param_name(param_index);
+        // Evidence can come before the first read.
+        let known_bits = self.register_param_width_evidence.get(&param_index);
+        let size = known_bits.map_or(vn.size, |bits| vn.size.max(bits / 8));
         self.params
             .entry(param_index)
             .or_insert_with(|| PreHirBinding {
                 name: name.clone(),
-                ty: type_from_size(vn.size, false),
+                ty: type_from_size(size, false),
                 surface_type_name: None,
                 origin: Some(NirBindingOrigin::ParamIndex(param_index)),
                 initializer: None,

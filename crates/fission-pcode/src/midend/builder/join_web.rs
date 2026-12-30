@@ -238,12 +238,19 @@ pub(super) struct JoinWebState {
     /// Whether register reads that come out as a name are recorded, to repair
     /// those whose name lost the value (see `stale_reads.rs`).
     pub(super) follows_reads: bool,
+    /// Whether the function makes a supervisor call that is given arguments
+    /// after the first lowering. Register reads are recorded for that too: a
+    /// name that lost its value is no source of an argument.
+    pub(super) gives_call_arguments: bool,
     pub(super) named_reads: super::stale_reads::NamedReads,
     /// The p-code block whose own return value is being lowered for a `return`
     /// that it shares.
     pub(super) returned_from: Option<usize>,
     /// Rebuild only: what stale reads are given.
     pub(super) stale_reads: Option<std::rc::Rc<super::stale_reads::StaleReadRepairs>>,
+    /// Rebuild only: what supervisor calls are given (see
+    /// `supervisor_calls.rs`).
+    pub(super) supervisor_calls: Option<std::rc::Rc<super::supervisor_calls::SupervisorCallPlan>>,
     /// The name each temporary renamed after the lowering has now. The blocks
     /// and the definitions were lowered under the old one.
     pub(super) renamed_temps: BTreeMap<String, String>,
@@ -298,6 +305,10 @@ impl JoinWebState {
             follows_reads,
             ..Self::default()
         }
+    }
+
+    pub(super) fn records_reads(&self) -> bool {
+        self.follows_reads || self.gives_call_arguments
     }
 
     pub(super) fn applied_is_empty(&self) -> bool {
@@ -2154,38 +2165,66 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Build the function body, and rebuild it once more where a register read
-    /// came out under a name without its value (`stale_reads.rs`).
+    /// came out under a name without its value (`stale_reads.rs`), and to give
+    /// supervisor calls their arguments (`supervisor_calls.rs`).
     pub(in crate::midend) fn build_hir(
         &mut self,
         name: &str,
         address: u64,
     ) -> Result<PreHirFunction, MlilPreviewError> {
-        use fission_midend_core::wave_stats;
-        if !self.join_web.follows_reads {
-            return self.build_hir_with_join_webs(name, address, &mut None);
-        }
         let meter = fission_core::work_budget::current_work_meter();
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
-        let wave_before = wave_stats::snapshot_normalize_wave_stats();
+        let wave_before = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
+        self.join_web.gives_call_arguments =
+            !self.join_web.repair_disabled && self.enters_the_kernel();
         let mut resume = None;
         let first = self.build_hir_with_join_webs(name, address, &mut resume)?;
-        if self.join_web.named_reads.is_empty() {
-            return Ok(first);
-        }
-        let Some(scratch) = rebuild_meter(meter.as_ref(), used_before) else {
+        let Some(resume) = resume else {
             return Ok(first);
         };
+        let scratch = || rebuild_meter(meter.as_ref(), used_before);
+        let kernel_resume = (self.join_web.gives_call_arguments).then(|| resume.copy());
+        let mut hir = first;
+        if self.join_web.follows_reads
+            && !self.join_web.named_reads.is_empty()
+            && let Some(scratch) = scratch()
+        {
+            hir = self.replaced_by_rebuild(hir, scratch, &wave_before, |first| {
+                first.rebuild_with_stale_read_repairs(address, Some(resume))
+            });
+        }
+        if let Some(resume) = kernel_resume
+            && let Some(scratch) = scratch()
+        {
+            hir = self.replaced_by_rebuild(hir, scratch, &wave_before, |first| {
+                first.rebuild_with_supervisor_call_arguments(address, &resume)
+            });
+        }
+        Ok(hir)
+    }
+
+    /// Take the place of this builder and of `first`, its lowering, with what
+    /// `rebuild` returns, if it returns anything within the work of `scratch`.
+    /// `wave_before` is the structuring wave count the function began with.
+    fn replaced_by_rebuild(
+        &mut self,
+        first: PreHirFunction,
+        scratch: Option<fission_core::work_budget::WorkMeter>,
+        wave_before: &NirBuildStats,
+        rebuild: impl FnOnce(&Self) -> Option<(Self, PreHirFunction)>,
+    ) -> PreHirFunction {
+        use fission_midend_core::wave_stats;
         // The structuring wave counters are a per-thread channel: they are the
         // first lowering's again if the rebuild is discarded.
         let wave = wave_stats::snapshot_normalize_wave_stats();
-        wave_stats::set_normalize_wave_stats(wave_before);
-        let rebuild = || self.rebuild_with_stale_read_repairs(address, resume);
+        wave_stats::set_normalize_wave_stats(wave_before.clone());
+        let rebuild = || rebuild(self);
         let rebuilt = match &scratch {
             Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild)
                 .filter(|_| scratch.exhausted().is_none()),
             None => rebuild(),
         };
-        Ok(match rebuilt {
+        match rebuilt {
             Some((mut fresh, second)) => {
                 fresh.carry_join_web_counts(self);
                 *self = fresh;
@@ -2195,7 +2234,7 @@ impl<'a> PreviewBuilder<'a> {
                 wave_stats::set_normalize_wave_stats(wave);
                 first
             }
-        })
+        }
     }
 
     /// Build the function body, then rebuild it once when a join web was found
@@ -2211,7 +2250,7 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         name: &str,
         address: u64,
-        stale_reads: &mut Option<super::stale_reads::PreludeResume<'a>>,
+        prelude: &mut Option<super::stale_reads::PreludeResume<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         if self.join_web.repair_disabled {
             return self.build_hir_pass(name, address);
@@ -2220,8 +2259,7 @@ impl<'a> PreviewBuilder<'a> {
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
         let wave_before = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
         let mut checkpoint = None;
-        let first =
-            self.build_hir_pass_with_checkpoint(name, address, &mut checkpoint, stale_reads);
+        let first = self.build_hir_pass_with_checkpoint(name, address, &mut checkpoint, prelude);
         #[cfg(test)]
         FIRST_PASS_HOOK.with(|hook| {
             if let Some(hook) = hook.borrow().as_ref() {
@@ -2277,6 +2315,7 @@ impl<'a> PreviewBuilder<'a> {
             return first;
         };
         let seed = std::rc::Rc::new(seed);
+        let gives_call_arguments = self.join_web.gives_call_arguments;
         let mut rebuild = || {
             fission_midend_core::wave_stats::set_normalize_wave_stats(wave_before.clone());
             let (mut fresh, resumed) = match checkpoint.take() {
@@ -2294,6 +2333,7 @@ impl<'a> PreviewBuilder<'a> {
                         self.type_context,
                     );
                     fresh.join_web.seed = Some(seed.clone());
+                    fresh.join_web.gives_call_arguments = gives_call_arguments;
                     (fresh, false)
                 }
             };

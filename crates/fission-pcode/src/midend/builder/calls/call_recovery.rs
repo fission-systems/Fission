@@ -7,12 +7,13 @@ mod passed_through;
 mod reaching_defs;
 mod stack_args;
 mod store_classification;
-mod supervisor_args;
 #[cfg(test)]
 mod tests;
 mod unwalked;
 mod x86_32_safety;
 mod x86_32_staging;
+
+pub(in crate::midend::builder) use passed_through::{is_argument_definition, overlaps};
 
 fn resolve_add_op_stack_address(
     builder: &PreviewBuilder<'_>,
@@ -106,7 +107,10 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    fn normalize_recovered_call_arg(&self, expr: PreHirExpr) -> PreHirExpr {
+    pub(in crate::midend::builder) fn normalize_recovered_call_arg(
+        &self,
+        expr: PreHirExpr,
+    ) -> PreHirExpr {
         let (value, fallback) = match expr {
             PreHirExpr::Const(value, ty) => (value, PreHirExpr::Const(value, ty)),
             PreHirExpr::Cast { ty, expr } => {
@@ -218,7 +222,7 @@ impl<'a> PreviewBuilder<'a> {
 pub(crate) use fission_midend_core::labels::UNRECOVERED_ARGUMENT;
 
 /// The marker for an argument the call reads and the recovery cannot name.
-fn unrecovered_argument(size: u32) -> PreHirExpr {
+pub(in crate::midend::builder) fn unrecovered_argument(size: u32) -> PreHirExpr {
     PreHirExpr::Call {
         origin: None,
         target: UNRECOVERED_ARGUMENT.to_string(),

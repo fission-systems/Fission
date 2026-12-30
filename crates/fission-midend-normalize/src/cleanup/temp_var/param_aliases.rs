@@ -9,7 +9,8 @@ use crate::prelude::*;
 /// other assignment of `v` can reach the earlier use: the use would lose that
 /// value, and so would every read after the copy's old position. An assignment
 /// can reach the use when it stands before the copy, at any depth, or when a
-/// loop or a `goto` leads back from it.
+/// loop or a `goto` leads back from it. A `v` that is a parameter itself has
+/// the value the function was called with there, so its copy never moves.
 ///
 /// The copy moves only when the statements it crosses are straight-line for
 /// it: no label among them (a `goto` into that range reaches the copy's old
@@ -46,7 +47,9 @@ fn hoist_in_list(
                 lhs: PreHirLValue::Var(name),
                 rhs: PreHirExpr::Var(param),
                 ..
-            } if param.starts_with("param_") => (name.clone(), param.clone()),
+            } if param.starts_with("param_") && !name.starts_with("param_") => {
+                (name.clone(), param.clone())
+            }
             _ => {
                 i += 1;
                 continue;
@@ -355,6 +358,20 @@ mod tests {
             );
             assert_eq!(hoisted, body);
         }
+    }
+
+    /// `x = b; b = a;` on entry to `f(a, b)`: the read is of the argument the
+    /// caller passed, not of a variable nothing has assigned yet.
+    #[test]
+    fn a_copy_into_another_parameter_is_not_moved_above_a_read_of_it() {
+        let body = vec![
+            assign("x", var("param_2")),
+            assign("param_2", var("param_1")),
+            ret("x"),
+        ];
+        let mut hoisted = body.clone();
+        assert!(!hoist_param_alias_copies_before_first_use(&mut hoisted));
+        assert_eq!(hoisted, body);
     }
 
     fn when(then_body: Vec<PreHirStmt>) -> PreHirStmt {

@@ -382,7 +382,9 @@ impl<'a> PreviewBuilder<'a> {
         if diag {
             Self::report_large_statements(block_idx, &lowered);
         }
+        let from = body.len();
         body.extend(lowered);
+        self.apply_supervisor_call_plan(block_idx, from, &mut body);
         body.extend(self.composed_exit_stmts(block_idx));
         self.append_ssa_edge_copies(block_idx, &mut body)?;
         self.append_split_join_copies(block_idx, &mut body);
@@ -723,13 +725,12 @@ impl<'a> PreviewBuilder<'a> {
                                 return Ok(None);
                             }
                             if op.output.is_none() {
-                                let recovered_args = if op.opcode == PcodeOpcode::CallOther {
-                                    this.recover_supervisor_call_args(site)?
-                                } else if op.inputs.len() > 1 {
-                                    None
-                                } else {
-                                    this.recover_call_args_from_block(block, op_idx)?
-                                };
+                                let recovered_args =
+                                    if op.opcode == PcodeOpcode::CallOther || op.inputs.len() > 1 {
+                                        None
+                                    } else {
+                                        this.recover_call_args_from_block(block, op_idx)?
+                                    };
                                 let expr = this
                                     .lower_call(op, recovered_args, &mut visiting)
                                     .map_err(|err| {

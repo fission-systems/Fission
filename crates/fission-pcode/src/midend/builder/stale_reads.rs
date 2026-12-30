@@ -44,20 +44,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 mod track;
-use track::{FirstLowering, NameTrack};
+pub(super) use track::{FirstLowering, NameTrack};
 
 /// A point of a block. What a block does before its first operation is at
 /// [`HEAD`], an operation at [`at_op`].
-type Point = (usize, usize);
+pub(super) type Point = (usize, usize);
 
 pub(super) const HEAD: usize = 1;
 
-fn at_op(op_idx: usize) -> usize {
+pub(super) fn at_op(op_idx: usize) -> usize {
     op_idx + HEAD + 1
 }
 
 /// Space, offset and size of a register.
-type Storage = (u64, u64, u32);
+pub(super) type Storage = (u64, u64, u32);
 
 /// Where an expression is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,7 +78,10 @@ type ReadNames = Vec<(String, Vec<ReadAt>)>;
 pub(super) type NamedReads = Rc<HashMap<JoinReadKey, ReadNames>>;
 
 /// A read, and the name it came out as.
-type NamedRead = (JoinReadKey, String);
+pub(super) type NamedRead = (JoinReadKey, String);
+
+/// Reads, each with the places its expression is read at.
+type StaleReads = BTreeMap<NamedRead, Vec<ReadAt>>;
 
 /// Where the value of a register comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,6 +136,9 @@ pub(super) struct Carrier {
 pub(super) struct StaleReadRepairs {
     carriers: BTreeMap<StaleName, Carrier>,
     reads: BTreeMap<NamedRead, StaleName>,
+    /// The stale reads no variable was found for, and those that cannot be
+    /// judged.
+    unrepaired: StaleReads,
 }
 
 /// The builder as the first lowering's prelude left it: the repair resumes
@@ -149,6 +155,11 @@ impl<'a> PreludeResume<'a> {
         let mut builder = builder.resume_point();
         builder.join_web.aborted = Default::default();
         Self { builder, charged }
+    }
+
+    /// The same state for one more rebuild.
+    pub(super) fn copy(&self) -> Self {
+        Self::new(&self.builder, self.charged)
     }
 
     /// The builder, with the prelude's work charged to the meter bound now as
@@ -221,7 +232,7 @@ impl<'a> PreviewBuilder<'a> {
     /// a rebuild planned for it. What the scalar-SSA emission owns is right
     /// where it was lowered.
     pub(super) fn note_named_read(&mut self, vn: &Varnode, read: &mut PreHirExpr) {
-        if !self.join_web.follows_reads || vn.is_constant || !is_register_space_id(vn.space_id) {
+        if !self.join_web.records_reads() || vn.is_constant || !is_register_space_id(vn.space_id) {
             return;
         }
         let (Some(name), Some(site)) = (name_read(read), self.site_of_read()) else {
@@ -333,12 +344,7 @@ impl<'a> PreviewBuilder<'a> {
         let mut fresh = resume?.resume();
         fresh.join_web.seed = self.join_web.seed.clone();
         fresh.join_web.edge_copies = Rc::clone(&self.join_web.edge_copies);
-        for (stale, carrier) in &repairs.carriers {
-            let binding = carrier.binding.clone();
-            fresh.record_register_origin(&binding.name, stale.storage.1, stale.storage.2);
-            fresh.temps.insert(binding.name.clone(), binding);
-        }
-        fresh.join_web.stale_reads = Some(Rc::new(repairs));
+        fresh.plan_stale_read_carriers(Rc::new(repairs));
         let second = fresh.build_hir_after_prelude(name, address).ok()?;
         if !self.is_first_lowering_but_for_repairs(&bodies, &fresh, &second) {
             if join_web_diag_enabled() {
@@ -349,20 +355,52 @@ impl<'a> PreviewBuilder<'a> {
         Some((fresh, second))
     }
 
+    /// Lower with the variables of `repairs`.
+    pub(super) fn plan_stale_read_carriers(&mut self, repairs: Rc<StaleReadRepairs>) {
+        for (stale, carrier) in &repairs.carriers {
+            let binding = carrier.binding.clone();
+            self.record_register_origin(&binding.name, stale.storage.1, stale.storage.2);
+            self.temps.insert(binding.name.clone(), binding);
+        }
+        self.join_web.stale_reads = Some(repairs);
+    }
+
     /// A variable for every read whose name may not have its value.
     fn plan_stale_read_repairs(&self, first: &FirstLowering<'_>) -> StaleReadRepairs {
-        let mut repairs = StaleReadRepairs::default();
         let mut next_id = self.temp_next_id;
-        for (read, places) in self.stale_reads(first) {
-            let Some(stale) = self.stale_name_of(&read, &places, first) else {
-                continue;
-            };
-            let carrier = self.add_carrier(&stale, (&mut repairs, &mut next_id), first);
-            if carrier.is_some() {
-                repairs.reads.insert(read, stale);
+        let (stale, unknown) = self.stale_reads(first);
+        let mut repairs = StaleReadRepairs {
+            unrepaired: unknown,
+            ..StaleReadRepairs::default()
+        };
+        for (read, places) in stale {
+            let stale = self.stale_name_of(&read, &places, first).filter(|stale| {
+                (self.add_carrier(stale, (&mut repairs, &mut next_id), first)).is_some()
+            });
+            match stale {
+                Some(stale) => {
+                    repairs.reads.insert(read, stale);
+                }
+                None => {
+                    repairs.unrepaired.insert(read, places);
+                }
             }
         }
         repairs
+    }
+
+    /// The reads of this lowering whose name may not have the register's
+    /// value, or cannot be followed: all of `first`'s, or those its rebuild
+    /// left.
+    pub(super) fn unrepaired_stale_reads(&self, first: &FirstLowering<'_>) -> StaleReads {
+        match &self.join_web.stale_reads {
+            Some(repairs) => repairs.unrepaired.clone(),
+            None => {
+                let (mut stale, unknown) = self.stale_reads(first);
+                stale.extend(unknown);
+                stale
+            }
+        }
     }
 
     /// The recorded reads, with the places that still read the name, by the
@@ -387,11 +425,15 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// The recorded reads whose name may not have the register's value, or may
-    /// lose it before their expression is read, in a fixed order.
-    fn stale_reads(&self, first: &FirstLowering<'_>) -> BTreeMap<NamedRead, Vec<ReadAt>> {
+    /// lose it before their expression is read, and those whose name cannot be
+    /// followed, in a fixed order.
+    fn stale_reads(&self, first: &FirstLowering<'_>) -> (StaleReads, StaleReads) {
         let mut stale = BTreeMap::new();
+        let mut unknown = BTreeMap::new();
         for ((name, storage), reads) in self.reads_by_name(first) {
             let Some(track) = self.track_of(name, storage, first) else {
+                let reads = reads.into_iter();
+                unknown.extend(reads.map(|(key, places)| ((key, name.clone()), places)));
                 continue;
             };
             let is_owned = self.ssa_emission_owns(&register_varnode(storage));
@@ -401,7 +443,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
         }
-        stale
+        (stale, unknown)
     }
 
     fn is_stale(
@@ -577,7 +619,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether one of `points` is on a path from `from` to `to` that does not
     /// come back to `from`.
-    fn runs_between(&self, points: &BTreeSet<Point>, from: Point, to: ReadAt) -> bool {
+    pub(super) fn runs_between(&self, points: &BTreeSet<Point>, from: Point, to: ReadAt) -> bool {
         match to.along {
             Some(pred) => {
                 let (block, end) = to.point;
@@ -698,7 +740,11 @@ impl<'a> PreviewBuilder<'a> {
     /// The name the write at `site` came out under, if it is the receiver of a
     /// call that returns nothing. It only stands for the clobbered register,
     /// and is dropped later (`callsite_type_prop`), so it holds nothing.
-    fn void_receiver(&self, site: LoweringSite, first: &FirstLowering<'_>) -> Option<&String> {
+    pub(super) fn void_receiver(
+        &self,
+        site: LoweringSite,
+        first: &FirstLowering<'_>,
+    ) -> Option<&String> {
         let address = self.pcode.blocks[site.block_idx].ops[site.op_idx].address;
         let name = self.name_of_write(site)?;
         let receiver = (first.statements_at(site.block_idx, Some(address)))
@@ -720,7 +766,7 @@ impl<'a> PreviewBuilder<'a> {
     /// The variable the write at `site` was emitted under, and its bytes, if a
     /// statement of that instruction assigns it all of `storage` and nothing
     /// else after.
-    fn stated_write(
+    pub(super) fn stated_write(
         &self,
         site: LoweringSite,
         storage: &Varnode,
@@ -757,13 +803,13 @@ impl<'a> PreviewBuilder<'a> {
         self.temps.get(renamed.map_or(name, String::as_str))
     }
 
-    fn lowered_temp_width(&self, name: &str) -> Option<u32> {
+    pub(super) fn lowered_temp_width(&self, name: &str) -> Option<u32> {
         u32::try_from(self.nir_type_byte_size(&self.lowered_temp(name)?.ty)?).ok()
     }
 
     /// The bytes of the parameter `name`, which a write of its register may
     /// have been emitted under.
-    fn param_width(&self, name: &str) -> Option<u32> {
+    pub(super) fn param_width(&self, name: &str) -> Option<u32> {
         let param = self.params.values().find(|param| param.name == name)?;
         u32::try_from(self.nir_type_byte_size(&param.ty)?).ok()
     }
@@ -910,7 +956,7 @@ fn name_read(expr: &PreHirExpr) -> Option<&String> {
     }
 }
 
-fn register_varnode((space_id, offset, size): Storage) -> Varnode {
+pub(super) fn register_varnode((space_id, offset, size): Storage) -> Varnode {
     Varnode {
         space_id,
         offset,
@@ -921,7 +967,7 @@ fn register_varnode((space_id, offset, size): Storage) -> Varnode {
 }
 
 /// The low `size` bytes of the variable `name`, which has `width`.
-fn low_bytes(name: &str, width: u32, size: u32) -> PreHirExpr {
+pub(super) fn low_bytes(name: &str, width: u32, size: u32) -> PreHirExpr {
     let read = PreHirExpr::Var(name.to_string());
     if width == size {
         return read;
@@ -934,7 +980,7 @@ fn low_bytes(name: &str, width: u32, size: u32) -> PreHirExpr {
 
 /// Whether `op` extends the register `storage` is part of from a part that has
 /// all of `storage`, and so leaves it as it was.
-fn widens_itself(op: &PcodeOp, storage: &Varnode) -> bool {
+pub(super) fn widens_itself(op: &PcodeOp, storage: &Varnode) -> bool {
     matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::Copy)
         && op.inputs.first().is_some_and(|input| {
             input.space_id == storage.space_id
@@ -943,12 +989,12 @@ fn widens_itself(op: &PcodeOp, storage: &Varnode) -> bool {
         })
 }
 
-fn stmt_defines_var(stmt: &PreHirStmt, name: &str) -> bool {
+pub(super) fn stmt_defines_var(stmt: &PreHirStmt, name: &str) -> bool {
     fission_midend_structuring::guarded_tail_pure::stmt_defines_var(stmt, name)
 }
 
 /// The instruction a statement was lowered from.
-fn stmt_address(stmt: &PreHirStmt) -> Option<u64> {
+pub(super) fn stmt_address(stmt: &PreHirStmt) -> Option<u64> {
     match stmt {
         PreHirStmt::Assign { origin, .. } | PreHirStmt::Expr(_, origin) => origin.address(),
         _ => None,
