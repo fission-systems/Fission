@@ -345,4 +345,33 @@ mod tests {
         assert_eq!(pic.pio_read(PIC1_CMD, 1), 0);
         assert!(!pic.has_pending());
     }
+
+    #[test]
+    fn elcr_level_triggered_keeps_irr_until_deasserted() {
+        for (irq, vector) in [(5, 0x25), (11, 0x2B)] {
+            let mut pic = DualPic8259::new();
+            remap_pic(&mut pic, 0x20, 0x28);
+            let line = 1u16 << irq;
+            let [master, slave] = line.to_le_bytes();
+            pic.pio_write(0x4D0, 1, u64::from(master));
+            pic.pio_write(0x4D1, 1, u64::from(slave));
+            let eoi = |pic: &mut DualPic8259| {
+                if irq >= 8 {
+                    pic.pio_write(PIC2_CMD, 1, 0x20);
+                }
+                pic.pio_write(PIC1_CMD, 1, 0x20);
+            };
+
+            pic.update_inputs(line, line);
+            assert_eq!(pic.ack_next_vector(), Some(vector));
+            assert!(!pic.has_pending(), "IRQ{irq} is in service");
+            // The line is still high, so the request outlives the EOI.
+            eoi(&mut pic);
+            assert!(pic.has_pending(), "IRQ{irq}");
+            assert_eq!(pic.ack_next_vector(), Some(vector));
+            pic.update_inputs(0, 0);
+            eoi(&mut pic);
+            assert!(!pic.has_pending(), "IRQ{irq}");
+        }
+    }
 }
