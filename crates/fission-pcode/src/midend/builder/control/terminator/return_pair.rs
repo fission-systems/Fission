@@ -42,34 +42,24 @@ fn reads(op: &PcodeOp, vn: &Varnode) -> bool {
     op.inputs.iter().any(|input| overlaps(input, vn))
 }
 
-fn same_value(a: &Varnode, b: &Varnode) -> bool {
-    if a.is_constant || b.is_constant {
-        return a.is_constant && b.is_constant && a.constant_val == b.constant_val;
-    }
-    (a.space_id, a.offset, a.size) == (b.space_id, b.offset, b.size)
+/// Whether the compare at `cmp_idx` is the carry or borrow of `low`, and that
+/// bit is then added to or subtracted from what becomes the high half.
+fn is_carry_into(ops: &[PcodeOp], low: &ReturnHalf, cmp_idx: usize, high_idx: usize) -> bool {
+    is_carry_or_borrow(&ops[low.0], &ops[cmp_idx], &low.1)
+        && reaches_through_arithmetic(ops, cmp_idx, high_idx)
 }
 
-/// Whether the compare at `cmp_idx` is the carry out of the addition (or the
-/// borrow out of the subtraction) that made `low`, and that bit is then added
-/// to or subtracted from what becomes the high half.
-fn is_carry_into(ops: &[PcodeOp], low: &ReturnHalf, cmp_idx: usize, high_idx: usize) -> bool {
-    let cmp = &ops[cmp_idx];
+/// `sum < addend` after an addition, `minuend < difference` after a
+/// subtraction, where `def` made `low`.
+fn is_carry_or_borrow(def: &PcodeOp, cmp: &PcodeOp, low: &Varnode) -> bool {
     let (PcodeOpcode::IntLess, [lhs, rhs]) = (cmp.opcode, cmp.inputs.as_slice()) else {
         return false;
     };
-    let def = &ops[low.0];
-    let carry_or_borrow = match def.opcode {
-        // `sum < addend`
-        PcodeOpcode::IntAdd => {
-            same_value(lhs, &low.1) && def.inputs.iter().any(|addend| same_value(addend, rhs))
-        }
-        // `minuend < difference`
-        PcodeOpcode::IntSub => {
-            same_value(rhs, &low.1) && def.inputs.first().is_some_and(|x| same_value(x, lhs))
-        }
+    match def.opcode {
+        PcodeOpcode::IntAdd => lhs == low && def.inputs.contains(rhs),
+        PcodeOpcode::IntSub => rhs == low && def.inputs.first() == Some(lhs),
         _ => false,
-    };
-    carry_or_borrow && reaches_through_arithmetic(ops, cmp_idx, high_idx)
+    }
 }
 
 /// Whether the value made at `from` is an operand of an addition or
@@ -86,11 +76,10 @@ fn reaches_through_arithmetic(ops: &[PcodeOp], from: usize, to: usize) -> bool {
     for op in &ops[from + 1..=to] {
         propagate(&mut dependents, op);
     }
-    ops[to].output.as_ref().is_some_and(|high| {
-        dependents
-            .iter()
-            .any(|(vn, summed)| *summed && same_value(vn, high))
-    })
+    ops[to]
+        .output
+        .as_ref()
+        .is_some_and(|high| dependents.iter().any(|(vn, summed)| *summed && vn == high))
 }
 
 /// Carry the dependents across `op`: its output replaces what it overwrites,
@@ -122,15 +111,15 @@ fn is_pointer_write_back(ops: &[PcodeOp], def_idx: usize) -> bool {
         .inputs
         .first()
         .filter(|_| def.opcode == PcodeOpcode::Copy);
+    accessed_addresses(ops, def.address)
+        .any(|address| def.output.as_ref() == Some(address) || copied == Some(address))
+}
+
+/// The addresses the instruction at `instruction` loads from or stores to.
+fn accessed_addresses(ops: &[PcodeOp], instruction: u64) -> impl Iterator<Item = &Varnode> {
     ops.iter()
-        .filter(|op| {
-            op.address == def.address && matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
+        .filter(move |op| {
+            op.address == instruction && matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
         })
         .filter_map(|op| op.inputs.get(1))
-        .any(|address| {
-            def.output
-                .as_ref()
-                .is_some_and(|out| same_value(address, out))
-                || copied.is_some_and(|source| same_value(address, source))
-        })
 }
