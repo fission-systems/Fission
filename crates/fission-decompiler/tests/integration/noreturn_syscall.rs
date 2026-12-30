@@ -1,7 +1,10 @@
-//! `exit` and `exit_group` made as direct system calls end the function, but
-//! only in a program for the system those numbers belong to.
+//! `exit` and `exit_group` made as direct system calls end the function, in
+//! what is lifted and in what is printed, but only in a program for the system
+//! those numbers belong to.
 
-use fission_decompiler::lift_function_pcode;
+use fission_decompiler::{
+    RustSleighDecompileConfig, decompile_with_rust_sleigh, lift_function_pcode,
+};
 use fission_loader::loader::LoadedBinary;
 use std::collections::BTreeSet;
 
@@ -126,4 +129,60 @@ fn a_path_that_enters_after_the_number_keeps_the_rest() {
     code.extend_from_slice(&[0x89, 0xf8, 0xc3]); // mov eax,edi; ret
     let lifted = lifted(&program(&code, 0, None));
     assert_eq!(lifted, [0, 2, 4, 9, 14, 15, 20, 22, 24]);
+}
+
+/// The statements printed for the function at the entry.
+fn printed(code: &[u8]) -> Vec<String> {
+    let config = RustSleighDecompileConfig::cli_defaults();
+    let binary = program(code, 0, None);
+    let printed = decompile_with_rust_sleigh(&binary, ENTRY, "f", &config, None, None)
+        .expect("decompile")
+        .code;
+    let lines = printed.lines().map(str::trim);
+    lines
+        .skip_while(|line| *line != "{")
+        .map(str::to_owned)
+        .collect()
+}
+
+fn count(statements: &[String], text: &str) -> usize {
+    statements.iter().filter(|line| line.contains(text)).count()
+}
+
+/// Whether every system call is the last statement of its path.
+fn every_exit_is_last(statements: &[String]) -> bool {
+    let mut pairs = statements.windows(2);
+    pairs.all(|pair| !pair[0].contains("syscall(") || pair[1] == "return;")
+}
+
+/// `if (a == 99) cold(); exit();`, with the cold path laid out after the
+/// system call and jumping back to it. Read as falling through, the exit ran
+/// into the cold path and the two made a loop.
+#[test]
+fn an_exit_does_not_run_into_the_cold_path_laid_out_after_it() {
+    let mut code = vec![0x83, 0xff, 0x63, 0x74, 0x08]; // cmp edi,99; je 2f
+    code.extend_from_slice(&[0xb8, EXIT, 0, 0, 0, 0x0f, 0x05]); // 1: exit
+    code.push(0xc3); // ret, which nothing reaches
+    code.extend_from_slice(&[0xe8, 0x02, 0, 0, 0, 0xeb, 0xf1]); // 2: call 3f; jmp 1b
+    code.extend_from_slice(&[0x8d, 0x47, 0x01, 0xc3]); // 3: lea eax,[rdi+1]; ret
+    let statements = printed(&code);
+    assert_eq!(count(&statements, "sub_400214("), 1, "{statements:#?}");
+    assert_eq!(count(&statements, "syscall("), 1, "{statements:#?}");
+    assert_eq!(count(&statements, "goto"), 0, "{statements:#?}");
+    assert!(every_exit_is_last(&statements), "{statements:#?}");
+}
+
+/// `if (a == 1) exit(); if (a == 2) callee();`, where the exit is right
+/// before the call: only the second path makes it.
+#[test]
+fn an_exit_does_not_run_into_the_path_after_it() {
+    let mut code = vec![0x83, 0xff, 0x01, 0x74, 0x06]; // cmp edi,1; je 1f
+    code.extend_from_slice(&[0x83, 0xff, 0x02, 0x74, 0x08, 0xc3]); // cmp edi,2; je 2f; ret
+    code.extend_from_slice(&[0xb8, EXIT_GROUP, 0, 0, 0, 0x0f, 0x05]); // 1: exit_group
+    code.extend_from_slice(&[0xe8, 0x01, 0, 0, 0, 0xc3]); // 2: call 3f; ret
+    code.extend_from_slice(&[0x8d, 0x47, 0x01, 0xc3]); // 3: lea eax,[rdi+1]; ret
+    let statements = printed(&code);
+    assert_eq!(count(&statements, "sub_400218("), 1, "{statements:#?}");
+    assert_eq!(count(&statements, "syscall("), 1, "{statements:#?}");
+    assert!(every_exit_is_last(&statements), "{statements:#?}");
 }
