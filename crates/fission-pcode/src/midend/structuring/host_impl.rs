@@ -36,6 +36,10 @@ fn commit_isolated_semantic_identities<'a>(
     for (key, name) in isolated.materialized_vns {
         target.materialized_vns.insert_if_absent(key, name);
     }
+    // A write lowered later keeps the name a read in the accepted body gave it.
+    for (key, name) in isolated.merged_read_name_claims {
+        target.merged_read_name_claims.entry(key).or_insert(name);
+    }
     target
         .load_address_bindings
         .extend(isolated.load_address_bindings);

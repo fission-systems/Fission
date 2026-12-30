@@ -9672,15 +9672,12 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
     );
 }
 
-/// `eax = a; if (c) eax = 0; else eax = -3; return eax;`: both arms overwrite
-/// the write that dominates the return, so the return reads the variable the
-/// arms are emitted under, whether or not they have been lowered yet.
-#[test]
-fn merged_read_takes_the_name_of_the_writes_that_replace_the_dominating_one() {
+/// `eax = rbx - 4; if (c) eax = 7; else eax = -3; return eax;`: blocks 0 to 3.
+fn rax_overwritten_on_both_arms() -> PcodeFunction {
     let rax = register(0x00, 8);
     let rbx = register(0x18, 8);
     let cnd = varnode(0x100);
-    let pcode = PcodeFunction {
+    PcodeFunction {
         blocks: vec![
             // block 0: rax_1 = rbx - 4 (dominates block 3, killed on both arms)
             crate::pcode::PcodeBasicBlock {
@@ -9769,7 +9766,16 @@ fn merged_read_takes_the_name_of_the_writes_that_replace_the_dominating_one() {
                 successors: vec![],
             },
         ],
-    };
+    }
+}
+
+/// `eax = a; if (c) eax = 0; else eax = -3; return eax;`: both arms overwrite
+/// the write that dominates the return, so the return reads the variable the
+/// arms are emitted under, whether or not they have been lowered yet.
+#[test]
+fn merged_read_takes_the_name_of_the_writes_that_replace_the_dominating_one() {
+    let rax = register(0x00, 8);
+    let pcode = rax_overwritten_on_both_arms();
     let mut options = MlilPreviewOptions::default();
     options.is_64bit = true;
     options.pointer_size = 8;
@@ -9827,6 +9833,48 @@ fn merged_read_takes_the_name_of_the_writes_that_replace_the_dominating_one() {
         read_with([Some("rax"), None], true),
         (var("first"), [None, None])
     );
+}
+
+/// The structurer lowers a branch's arms on a fork and commits it when it takes
+/// the shape. A read there names writes of blocks lowered after the commit, so
+/// the claim must reach them: without it the write took a name of its own, and
+/// the read's variable was never assigned.
+#[test]
+fn an_accepted_isolated_lowering_keeps_the_names_its_reads_gave() {
+    use fission_midend_structuring::StructuringHost;
+    let rax = register(0x00, 8);
+    let pcode = rax_overwritten_on_both_arms();
+    let mut options = MlilPreviewOptions::default();
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+    let key = |block: usize| MaterializedVarnodeKey::new(&rax, &pcode.blocks[block].ops[0]);
+    let claims_after = |accepted: bool| {
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.materialized_vns.insert(key(0), "first".to_string());
+        let read = builder
+            .lower_isolated(|fork| {
+                fork.current_lowering_site = Some(LoweringSite {
+                    block_idx: 3,
+                    op_idx: 0,
+                });
+                let read = fork.lower_varnode(&rax, &mut HashSet::default())?;
+                Ok(accepted.then_some(read))
+            })
+            .expect("the read lowers");
+        assert_eq!(
+            read,
+            accepted.then(|| PreHirExpr::Var("rax".to_string())),
+            "the read names the writes that reach it"
+        );
+        [1, 2].map(|block| builder.merged_read_name_claims.get(&key(block)).cloned())
+    };
+    assert_eq!(
+        claims_after(true),
+        [Some("rax".to_string()), Some("rax".to_string())]
+    );
+    assert_eq!(claims_after(false), [None, None]);
 }
 
 /// `u.w = 0x44332211; return u.b[1];` reads a byte of the stored dword, not a
