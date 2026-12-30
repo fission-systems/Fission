@@ -357,6 +357,27 @@ fn integer_arithmetic_wraps_and_over_wide_shifts_follow_p_code() {
 #[test]
 fn memory_is_read_and_written_unaligned_at_the_access_width() {
     // *(ushort *)(p + n) = (ushort)*(p + 1)   with p a ushort*: stride 2.
+    let element = || NirType::Ptr(Box::new(int(16, false)));
+    let text = rust(vec![HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(bin(HirBinaryOp::Add, var("p"), var("n"), element())),
+            ty: int(16, false),
+        },
+        rhs: HirExpr::Load {
+            ptr: Box::new(bin(HirBinaryOp::Add, var("p"), c32(1), element())),
+            ty: int(16, false),
+        },
+    }]);
+    assert!(
+        text.contains("p.wrapping_offset(((n as i64) as isize).wrapping_mul(2)).cast::<u16>().write_unaligned(p.wrapping_offset(2isize).cast::<u16>().read_unaligned());"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_integer_node_steps_a_pointer_by_bytes() {
+    // The same under integer nodes: the C print casts p, so no scaling.
     let text = rust(vec![HirStmt::Assign {
         origin: Default::default(),
         lhs: HirLValue::Deref {
@@ -364,12 +385,30 @@ fn memory_is_read_and_written_unaligned_at_the_access_width() {
             ty: int(16, false),
         },
         rhs: HirExpr::Load {
-            ptr: Box::new(bin(HirBinaryOp::Add, var("p"), c32(1), int(64, false))),
+            ptr: Box::new(bin(HirBinaryOp::Sub, var("p"), c32(1), int(64, false))),
             ty: int(16, false),
         },
     }]);
     assert!(
-        text.contains("p.wrapping_offset(((n as i64) as isize).wrapping_mul(2)).cast::<u16>().write_unaligned(p.wrapping_offset(2isize).cast::<u16>().read_unaligned());"),
+        text.contains("p.wrapping_offset(((n as i64) as isize)).cast::<u16>().write_unaligned(p.wrapping_offset(-1isize).cast::<u16>().read_unaligned());"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_byte_pointer_node_steps_a_pointer_by_bytes() {
+    // p + n under a `void *` node counts bytes, as the C print casts p.
+    let step = NirType::Ptr(Box::new(NirType::Unknown));
+    let text = rust(vec![HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(bin(HirBinaryOp::Add, var("p"), var("n"), step)),
+            ty: int(16, false),
+        },
+        rhs: c32(7),
+    }]);
+    assert!(
+        text.contains("p.wrapping_offset(((n as i64) as isize)).cast::<u16>()"),
         "{text}"
     );
 }
@@ -460,4 +499,20 @@ fn rust_keywords_become_raw_identifiers() {
     assert_eq!(rust::ident("match"), "r#match");
     assert_eq!(rust::ident("self"), "self_");
     assert_eq!(rust::ident("value"), "value");
+}
+
+#[test]
+fn a_signed_division_reads_a_pointer_signed() {
+    let quotient = bin(
+        HirBinaryOp::Div,
+        var("p"),
+        HirExpr::Const(4, int(64, true)),
+        int(64, true),
+    );
+    let text = rust(vec![assign("x", quotient)]);
+    let line = text
+        .lines()
+        .find(|line| line.contains("x = "))
+        .unwrap_or("");
+    assert!(line.contains("as i64") && !line.contains("u64"), "{text}");
 }

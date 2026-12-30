@@ -35,7 +35,7 @@ fn demanded_width(ty: &NirType, demand: Option<u32>) -> Option<u32> {
 }
 
 /// Widen an operand to the width the operator computes in.
-fn widen_operand(operand: Printed, width: u32) -> Printed {
+pub(super) fn widen_operand(operand: Printed, width: u32) -> Printed {
     match operand.scalar {
         Some(value) if value.width < width => operand.for_widening(),
         _ => operand,
