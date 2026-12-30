@@ -601,8 +601,8 @@ impl BlockCompiler {
                 };
                 // Compile-time constant folding for `const op const`.
                 if a.is_constant && b.is_constant {
-                    let av = a.constant_val as u64;
-                    let bv = b.constant_val as u64;
+                    let av = mask_const(a.constant_val, a.size);
+                    let bv = mask_const(b.constant_val, b.size);
                     let folded = match op.opcode {
                         PcodeOpcode::IntAdd => av.wrapping_add(bv),
                         PcodeOpcode::IntSub => av.wrapping_sub(bv),
@@ -616,27 +616,30 @@ impl BlockCompiler {
                     return self.emit_store_vn(out, Gpr::Rax);
                 }
                 // Peephole identity elimination when `out == a`.
-                if Self::same_slot(out, a) && b.is_constant && self.slot_offset(out).is_some() {
+                let b_masked = b.is_constant.then(|| mask_const(b.constant_val, b.size));
+                if Self::same_slot(out, a)
+                    && let Some(bv) = b_masked
+                    && self.slot_offset(out).is_some()
+                {
+                    let all_ones = mask_const(-1, out.size);
                     let is_noop = match op.opcode {
                         PcodeOpcode::IntAdd
                         | PcodeOpcode::IntSub
                         | PcodeOpcode::IntOr
                         | PcodeOpcode::IntXor
                         | PcodeOpcode::BoolOr
-                        | PcodeOpcode::BoolXor => b.constant_val == 0,
-                        PcodeOpcode::IntMult => b.constant_val == 1,
-                        PcodeOpcode::IntAnd => b.constant_val == -1,
+                        | PcodeOpcode::BoolXor => bv == 0,
+                        PcodeOpcode::IntMult => bv == 1,
+                        PcodeOpcode::IntAnd => (bv & all_ones) == all_ones,
                         _ => false,
                     };
                     if is_noop {
                         return true;
                     }
                 }
-                // Fast path: fold signed-32-bit immediate directly onto cached 64-bit register.
-                let imm32 = (b.is_constant
-                    && b.constant_val >= i64::from(i32::MIN)
-                    && b.constant_val <= i64::from(i32::MAX))
-                .then_some(b.constant_val as i32);
+                // Fast path: fold canonicalized signed-32-bit immediate directly onto
+                // cached 64-bit register (never sign-extend narrow unsigned constants).
+                let imm32 = b_masked.and_then(|bv| i32::try_from(bv as i64).ok());
                 if let Some(imm) = imm32
                     && !matches!(op.opcode, PcodeOpcode::IntMult)
                 {
@@ -943,17 +946,15 @@ impl BlockCompiler {
                     return false;
                 }
                 let narrow_signed = is_signed && a.size < 8;
-                // Only fold negative sign-extended imm32 when both operands are 64-bit,
-                // because sub-64-bit values are zero-extended into RAX.
-                let can_fold_imm32 = !narrow_signed
-                    && b.is_constant
-                    && ((b.constant_val >= 0 && b.constant_val <= i64::from(i32::MAX))
-                        || (a.size == 8
-                            && b.size == 8
-                            && b.constant_val >= i64::from(i32::MIN)
-                            && b.constant_val <= i64::from(i32::MAX)));
-                if can_fold_imm32 {
-                    self.emitter.cmp_r64_imm32(Gpr::Rax, b.constant_val as i32);
+                // Mask constants to their declared width before checking imm32 encodability
+                // so dirty high bits or negative sub-64-bit constants never leak into `cmp`.
+                let cmp_imm32 = if !narrow_signed && b.is_constant {
+                    i32::try_from(mask_const(b.constant_val, b.size) as i64).ok()
+                } else {
+                    None
+                };
+                if let Some(imm) = cmp_imm32 {
+                    self.emitter.cmp_r64_imm32(Gpr::Rax, imm);
                 } else {
                     if !self.emit_load_vn(b, Gpr::Rcx) {
                         return false;
@@ -1751,6 +1752,82 @@ mod tests {
                 .windows(4)
                 .any(|w| w == [0x48, 0x83, 0xF8, 0xFF]),
             "unexpected sign-extended cmp rax, -1 for sub-64 const"
+        );
+    }
+
+    #[test]
+    fn win64_alu_and_cmp_folds_mask_constants_to_declared_width() {
+        let mut compiler = BlockCompiler::new(HostAbi::Win64, 2, 1, 3);
+        let r0 = || reg_vn(0, 8);
+
+        // 1. const op const must mask 0x100 (1-byte) to 0, folding 0 + 1 == 1 (not 0x101).
+        let fold_ops = vec![op(
+            PcodeOpcode::IntAdd,
+            vec![const_vn(0x100, 1), const_vn(1, 8)],
+            Some(r0()),
+        )];
+        let folded = compiler.compile(0x7100, &fold_ops, 0x7104, 1).unwrap();
+        assert_eq!(folded.ops_compiled, 1);
+        assert!(
+            !folded
+                .code
+                .windows(5)
+                .any(|w| w == [0xB8, 0x01, 0x01, 0x00, 0x00]),
+            "const fold leaked high byte from 1-byte constant 0x100"
+        );
+        assert!(
+            folded
+                .code
+                .windows(5)
+                .any(|w| w == [0xB8, 0x01, 0x00, 0x00, 0x00]),
+            "expected masked const fold result `mov eax, 1`"
+        );
+
+        // 2. IntAnd(r0_64, const(-1, 4)) must NOT be elided as a noop (must zero upper 32 bits).
+        let and_ops = vec![op(
+            PcodeOpcode::IntAnd,
+            vec![r0(), const_vn((-1i64) as u64, 4)],
+            Some(r0()),
+        )];
+        let and_c = compiler.compile(0x7200, &and_ops, 0x7204, 1).unwrap();
+        assert_eq!(and_c.ops_compiled, 1);
+        assert!(
+            and_c.code.windows(3).any(|w| w == [0x48, 0x21, 0xC8]),
+            "expected `and rax, rcx` (upper-32 mask) instead of noop elision"
+        );
+
+        // 3. IntAdd(r0_64, const(-1, 4)) must NOT emit sign-extended `add reg, -1`.
+        let add_ops = vec![op(
+            PcodeOpcode::IntAdd,
+            vec![r0(), const_vn((-1i64) as u64, 4)],
+            Some(r0()),
+        )];
+        let add_c = compiler.compile(0x7300, &add_ops, 0x7304, 1).unwrap();
+        assert_eq!(add_c.ops_compiled, 1);
+        assert!(
+            add_c.code.windows(3).any(|w| w == [0x48, 0x01, 0xC8]),
+            "expected `add rax, rcx` with zero-extended 0xFFFF_FFFF"
+        );
+
+        // 4. IntEqual(r0_64, const(0x100, 1)) must compare against masked 0, not 0x100.
+        let cmp_ops = vec![op(
+            PcodeOpcode::IntEqual,
+            vec![r0(), const_vn(0x100, 1)],
+            Some(reg_vn(8, 1)),
+        )];
+        let cmp_c = compiler.compile(0x7400, &cmp_ops, 0x7404, 1).unwrap();
+        assert_eq!(cmp_c.ops_compiled, 1);
+        assert!(
+            cmp_c.code.windows(4).any(|w| w == [0x48, 0x83, 0xF8, 0x00]),
+            "expected `cmp rax, 0` for masked 1-byte constant 0x100"
+        );
+        assert!(
+            !cmp_c
+                .code
+                .windows(6)
+                .any(|w| w == [0x48, 0x81, 0xF8, 0x00, 0x01, 0x00]
+                    || w == [0x48, 0x3D, 0x00, 0x01, 0x00, 0x00]),
+            "unexpected unmasked cmp against 0x100"
         );
     }
 
