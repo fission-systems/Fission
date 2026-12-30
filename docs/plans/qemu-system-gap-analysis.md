@@ -51,3 +51,22 @@ Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]
 - **Unit & hardware-sequence tests:** every device and MMU mode tested against Intel/AMD SDM and OSDev/datasheet programming sequences (PIC ICW1–ICW4, PIT latch/modes, 16550A DLAB/FIFO/loopback/IRQs, PCI CF8/CFC probing, ACPI checksums, page-table permission/NX/WP/SMEP/SMAP/A/D/huge-page matrices, IDT/IST/ring-transition/double-fault/triple-fault frames).
 - **External oracle (test-only):** where `llvm-mc` and `qemu-system-x86_64` are present, compare minimal bare-metal kernel serial (COM1) output byte-for-byte.
 - **No regressions to existing engine:** `cargo nextest run -p fission-emulator`, `cargo clippy -p fission-emulator --locked -- -D warnings -A clippy::style -A clippy::complexity`, `cargo fmt --all --check`, and `cargo xtask preflight` on every PR.
+
+## Implementation Status (PR #3215 – #3250)
+
+| Subsystem | PR(s) | Status & Evidence |
+|---|---|---|
+| Physical bus, RAM/ROM/MMIO/PIO, IRQ | #3216 | Implemented (`system::bus`), CI passed |
+| Legacy PC devices (UART/PIC/PIT/CMOS/PS2/PCI) | #3218 | Implemented (`system::devices`), CI passed |
+| x86 control regs, MSRs, MMU (2/3/4/5-level), CPUID, IVT/IDT | #3219, #3224 | Implemented (`system::x86`), CI passed |
+| APIC, IOAPIC, HPET, ACPI (`RSDP`/`RSDT`/`XSDT`/`FADT`/`MADT`/`MCFG`/`HPET`/`DSDT` `_S5_`) | #3220, #3246 | Implemented; all 8 ACPI checksums verified |
+| Storage, net, display, firmware (`ATA`/`AHCI`/`NVMe 1.4`/`VirtIO-blk`/`VirtIO-net`/`VGA`/`fw_cfg`/`xHCI 1.1`+Event Ring) | #3221, #3228, #3230, #3236, #3244, #3245 | Implemented (`system::devices`), `system::` 47/47 passed |
+| PCIe ECAM (`0xB000_0000`) & 64-bit MSI → `LocalApic` | #3243 | Implemented (`pci.rs`, `machine.rs`), CI passed |
+| Runtime loop, `SystemEnv`, `SystemBusRamAdapter`, Real Mode QEMU parity | #3222, #3223, #3225, #3226 | `real_mode_boot_sector_matches_qemu_serial_output` matches `qemu-system-x86_64` (`"FISS\n"` + S5) |
+| Dynamic mode switching (`Real16↔Prot32↔Long64`), `XSAVE`/`XRSTOR`, SMP (`INIT`/`SIPI`/TLB shootdown) | #3227, #3230 | Implemented (`mode_switch.rs`, `smp.rs`), tests passed |
+| Boot protocols (`bzImage`, Multiboot1, UEFI 2.70 PE32+ loader, BootServices/RuntimeServices/ConOut/GOP + Win64 trap dispatch) | #3222, #3223, #3229, #3237, #3241, #3242 | Live x86-64 EFI stub ran `OutputString` → `GOP` → `AllocatePages` → `GetMemoryMap` → `ExitBootServices` → S5 |
+| Opt-in `fission-jit` (ADR 0044: Win64 x86-64 + AArch64 `MAP_JIT`, RegCache, SoftTLB, IBTC, TB fusion, `1 KiB` regs) | #3231–#3235, #3238–#3240, #3247–#3250 | Apple Silicon: `1,000,000 TBs / 0.53 ms (1,886.3 M TBs/s)`; `x86_64` Linux CI (PR #3240) 4/4 shards passed; `fission-emulator --features jit` `0/33 → 33/33 (100% native)`, `forbid(unsafe_code)` + `wasm32-wasip1` clean |
+
+### Remaining External Items
+1. Unmodified real Windows (`bootmgfw.efi`/`winload.efi`/`ntoskrnl.exe`) and Linux (`bzImage` + initrd) guest images are not present in this repo and have not been booted end-to-end yet.
+2. Sequential merge of stacked PRs #3215–#3250 and `formal/registry` `source_sha256` re-pin (root `Cargo.toml` added `crates/fission-jit`).
