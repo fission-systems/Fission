@@ -1,0 +1,53 @@
+# QEMU-System Gap Analysis & Split-PR Implementation Plan
+
+**Date:** 2026-12-30  
+**Related ADR:** [ADR 0043](../adr/0043-full-system-emulation-architecture.md)  
+**Baseline commit:** `b846b4f3d`
+
+This document records the measured architectural gap between `crates/fission-emulator` today and `qemu-system-x86_64` for running full operating systems (Linux and Windows), and tracks the split-PR sequence to close it in pure safe Rust.
+
+## What `fission-emulator` already has
+
+Inspected directly in `crates/fission-emulator/` and `crates/fission-sleigh/specs/languages/x86/`:
+
+- **User-mode engine:** p-code interpreter over cached `PreparedBlock`s (`src/interp.rs`, `src/block_cache.rs`), closure-threaded compact ops (`interp::Threaded`), pure-Rust IEEE 754 softfloat (`src/softfloat.rs`), `#![cfg_attr(not(test), forbid(unsafe_code))]`.
+- **User-mode OS HLE:** Linux ELF loader, dynamic linker, syscalls, signals, cooperative tasks (`src/os/linux/`); Windows PE loader, PEB/TEB/LDR, CRT, legacy APIs, cooperative threads, SEH (`src/os/windows/`).
+- **SLEIGH x86 decoding:** `x86:LE:16:Real Mode`, `x86:LE:16:Protected Mode`, `x86:LE:32:default`, `x86:LE:64:default` already define and lift `CR0`–`CR7`, `XCR0`, `IDTR`, `GDTR`, `LDTR`, `TR`, `in`, `out`, `rdmsr`, `wrmsr`, `invlpg`, `invlpga`, `invpcid`, `sysenter`, `sysexit`, `syscall`, `sysret`, `swapgs`, `cpuid*`, `rdtsc`, `rdtscp`, `swi`, `clts`, `xsave*`/`xrstor*`, `cli`, `sti`, `hlt`, `iret*`.
+- **Verification harnesses:** `tests/native_differential/` (vs host CPU), `tests/integration/qemu_differential/` (12+ ISAs vs QEMU user-mode, judged against manuals).
+- **Processor userops (`src/os/env.rs`):** only baseline `cpuid` leaves `0..=1` (`GenuineIntel`, FPU/TSC/MSR/PAE/CX8/CMOV/MMX/FXSR/SSE/SSE2), `rdtsc`, barriers/hints, and Cortex-M system registers.
+
+## Gap matrix: `fission-emulator` vs `qemu-system-x86_64`
+
+| # | Subsystem | `fission-emulator` today | `qemu-system-x86_64` requirement | Severity | Target PR |
+|---|---|---|---|---|---|
+| 1 | Physical bus & PIO/MMIO | Flat virtual `PageMap` (`src/pcode/page_map.rs`); `BareMetalEnv::mmio_regions` only logs and returns `0`; `in`/`out` unanswered. | Physical RAM/ROM, non-overlapping MMIO dispatch, Port I/O `0x0000..=0xFFFF`, IRQ aggregation, DMA. | Critical | PR 2 |
+| 2 | Legacy PC platform devices | None. | 8259A dual PIC, 8254 PIT, 16550A UART (COM1–4), MC146818 CMOS/RTC, 8042 PS/2 + A20 gate, PCI host bridge (`0xCF8`/`0xCFC`). | Critical | PR 3 |
+| 3 | Control regs, MSRs & segmentation | Raw SLEIGH register storage only; `rdmsr`/`wrmsr` and descriptor-table userops unanswered; no side effects on `CR0`/`CR3`/`CR4`. | `CR0`/`CR2`/`CR3`/`CR4`/`CR8`, `EFER`, `STAR`/`LSTAR`/`CSTAR`/`SFMASK`, `SYSENTER_*`, `FS_BASE`/`GS_BASE`/`KERNEL_GS_BASE`, `PAT`, `APIC_BASE`, GDT/LDT/IDT/TSS descriptor parsing & hidden caches. | Critical | PR 4 |
+| 4 | Hardware MMU & TLB | Virtual-only R/W/X `PageMap`; no page-table walk; no `#PF` error code or `CR2`; `invlpg`/`invpcid` unanswered. | 2-level 32-bit, PAE 3-level, PML4 4-level, PML5 5-level walks; 4KB/2MB/4MB/1GB pages; `U/S`, `R/W`, `NX`, `WP`, `SMEP`, `SMAP`; A/D bits; TLB + `INVLPG`/`CR3`/`PGE`/`PCID` invalidation. | Critical | PR 4 |
+| 5 | Interrupts, exceptions & rings | `GuestTrap` halts (or user-mode `SIGSEGV`/SEH). No IDT dispatch, hardware IRQ queue, `IF` gating, `#DF`/triple fault, or `IRET` ring return. | Real-mode IVT, 32-bit & 64-bit IDT gates, TSS/IST stack switching, error-code pushes, `IF`/`STI` shadow, NMI, `#DF`/triple fault, `HLT` sleep/wake, `SYSCALL`/`SYSRET`/`SYSENTER`/`SYSEXIT`/`SWAPGS`. | Critical | PR 4 & PR 7 |
+| 6 | Extended CPUID & XSTATE | `cpuid` leaves `0..=1` only; no extended leaves (`0x8000_0000..`), leaf `0x7`/`0xB`/`0xD`/`0x4000_0000`; no `rdtscp`/`xgetbv`/`xsetbv`. | Full CPUID hierarchy reporting only actually implemented features (LM, NX, SYSCALL, 1GB pages, x2APIC, TSC-deadline, XSAVE, etc.), `rdtscp`, `xgetbv`/`xsetbv`, `XCR0`. | High | PR 4 & PR 8 |
+| 7 | APIC, HPET & ACPI | None. | Local APIC (xAPIC MMIO `0xFEE00000` + x2APIC MSRs), I/O APIC (`0xFEC00000`), HPET (`0xFED00000`), ACPI RSDP/RSDT/XSDT/FADT/MADT/MCFG + PM timer/reset. | Critical | PR 5 |
+| 8 | Storage & console/display | None. | IDE/ATA PIO (`0x1F0..=0x1F7`, `0x3F6`), VirtIO-blk (`virtio-blk` v1.x), VGA text mode (`0xB8000` + CRTC) and Bochs VBE linear framebuffer. | Critical | PR 6 |
+| 9 | Kernel boot protocols | ELF/PE/flat raw binary loaders only. | Linux `bzImage` direct boot protocol (`boot_params`, E820, cmdline, initrd), Multiboot1/2, and UEFI/PE32+ stub for Windows bootmgr/ntoskrnl. | Critical | PR 7 & PR 8 |
+| 10 | Dynamic CPU mode switching | Single static SLEIGH language per `Emulator` instance. | Seamless Real 16 ↔ Protected 16/32 ↔ Compatibility ↔ Long 64 transitions triggered by `CR0.PE`, `EFER.LME`/`CR0.PG`, and `CS.L`/`CS.D` reloads. | Critical | PR 8 |
+| 11 | Multi-vCPU SMP | Single vCPU only. | Multiple vCPU execution contexts, INIT/SIPI/SIPI startup, APIC IPI delivery, atomic memory ordering, cross-vCPU TLB shootdowns. | High | Post-PR 8 |
+| 12 | Execution throughput | P-code interpreter (~1–2 orders of magnitude slower than TCG; JIT removed in #1607 per `AGENTS.md`). | Fast block execution with inline TLB + direct TB chaining (TCG-class) for multi-billion-instruction desktop OS boots. | High (Windows GUI) | Interpreter opts first; JIT requires owner ADR |
+
+## Split-PR Roadmap
+
+Each PR is independently buildable, tested, and follows `#![forbid(unsafe_code)]`, zero new production dependencies, and clean ownership inside `crates/fission-emulator/src/system/`:
+
+1. **PR 1 (this PR):** Gap analysis + ADR 0043.
+2. **PR 2:** `system::bus` — `IoDevice` trait, physical RAM/ROM, MMIO/PIO dispatch, IRQ lines, unhandled access accounting.
+3. **PR 3:** `system::devices::{uart16550, pic8259, pit8254, cmos_rtc, ps2, pci}` — core legacy PC platform devices.
+4. **PR 4:** `system::x86::{regs, cpuid, mmu, interrupts}` — control regs, MSRs, segmentation, 2/3/4/5-level paging + TLB, extended CPUID, IVT/IDT dispatch & triple-fault detection.
+5. **PR 5:** `system::devices::{lapic, ioapic, hpet, acpi}` — xAPIC/x2APIC, IOAPIC, HPET, ACPI table builder + PM timer.
+6. **PR 6:** `system::devices::{ata, virtio_blk, vga}` — ATA PIO disk, VirtIO-blk virtqueue DMA device, VGA text / Bochs VBE framebuffer.
+7. **PR 7:** `system::env` + `system::boot::linux_bzimage` — `SystemEnv` wired into `Emulator`, Linux `bzImage` loader, bare-metal x86-64 kernel integration tests & external differential comparison against `qemu-system-x86_64` COM1 output.
+8. **PR 8:** Dynamic Real/Protected/Long mode switching, Multiboot loader, XSAVE/XRSTOR/XCR0 & Windows kernel bring-up foundations.
+
+## Verification Strategy
+
+- **Unit & hardware-sequence tests:** every device and MMU mode tested against Intel/AMD SDM and OSDev/datasheet programming sequences (PIC ICW1–ICW4, PIT latch/modes, 16550A DLAB/FIFO/loopback/IRQs, PCI CF8/CFC probing, ACPI checksums, page-table permission/NX/WP/SMEP/SMAP/A/D/huge-page matrices, IDT/IST/ring-transition/double-fault/triple-fault frames).
+- **External oracle (test-only):** where `llvm-mc` and `qemu-system-x86_64` are present, compare minimal bare-metal kernel serial (COM1) output byte-for-byte.
+- **No regressions to existing engine:** `cargo nextest run -p fission-emulator`, `cargo clippy -p fission-emulator --locked -- -D warnings -A clippy::style -A clippy::complexity`, `cargo fmt --all --check`, and `cargo xtask preflight` on every PR.

@@ -793,6 +793,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fission-jit"
+version = "1.2.0"
+dependencies = [
+ "fission-pcode-ir",
+ "thiserror",
+]
+
+[[package]]
 name = "fission-kb"
 version = "0.1.0"
 source = "git+https://github.com/fission-systems/fission-data?rev=930e74fbca0a8b83d5085e60e235704e001a9203#930e74fbca0a8b83d5085e60e235704e001a9203"
