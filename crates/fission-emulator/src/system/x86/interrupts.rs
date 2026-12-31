@@ -68,6 +68,24 @@ pub enum InterruptError {
     TripleFault,
 }
 
+fn read_virt_u32(
+    cpu: &X86SystemState,
+    mmu: &mut X86Mmu,
+    bus: &mut SystemBus,
+    va: u64,
+    rf: u64,
+) -> Result<u32, InterruptError> {
+    let mut bytes = [0u8; 4];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        let addr = va.wrapping_add(i as u64);
+        let t = mmu
+            .translate(cpu, bus, addr, AccessType::Read, rf)
+            .map_err(|_| InterruptError::MemoryFault { addr })?;
+        *b = bus.read_phys_u8(t.phys_addr);
+    }
+    Ok(u32::from_le_bytes(bytes))
+}
+
 fn read_virt_u64(
     cpu: &X86SystemState,
     mmu: &mut X86Mmu,
@@ -182,6 +200,58 @@ fn deliver_real(
     })
 }
 
+fn read_sys_u32(
+    cpu: &mut X86SystemState,
+    mmu: &mut X86Mmu,
+    bus: &mut SystemBus,
+    va: u64,
+    rf: u64,
+) -> Result<u32, InterruptError> {
+    let saved = cpu.cs.access;
+    cpu.cs.access &= !0x60;
+    let res = read_virt_u32(cpu, mmu, bus, va, rf);
+    cpu.cs.access = saved;
+    res
+}
+
+fn read_sys_u64(
+    cpu: &mut X86SystemState,
+    mmu: &mut X86Mmu,
+    bus: &mut SystemBus,
+    va: u64,
+    rf: u64,
+) -> Result<u64, InterruptError> {
+    let saved = cpu.cs.access;
+    cpu.cs.access &= !0x60;
+    let res = read_virt_u64(cpu, mmu, bus, va, rf);
+    cpu.cs.access = saved;
+    res
+}
+
+fn push_prot32_word(
+    sp: &mut u64,
+    val: u32,
+    cpu: &X86SystemState,
+    mmu: &mut X86Mmu,
+    bus: &mut SystemBus,
+    rf: u64,
+) -> Result<(), InterruptError> {
+    *sp = sp.wrapping_sub(4) & 0xFFFF_FFFF;
+    for (i, &b) in val.to_le_bytes().iter().enumerate() {
+        let addr = sp.wrapping_add(i as u64);
+        let t = mmu
+            .translate(cpu, bus, addr, AccessType::Write, rf)
+            .map_err(|_| InterruptError::MemoryFault { addr })?;
+        bus.write_phys_u8(t.phys_addr, b);
+    }
+    Ok(())
+}
+
+fn set_selector_dpl(seg: &mut SegmentCache, selector: u16, dpl: u8) {
+    seg.selector = selector;
+    seg.access = (seg.access & !0x60) | (u16::from(dpl & 3) << 5);
+}
+
 fn deliver_prot32(
     cpu: &mut X86SystemState,
     mmu: &mut X86Mmu,
@@ -195,41 +265,49 @@ fn deliver_prot32(
     if desc_off + 7 > u64::from(cpu.idtr.limit) {
         return Err(InterruptError::IdtLimit { vec });
     }
-    let gate = read_virt_u64(cpu, mmu, bus, cpu.idtr.base + desc_off, regs.rflags)?;
+    let gate = read_sys_u64(
+        cpu,
+        mmu,
+        bus,
+        cpu.idtr.base.wrapping_add(desc_off),
+        regs.rflags,
+    )?;
     let type_attr = ((gate >> 40) & 0xFF) as u8;
     if (type_attr & 0x80) == 0 {
         return Err(InterruptError::GateNotPresent { vec });
     }
     let target_cs = ((gate >> 16) & 0xFFFF) as u16;
+    let target_dpl = (target_cs & 3) as u8;
     let target_eip = (gate & 0xFFFF) | ((gate >> 32) & 0xFFFF_0000);
     let is_interrupt_gate = (type_attr & 0x0F) == 0x0E;
-    let mut sp = regs.rsp & 0xFFFF_FFFF;
-    let push32 = |sp: &mut u64,
-                  v: u32,
-                  cpu: &X86SystemState,
-                  mmu: &mut X86Mmu,
-                  bus: &mut SystemBus|
-     -> Result<(), InterruptError> {
-        *sp = sp.wrapping_sub(4) & 0xFFFF_FFFF;
-        let bytes = v.to_le_bytes();
-        for (i, &b) in bytes.iter().enumerate() {
-            let t = mmu
-                .translate(cpu, bus, *sp + i as u64, AccessType::Write, regs.rflags)
-                .map_err(|_| InterruptError::MemoryFault {
-                    addr: *sp + i as u64,
-                })?;
-            bus.write_phys_u8(t.phys_addr, b);
-        }
-        Ok(())
+    let old_cpl = cpu.cpl();
+    let old_cs = cpu.cs.selector;
+    let old_ss = cpu.ss.selector;
+    let old_esp = regs.rsp as u32;
+    let rf = regs.rflags;
+
+    let stack_switch = if old_cpl > target_dpl && cpu.tr.base != 0 {
+        let esp0 = read_sys_u32(cpu, mmu, bus, cpu.tr.base.wrapping_add(4), rf)?;
+        let ss0 = read_sys_u32(cpu, mmu, bus, cpu.tr.base.wrapping_add(8), rf)? as u16;
+        Some((esp0, ss0))
+    } else {
+        None
     };
-    push32(&mut sp, regs.rflags as u32, cpu, mmu, bus)?;
-    push32(&mut sp, u32::from(cpu.cs.selector), cpu, mmu, bus)?;
-    push32(&mut sp, regs.rip as u32, cpu, mmu, bus)?;
-    if is_exception && exception_has_error_code(vec) {
-        push32(&mut sp, error_code.unwrap_or(0) as u32, cpu, mmu, bus)?;
+
+    let mut sp = stack_switch.map_or(u64::from(old_esp), |(esp0, _)| u64::from(esp0));
+    set_selector_dpl(&mut cpu.cs, target_cs, target_dpl);
+    if let Some((_, ss0)) = stack_switch {
+        set_selector_dpl(&mut cpu.ss, ss0, target_dpl);
+        push_prot32_word(&mut sp, u32::from(old_ss), cpu, mmu, bus, rf)?;
+        push_prot32_word(&mut sp, old_esp, cpu, mmu, bus, rf)?;
     }
-    cpu.cs.selector = target_cs;
-    let mut new_rflags = regs.rflags & !(rflags::TF | rflags::NT | rflags::RF);
+    push_prot32_word(&mut sp, rf as u32, cpu, mmu, bus, rf)?;
+    push_prot32_word(&mut sp, u32::from(old_cs), cpu, mmu, bus, rf)?;
+    push_prot32_word(&mut sp, regs.rip as u32, cpu, mmu, bus, rf)?;
+    if is_exception && exception_has_error_code(vec) {
+        push_prot32_word(&mut sp, error_code.unwrap_or(0) as u32, cpu, mmu, bus, rf)?;
+    }
+    let mut new_rflags = rf & !(rflags::TF | rflags::NT | rflags::RF);
     if is_interrupt_gate {
         new_rflags &= !rflags::IF;
     }
@@ -254,9 +332,9 @@ fn deliver_long64(
     if desc_off + 15 > u64::from(cpu.idtr.limit) {
         return Err(InterruptError::IdtLimit { vec });
     }
-    let gate_addr = cpu.idtr.base + desc_off;
-    let lo = read_virt_u64(cpu, mmu, bus, gate_addr, regs.rflags)?;
-    let hi = read_virt_u64(cpu, mmu, bus, gate_addr + 8, regs.rflags)?;
+    let gate_addr = cpu.idtr.base.wrapping_add(desc_off);
+    let lo = read_sys_u64(cpu, mmu, bus, gate_addr, regs.rflags)?;
+    let hi = read_sys_u64(cpu, mmu, bus, gate_addr.wrapping_add(8), regs.rflags)?;
     let type_attr = ((lo >> 40) & 0xFF) as u8;
     if (type_attr & 0x80) == 0 {
         return Err(InterruptError::GateNotPresent { vec });
@@ -271,11 +349,11 @@ fn deliver_long64(
 
     let mut sp = if ist >= 1 && cpu.tr.base != 0 {
         // 64-bit TSS IST1..IST7 live at offset 0x24 + (ist - 1) * 8.
-        let ist_addr = cpu.tr.base + 0x24 + u64::from(ist - 1) * 8;
-        read_virt_u64(cpu, mmu, bus, ist_addr, regs.rflags)?
+        let ist_addr = cpu.tr.base.wrapping_add(0x24 + u64::from(ist - 1) * 8);
+        read_sys_u64(cpu, mmu, bus, ist_addr, regs.rflags)?
     } else if old_cpl != 0 && cpu.tr.base != 0 {
         // Privilege switch to ring 0: RSP0 lives at TSS offset 0x04.
-        read_virt_u64(cpu, mmu, bus, cpu.tr.base + 0x04, regs.rflags)?
+        read_sys_u64(cpu, mmu, bus, cpu.tr.base.wrapping_add(0x04), regs.rflags)?
     } else {
         regs.rsp
     };
@@ -324,10 +402,11 @@ pub fn iret_64(
     current_rflags: u64,
 ) -> Result<IretOutcome, InterruptError> {
     let rip = read_virt_u64(cpu, mmu, bus, rsp, current_rflags)?;
-    let cs = read_virt_u64(cpu, mmu, bus, rsp + 8, current_rflags)? as u16;
-    let rf = read_virt_u64(cpu, mmu, bus, rsp + 16, current_rflags)? | rflags::RESERVED1;
-    let new_rsp = read_virt_u64(cpu, mmu, bus, rsp + 24, current_rflags)?;
-    let ss = read_virt_u64(cpu, mmu, bus, rsp + 32, current_rflags)? as u16;
+    let cs = read_virt_u64(cpu, mmu, bus, rsp.wrapping_add(8), current_rflags)? as u16;
+    let rf =
+        read_virt_u64(cpu, mmu, bus, rsp.wrapping_add(16), current_rflags)? | rflags::RESERVED1;
+    let new_rsp = read_virt_u64(cpu, mmu, bus, rsp.wrapping_add(24), current_rflags)?;
+    let ss = read_virt_u64(cpu, mmu, bus, rsp.wrapping_add(32), current_rflags)? as u16;
     cpu.cs = SegmentCache::flat_64_code(cs, (cs & 3) as u8);
     cpu.ss = SegmentCache::flat_64_data(ss, (ss & 3) as u8);
     Ok(IretOutcome {
@@ -336,6 +415,53 @@ pub fn iret_64(
         rflags: rf,
         cs,
         ss: Some(ss),
+    })
+}
+
+/// Unwind a 32-bit Protected Mode `IRETD` frame (`EIP, CS, EFLAGS`, plus
+/// `ESP, SS` when returning to a less-privileged ring).
+pub fn iret_32(
+    cpu: &mut X86SystemState,
+    mmu: &mut X86Mmu,
+    bus: &mut SystemBus,
+    esp: u32,
+    current_rflags: u64,
+) -> Result<IretOutcome, InterruptError> {
+    let old_cpl = cpu.cpl();
+    let sp = u64::from(esp);
+    let eip = u64::from(read_virt_u32(cpu, mmu, bus, sp, current_rflags)?);
+    let cs = read_virt_u32(cpu, mmu, bus, sp.wrapping_add(4), current_rflags)? as u16;
+    let ef = u64::from(read_virt_u32(
+        cpu,
+        mmu,
+        bus,
+        sp.wrapping_add(8),
+        current_rflags,
+    )?) | rflags::RESERVED1;
+    let target_rpl = (cs & 3) as u8;
+    let (new_rsp, new_ss) = if target_rpl > old_cpl {
+        let ret_esp = u64::from(read_virt_u32(
+            cpu,
+            mmu,
+            bus,
+            sp.wrapping_add(12),
+            current_rflags,
+        )?);
+        let ret_ss = read_virt_u32(cpu, mmu, bus, sp.wrapping_add(16), current_rflags)? as u16;
+        cpu.ss.selector = ret_ss;
+        cpu.ss.access = (cpu.ss.access & !0x60) | (u16::from(ret_ss & 3) << 5);
+        (ret_esp, Some(ret_ss))
+    } else {
+        (u64::from(esp.wrapping_add(12)), None)
+    };
+    cpu.cs.selector = cs;
+    cpu.cs.access = (cpu.cs.access & !0x60) | (u16::from(target_rpl) << 5);
+    Ok(IretOutcome {
+        rip: eip,
+        rsp: new_rsp,
+        rflags: ef,
+        cs,
+        ss: new_ss,
     })
 }
 
@@ -477,5 +603,192 @@ mod tests {
         let ret = iret_real(&mut cpu, &mut bus, out.new_rsp as u16);
         assert_eq!(ret.rip, 0x0500);
         assert_eq!(ret.rsp, 0x8000);
+    }
+
+    #[test]
+    fn prot32_interrupt_and_iret32_roundtrip_intra_and_inter_privilege() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_0000).unwrap();
+        let mut cpu = X86SystemState::reset_real_mode();
+        cpu.cr0 |= cr0::PE;
+        cpu.cs = SegmentCache {
+            selector: 0x08,
+            base: 0,
+            limit: 0xFFFF_FFFF,
+            access: 0xC09A,
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x10,
+            base: 0,
+            limit: 0xFFFF_FFFF,
+            access: 0xC092,
+        };
+        cpu.idtr.base = 0x2000;
+        cpu.idtr.limit = 0x07FF;
+
+        // 32-bit interrupt gate for vector 0x30 -> CS 0x08, handler 0x0000_5000.
+        let handler = 0x0000_5000u64;
+        let gate = (handler & 0xFFFF)
+            | (0x08u64 << 16)
+            | (0x8Eu64 << 40)
+            | ((handler & 0xFFFF_0000) << 32);
+        bus.write_phys_u64(0x2000 + 0x30 * 8, gate);
+
+        let mut mmu = X86Mmu::new();
+        let out = deliver_interrupt(
+            &mut cpu,
+            &mut mmu,
+            &mut bus,
+            InterruptRegs {
+                rip: 0x1234,
+                rsp: 0x9000,
+                rflags: rflags::IF | rflags::RESERVED1,
+            },
+            0x30,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(out.new_rip, 0x5000);
+        assert_eq!(out.new_rsp, 0x8FF4);
+        assert_eq!(out.new_rflags & rflags::IF, 0);
+
+        let ret = iret_32(&mut cpu, &mut mmu, &mut bus, out.new_rsp as u32, 0).unwrap();
+        assert_eq!(ret.rip, 0x1234);
+        assert_eq!(ret.cs, 0x08);
+        assert_eq!(ret.rsp, 0x9000);
+        assert_eq!(ret.ss, None);
+        assert_ne!(ret.rflags & rflags::IF, 0);
+
+        // Inter-privilege return from ring 0 to ring 3 pops ESP and SS as well.
+        bus.write_phys_u32(0x7000, 0x0000_2222); // EIP
+        bus.write_phys_u32(0x7004, 0x0000_001B); // CS (RPL=3)
+        bus.write_phys_u32(0x7008, (rflags::IF | rflags::RESERVED1) as u32);
+        bus.write_phys_u32(0x700C, 0x0000_A000); // ESP
+        bus.write_phys_u32(0x7010, 0x0000_0023); // SS (RPL=3)
+        let ret_r3 = iret_32(&mut cpu, &mut mmu, &mut bus, 0x7000, 0).unwrap();
+        assert_eq!(ret_r3.rip, 0x2222);
+        assert_eq!(ret_r3.cs, 0x1B);
+        assert_eq!(ret_r3.rsp, 0xA000);
+        assert_eq!(ret_r3.ss, Some(0x23));
+        assert_eq!(cpu.cpl(), 3);
+    }
+
+    #[test]
+    fn long64_ring3_interrupt_reads_supervisor_idt_and_tss_with_paging() {
+        // Identity-map 0..2 MiB as supervisor-only (U/S=0, R/W=1, P=1).
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_0000).unwrap();
+        let pml4 = 0x1000u64;
+        let pdpt = 0x2000u64;
+        let pd = 0x3000u64;
+        bus.write_phys_u64(pml4, pdpt | 0x03);
+        bus.write_phys_u64(pdpt, pd | 0x03);
+        bus.write_phys_u64(pd, 0x83); // 2 MiB supervisor-only RW page
+
+        let mut cpu = X86SystemState::long_mode_flat(pml4);
+        cpu.cs = SegmentCache::flat_64_code(0x23, 3);
+        cpu.ss = SegmentCache::flat_64_data(0x1B, 3);
+        cpu.idtr.base = 0x4000;
+        cpu.idtr.limit = 0x0FFF;
+        cpu.tr.base = 0x5000;
+        // TSS.RSP0 at offset 0x04.
+        bus.write_phys_u64(0x5004, 0x9000);
+        write_idt64_gate(&mut bus, 0x4000, 0x80, 0x10, 0x8000, 0, 0xEE);
+
+        let mut mmu = X86Mmu::new();
+        let out = deliver_interrupt(
+            &mut cpu,
+            &mut mmu,
+            &mut bus,
+            InterruptRegs {
+                rip: 0x1_2345,
+                rsp: 0x2_0000,
+                rflags: rflags::IF | rflags::RESERVED1,
+            },
+            0x80,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(out.new_rip, 0x8000);
+        assert_eq!(out.new_rsp, 0x9000 - 40);
+        assert_eq!(cpu.cpl(), 0);
+
+        let ret = iret_64(&mut cpu, &mut mmu, &mut bus, out.new_rsp, out.new_rflags).unwrap();
+        assert_eq!(ret.rip, 0x1_2345);
+        assert_eq!(ret.rsp, 0x2_0000);
+        assert_eq!(ret.cs, 0x23);
+        assert_eq!(ret.ss, Some(0x1B));
+        assert_eq!(cpu.cpl(), 3);
+    }
+
+    #[test]
+    fn prot32_ring3_interrupt_switches_to_tss_esp0_and_iretd_returns() {
+        // 32-bit paging: identity-map 0..4 MiB via 4 KiB supervisor-only pages.
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_0000).unwrap();
+        let pd = 0x1000u64;
+        let pt = 0x2000u64;
+        bus.write_phys_u32(pd, (pt as u32) | 0x03);
+        for i in 0..32u64 {
+            bus.write_phys_u32(pt + i * 4, ((i * 0x1000) as u32) | 0x03);
+        }
+
+        let mut cpu = X86SystemState::reset_real_mode();
+        cpu.cr0 |= cr0::PE | cr0::PG;
+        cpu.cr3 = pd;
+        cpu.cs = SegmentCache {
+            selector: 0x1B,
+            base: 0,
+            limit: 0xFFFF_FFFF,
+            access: 0xC0FA, // Ring 3 code
+        };
+        cpu.ss = SegmentCache {
+            selector: 0x23,
+            base: 0,
+            limit: 0xFFFF_FFFF,
+            access: 0xC0F2, // Ring 3 data
+        };
+        cpu.idtr.base = 0x4000;
+        cpu.idtr.limit = 0x07FF;
+        cpu.tr.base = 0x5000;
+        bus.write_phys_u32(0x5004, 0xA000); // TSS.ESP0
+        bus.write_phys_u16(0x5008, 0x10); // TSS.SS0
+
+        let handler = 0x0000_6000u64;
+        let gate = (handler & 0xFFFF)
+            | (0x08u64 << 16)
+            | (0xEEu64 << 40)
+            | ((handler & 0xFFFF_0000) << 32);
+        bus.write_phys_u64(0x4000 + 0x2E * 8, gate);
+
+        let mut mmu = X86Mmu::new();
+        let out = deliver_interrupt(
+            &mut cpu,
+            &mut mmu,
+            &mut bus,
+            InterruptRegs {
+                rip: 0x1_1111,
+                rsp: 0x1_8000,
+                rflags: rflags::IF | rflags::RESERVED1,
+            },
+            0x2E,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(out.new_rip, 0x6000);
+        assert_eq!(out.new_rsp, 0xA000 - 20);
+        assert_eq!(cpu.cpl(), 0);
+        assert_eq!(cpu.cs.selector, 0x08);
+        assert_eq!(cpu.ss.selector, 0x10);
+
+        let ret = iret_32(&mut cpu, &mut mmu, &mut bus, out.new_rsp as u32, 0).unwrap();
+        assert_eq!(ret.rip, 0x1_1111);
+        assert_eq!(ret.cs, 0x1B);
+        assert_eq!(ret.rsp, 0x1_8000);
+        assert_eq!(ret.ss, Some(0x23));
+        assert_eq!(cpu.cpl(), 3);
     }
 }

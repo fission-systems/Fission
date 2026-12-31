@@ -363,7 +363,9 @@ impl<'a> PreviewBuilder<'a> {
                     && out.offset < ends(storage)
                     && storage.offset < ends(out))
         });
-        shares_a_byte || (is_call && !survives_calls)
+        let is_replaced_by_call =
+            || (self.kernel_changes_register(op, storage)).unwrap_or(is_call && !survives_calls);
+        shares_a_byte || is_replaced_by_call()
     }
 
     /// Whether the write at `site` replaces all of `storage`, whose bytes are

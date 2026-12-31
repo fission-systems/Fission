@@ -159,6 +159,15 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
+        if self.options.calling_convention == CallingConvention::SystemVAmd64
+            && self.returns_a_pair()
+        {
+            return Ok(self.lower_return_pair_for_predecessor(
+                pred_idx,
+                return_block,
+                return_term_idx,
+            ));
+        }
         if self.options.is_64bit
             && let Some(source_vn) = self.return_join_source_register(return_block, return_term_idx)
         {
@@ -802,8 +811,7 @@ impl<'a> PreviewBuilder<'a> {
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
         if self.uses_primary_return_registers()
-            && let Some(expr) =
-                self.lower_arm32_return_pair_expr_from_block(idx, block, term_idx)?
+            && let Some(expr) = self.lower_return_pair_expr_from_block(idx, block, term_idx)?
         {
             return Ok(Some(expr));
         }
@@ -972,6 +980,18 @@ impl<'a> PreviewBuilder<'a> {
                 );
             }
             return Ok(Some(expr));
+        }
+        if self.uses_primary_return_registers()
+            && let Some(call_idx) = self.last_call_barrier(block, term_idx)
+            && let Some(name) = self.guarded_call_carrier_name(block, call_idx)
+        {
+            if preview_builder_diag_enabled() {
+                eprintln!(
+                    "[DIAG] return recovery: block={} path=guarded_call_carrier call_idx={} name={}",
+                    idx, call_idx, name
+                );
+            }
+            return Ok(Some(PreHirExpr::Var(name)));
         }
         if self.uses_primary_return_registers()
             && self

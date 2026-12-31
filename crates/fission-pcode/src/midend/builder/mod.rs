@@ -36,6 +36,7 @@ mod ssa_observed_bytes;
 #[cfg(test)]
 mod ssa_test_support;
 mod stale_reads;
+mod supervisor_calls;
 mod userop_effects;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
 // their historical module names.
@@ -279,7 +280,7 @@ impl<'a> PreviewBuilder<'a> {
         self.temps.contains_key(name) || self.used_param_local_names.contains(name)
     }
 
-    fn next_unused_temp_binding_name(&mut self, ty: &NirType) -> String {
+    pub(in crate::midend) fn next_unused_temp_binding_name(&mut self, ty: &NirType) -> String {
         loop {
             let before_id = self.temp_next_id;
             let candidate = next_temp_name(ty, &mut self.temp_next_id);
@@ -701,14 +702,15 @@ impl<'a> PreviewBuilder<'a> {
 
     /// One full lowering of the function. When the function can have a join
     /// web, `checkpoint` receives the builder as it stands once the prelude is
-    /// done, so a rebuild can resume there; when register reads are followed,
-    /// `stale_reads` receives it too, for the repair of stale ones.
+    /// done, so a rebuild can resume there; when register reads are followed
+    /// or the function makes a supervisor call, `prelude` receives it too, for
+    /// the repair of stale reads and the arguments of the calls.
     fn build_hir_pass_with_checkpoint(
         &mut self,
         name: &str,
         address: u64,
         checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
-        stale_reads: &mut Option<stale_reads::PreludeResume<'a>>,
+        prelude: &mut Option<stale_reads::PreludeResume<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         let _build = trace_span!(
             "preview_build_hir",
@@ -721,9 +723,9 @@ impl<'a> PreviewBuilder<'a> {
         let units = || meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
         let units_before = units();
         self.run_prelude(name, address)?;
-        if self.join_web.follows_reads {
+        if self.join_web.records_reads() {
             let charged = units() - units_before;
-            *stale_reads = Some(stale_reads::PreludeResume::new(self, charged));
+            *prelude = Some(stale_reads::PreludeResume::new(self, charged));
         }
         if self.join_web.seed.is_none()
             && !self.join_web.repair_disabled
@@ -770,8 +772,10 @@ impl<'a> PreviewBuilder<'a> {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
         MlilPreviewError::work_budget_checkpoint()?;
+        self.widen_supervisor_call_parameters();
         self.prime_call_result_bindings();
         self.prepare_checked_ssa_emission(scalar_ssa_checked);
+        self.decide_pair_returns();
         self.plan_composed_reads(scalar_ssa_checked);
         Ok(())
     }
@@ -795,7 +799,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         MlilPreviewError::work_budget_checkpoint()?;
 
-        let mut body = self.lower_body_keeping_call_argument_promises()?;
+        let mut body = self.lower_body_with_uniform_returns()?;
         self.finish_composed_reads(&mut body);
         if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
             self.detect_join_webs(address);
@@ -1233,15 +1237,20 @@ impl<'a> PreviewBuilder<'a> {
         self.block_target_keys[idx]
     }
 
-    pub(super) fn invalidate_materialization_dependent_caches(&mut self) {
+    pub(super) fn clear_terminator_cache(&mut self) {
         self.terminator_cache.clear();
+        self.dispatch.lowered_guards.clear();
+    }
+
+    pub(super) fn invalidate_materialization_dependent_caches(&mut self) {
+        self.clear_terminator_cache();
         self.selector_representatives.clear();
         self.structuring.linear_body_cache.clear();
         self.x86_branch_recovery_attempts = 0;
     }
 
     pub(super) fn invalidate_scoped_materialization_caches(&mut self) {
-        self.terminator_cache.clear();
+        self.clear_terminator_cache();
         self.selector_representatives.clear();
         self.x86_branch_recovery_attempts = 0;
     }
@@ -1294,7 +1303,8 @@ impl<'a> PreviewBuilder<'a> {
 
         // A merged read lowered first already printed this definition's
         // name (`merged_read_name_claim`).
-        let mut name = self.merged_read_name_claims.get(&key).cloned();
+        let mut name = (self.merged_read_name_claims.get(&key).cloned())
+            .or_else(|| self.register_web_variable_of_definition(op, output));
         if name.is_none() && is_register_space_id(output.space_id) {
             if let Some(candidate) = self.temp_hardware_name(output) {
                 let is_flag = Self::is_x86_status_flag_output(output);
@@ -1411,6 +1421,14 @@ impl<'a> PreviewBuilder<'a> {
         {
             return binding.clone();
         }
+        let web_variable = self.register_web_variable_at_merge(block_idx, output);
+        if let Some(name) = &web_variable
+            && let Some(binding) = self.temps.get(name).cloned()
+        {
+            self.explicit_merge_bindings.insert(key, name.clone());
+            self.invalidate_materialization_dependent_caches();
+            return binding;
+        }
 
         let ty = type_from_size(output.size, false);
         // An ABI slot identifies the incoming value, not every later value
@@ -1451,7 +1469,9 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             None
         };
-        let name = if let Some(param) = param_name {
+        let name = if let Some(name) = web_variable {
+            name
+        } else if let Some(param) = param_name {
             param
         } else if let Some(hw) = hw_name {
             // Reuse an existing binding with the same hardware name if present.

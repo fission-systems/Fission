@@ -9,7 +9,7 @@ use fission_midend_structuring::guarded_tail_pure::collect_stmt_var_defs;
 use std::cell::{OnceCell, RefCell};
 
 /// The first lowering, indexed.
-pub(super) struct FirstLowering<'b> {
+pub(in crate::midend::builder) struct FirstLowering<'b> {
     bodies: &'b LoweredBodies,
     /// Of each block, the address of every statement and its place, sorted.
     by_address: Vec<Vec<(Option<u64>, usize)>>,
@@ -26,19 +26,19 @@ pub(super) struct FirstLowering<'b> {
 pub(super) struct RegisterWrites(Vec<Vec<(usize, bool)>>);
 
 /// What a name goes through, block by block.
-pub(super) struct NameTrack<'t> {
+pub(in crate::midend::builder) struct NameTrack<'t> {
     pub(super) writes: Rc<RegisterWrites>,
     /// Where it gets or loses the value of the register, in order, in the
     /// blocks that assign it. In any other block every write is a loss.
     effects: BTreeMap<usize, Vec<(usize, bool)>>,
     /// Where it is assigned.
-    pub(super) assigned: BTreeSet<Point>,
+    pub(in crate::midend::builder) assigned: BTreeSet<Point>,
     /// The blocks every path enters with the name having the value.
     entering: OnceCell<Vec<bool>>,
     successors: &'t [Vec<usize>],
     predecessors: &'t [Vec<usize>],
     /// Whether it has the value when the function begins.
-    on_entry: bool,
+    pub(in crate::midend::builder) on_entry: bool,
 }
 
 /// What an operation's statement does to a name.
@@ -61,7 +61,10 @@ fn at_key<K: Ord + Copy>(sorted: &[(K, usize)], key: K) -> &[(K, usize)] {
 }
 
 impl<'b> FirstLowering<'b> {
-    pub(super) fn new<'a>(builder: &'b PreviewBuilder<'a>, bodies: &'b LoweredBodies) -> Self {
+    pub(in crate::midend::builder) fn new<'a>(
+        builder: &'b PreviewBuilder<'a>,
+        bodies: &'b LoweredBodies,
+    ) -> Self {
         let mut assigning: HashMap<&'b str, Vec<Point>> = HashMap::default();
         let mut by_address = Vec::with_capacity(bodies.len());
         for (block, body) in bodies.iter().enumerate() {
@@ -107,7 +110,7 @@ impl<'b> FirstLowering<'b> {
 
     /// The statements of `block` lowered from the instruction at `address`, or
     /// from none.
-    pub(super) fn statements_at(
+    pub(in crate::midend::builder) fn statements_at(
         &self,
         block: usize,
         address: Option<u64>,
@@ -151,7 +154,7 @@ impl NameTrack<'_> {
         (self.effects.values().flatten()).any(|&(_, has_value)| has_value)
     }
 
-    pub(super) fn has_value_at(&self, (block, at): Point) -> bool {
+    pub(in crate::midend::builder) fn has_value_at(&self, (block, at): Point) -> bool {
         self.value_from_within(block, at)
             .unwrap_or_else(|| self.entering.get_or_init(|| self.enter_blocks())[block])
     }
@@ -228,7 +231,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Follow `name` for `storage`. `None` when a statement of no known
     /// operation assigns it.
-    pub(super) fn track_of<'t>(
+    pub(in crate::midend::builder) fn track_of<'t>(
         &'t self,
         name: &String,
         storage: Storage,

@@ -2862,3 +2862,424 @@ fn carried_to_a_loop_head_by_lists(
                 })
     })
 }
+
+/// `r0 = 0; do { r0 += r1; if (r0 & 1) r0 ^= 3; } while (--r2); return r0;`,
+/// the guarded write a predicated instruction (`add r0, r0, r1; tst r0, #1;
+/// eorne r0, r0, #3`).
+fn accumulator_with_guarded_write() -> PcodeFunction {
+    let r0 = reg(0x20, 4);
+    let r1 = reg(0x24, 4);
+    let r2 = reg(0x28, 4);
+    let flag = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x100,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond_zero = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x110,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let skip_target = Varnode {
+        space_id: 3,
+        offset: 0x1010,
+        size: 4,
+        is_constant: true,
+        constant_val: 0x1010,
+    };
+    let loop_target = Varnode {
+        space_id: 3,
+        offset: 0x1004,
+        size: 4,
+        is_constant: true,
+        constant_val: 0x1004,
+    };
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    1,
+                    PcodeOpcode::Copy,
+                    Some(r0.clone()),
+                    vec![Varnode::constant(0, 4)],
+                ),
+                op(2, PcodeOpcode::Branch, None, vec![loop_target.clone()]),
+            ],
+        ),
+        block_at(
+            0x1004,
+            1,
+            vec![
+                PcodeOp {
+                    address: 0x1004,
+                    ..op(
+                        3,
+                        PcodeOpcode::IntAdd,
+                        Some(r0.clone()),
+                        vec![r0.clone(), r1.clone()],
+                    )
+                },
+                PcodeOp {
+                    address: 0x1008,
+                    ..op(
+                        4,
+                        PcodeOpcode::IntAnd,
+                        Some(flag.clone()),
+                        vec![r0.clone(), Varnode::constant(1, 4)],
+                    )
+                },
+                PcodeOp {
+                    address: 0x1008,
+                    ..op(
+                        5,
+                        PcodeOpcode::IntEqual,
+                        Some(cond_zero.clone()),
+                        vec![flag.clone(), Varnode::constant(0, 1)],
+                    )
+                },
+                // Same-block forward skip guarding the predicated xor on r0.
+                PcodeOp {
+                    address: 0x100c,
+                    ..op(
+                        6,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![skip_target.clone(), cond_zero.clone()],
+                    )
+                },
+                PcodeOp {
+                    address: 0x100c,
+                    ..op(
+                        7,
+                        PcodeOpcode::IntXor,
+                        Some(r0.clone()),
+                        vec![r0.clone(), Varnode::constant(3, 4)],
+                    )
+                },
+                PcodeOp {
+                    address: 0x1010,
+                    ..op(
+                        8,
+                        PcodeOpcode::IntSub,
+                        Some(r2.clone()),
+                        vec![r2.clone(), Varnode::constant(1, 4)],
+                    )
+                },
+                PcodeOp {
+                    address: 0x1014,
+                    ..op(9, PcodeOpcode::CBranch, None, vec![loop_target, r2.clone()])
+                },
+            ],
+        ),
+        block_at(0x1018, 2, vec![op(10, PcodeOpcode::Return, None, vec![r0])]),
+    ];
+    blocks[0].successors = vec![1];
+    blocks[1].successors = vec![1, 2];
+    pcode_function(blocks)
+}
+
+fn arm_options() -> MlilPreviewOptions {
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::Arm32;
+    options.pointer_size = 4;
+    options.is_64bit = false;
+    options.format = "ELF".to_string();
+    options.pe_x64_only = false;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options
+}
+
+/// Lowers the block ahead of the loop and returns the variable it seeds.
+fn lower_seed(builder: &mut PreviewBuilder<'_>, pcode: &PcodeFunction) -> String {
+    let preheader = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("preheader lowering");
+    preheader
+        .iter()
+        .find_map(lhs_var)
+        .unwrap_or_else(|| panic!("expected preheader seed binding, got {preheader:?}"))
+        .to_string()
+}
+
+/// The update of a loop-carried accumulator ahead of a same-block predicated
+/// write keeps the variable its seed was given.
+///
+/// The guarded write keeps the register out of scalar SSA emission, so the
+/// seed and the loop-carried add are distinct interfering high variables on
+/// the same storage; the cover check must not count the claims of values that
+/// stay in the loop's own variable.
+#[test]
+fn loop_carried_update_reuses_seed_before_same_block_guarded_write() {
+    let pcode = accumulator_with_guarded_write();
+    let options = arm_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let seed_name = lower_seed(&mut builder, &pcode);
+    let loop_body = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("loop lowering");
+
+    let add_stmt = loop_body.iter().find(|stmt| {
+        matches!(
+            stmt,
+            PreHirStmt::Assign {
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    ..
+                },
+                ..
+            }
+        )
+    });
+    assert!(
+        matches!(
+            add_stmt,
+            Some(PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: add_lhs,
+                    ..
+                },
+                ..
+            }) if *lhs == seed_name && expr_var(add_lhs) == Some(seed_name.as_str())
+        ),
+        "loop-carried add should reuse seed {seed_name:?} on both lhs and accumulator input: {loop_body:?}"
+    );
+}
+
+/// The values of a register take one variable only if every one already named
+/// has it. A read lowered ahead of the writes that reach it is printed under
+/// the register's own name, and no later write can change that.
+#[test]
+fn a_register_web_already_read_under_another_name_is_not_kept_in_one_variable() {
+    let pcode = accumulator_with_guarded_write();
+    let options = arm_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let seed_name = lower_seed(&mut builder, &pcode);
+    let r0 = reg(0x20, 4);
+    let can_be_kept = |builder: &PreviewBuilder<'_>, name: &str| {
+        builder.register_web_can_be_kept_in(1, 0, &r0, name)
+    };
+    assert!(can_be_kept(&builder, &seed_name));
+    assert!(
+        !can_be_kept(&builder, "other"),
+        "the seed is in `{seed_name}`"
+    );
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 1,
+        op_idx: 0,
+    });
+    builder.note_merged_register_read(&r0, &PreHirExpr::Var(seed_name.clone()));
+    assert!(can_be_kept(&builder, &seed_name));
+    builder.note_merged_register_read(&r0, &PreHirExpr::Var("other".to_string()));
+    assert!(
+        !can_be_kept(&builder, &seed_name),
+        "the loop reads the value as `other`"
+    );
+}
+
+/// `r2 = r0; do { if (r2 < 256) r2 ^= r3; if (r2 & 1) r2 = r12; } while (--r1);
+/// return r2;`, both writes in the loop predicated instructions.
+fn loop_variable_with_two_guarded_writes() -> PcodeFunction {
+    let [r0, r1, r2, r3] = [0x20, 0x24, 0x28, 0x2c].map(|offset| reg(offset, 4));
+    let unique = |offset: u64, size: u32| Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let target = |address: u64| Varnode {
+        space_id: 3,
+        offset: address,
+        size: 4,
+        is_constant: true,
+        constant_val: address as i64,
+    };
+    let at = |address: u64, op: PcodeOp| PcodeOp { address, ..op };
+    let (above, bit, clear) = (unique(0x100, 1), unique(0x110, 4), unique(0x120, 1));
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(1, PcodeOpcode::Copy, Some(r2.clone()), vec![r0.clone()]),
+                op(2, PcodeOpcode::Branch, None, vec![target(0x1004)]),
+            ],
+        ),
+        block_at(
+            0x1004,
+            1,
+            vec![
+                at(
+                    0x1004,
+                    op(
+                        3,
+                        PcodeOpcode::IntLessEqual,
+                        Some(above.clone()),
+                        vec![Varnode::constant(256, 4), r2.clone()],
+                    ),
+                ),
+                at(
+                    0x1008,
+                    op(4, PcodeOpcode::CBranch, None, vec![target(0x100c), above]),
+                ),
+                at(
+                    0x1008,
+                    op(
+                        5,
+                        PcodeOpcode::IntXor,
+                        Some(r2.clone()),
+                        vec![r2.clone(), r3],
+                    ),
+                ),
+                at(
+                    0x100c,
+                    op(
+                        6,
+                        PcodeOpcode::IntAnd,
+                        Some(bit.clone()),
+                        vec![r2.clone(), Varnode::constant(1, 4)],
+                    ),
+                ),
+                at(
+                    0x100c,
+                    op(
+                        7,
+                        PcodeOpcode::IntEqual,
+                        Some(clear.clone()),
+                        vec![bit, Varnode::constant(0, 4)],
+                    ),
+                ),
+                at(
+                    0x1010,
+                    op(8, PcodeOpcode::CBranch, None, vec![target(0x1014), clear]),
+                ),
+                at(
+                    0x1010,
+                    op(9, PcodeOpcode::Copy, Some(r2.clone()), vec![reg(0x50, 4)]),
+                ),
+                at(
+                    0x1014,
+                    op(
+                        10,
+                        PcodeOpcode::IntSub,
+                        Some(r1.clone()),
+                        vec![r1.clone(), Varnode::constant(1, 4)],
+                    ),
+                ),
+                at(
+                    0x1018,
+                    op(11, PcodeOpcode::CBranch, None, vec![target(0x1004), r1]),
+                ),
+            ],
+        ),
+        block_at(
+            0x101c,
+            2,
+            vec![
+                op(12, PcodeOpcode::Copy, Some(r0.clone()), vec![r2]),
+                op(13, PcodeOpcode::Return, None, vec![r0]),
+            ],
+        ),
+    ];
+    blocks[0].successors = vec![1];
+    blocks[1].successors = vec![1, 2];
+    pcode_function(blocks)
+}
+
+/// A loop lowered before the block ahead of it reads its variable before any
+/// write of it has a name. The guarded writes keep the name of those reads:
+/// under another one, the next pass tests the value from before the write.
+#[test]
+fn a_guarded_write_takes_the_name_the_loop_variable_was_read_under() {
+    let pcode = loop_variable_with_two_guarded_writes();
+    let options = arm_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let loop_body = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("loop lowering");
+    let head = builder
+        .merged_register_read_name(1, &reg(0x28, 4))
+        .expect("the loop reads its variable once, at the head");
+    let guarded: Vec<_> = loop_body
+        .iter()
+        .filter_map(|stmt| match stmt {
+            PreHirStmt::If { then_body, .. } => Some(then_body.iter().find_map(lhs_var)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        guarded,
+        [Some(head.as_str()), Some(head.as_str())],
+        "the loop reads `{head}`: {loop_body:?}"
+    );
+    assert_eq!(lower_seed(&mut builder, &pcode), head);
+    assert!(
+        builder.params.contains_key(&2),
+        "`param_4` stays the fourth parameter: {:?}",
+        builder.params
+    );
+}
+
+/// A block after the loop can be lowered first and name a write of the loop
+/// variable. The name the loop reads its variable under then holds only some
+/// of the writes, and giving it to one more splits the variable further.
+#[test]
+fn the_name_a_loop_variable_was_read_under_is_not_given_once_a_write_has_another() {
+    let pcode = loop_variable_with_two_guarded_writes();
+    let options = arm_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let r2 = reg(0x28, 4);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 1,
+        op_idx: 0,
+    });
+    builder.note_merged_register_read(&r2, &PreHirExpr::Var("r2".to_string()));
+    assert_eq!(
+        builder.merged_register_read_name(1, &r2).as_deref(),
+        Some("r2")
+    );
+    let last_write = pcode.blocks[1]
+        .ops
+        .iter()
+        .rfind(|op| op.output.as_ref() == Some(&r2))
+        .expect("the loop writes its variable");
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&r2, last_write),
+        "other".to_string(),
+    );
+    assert_eq!(
+        builder.merged_register_read_name(1, &r2),
+        None,
+        "the last write of a pass is in `other`"
+    );
+}
+
+/// Once the values of a register are kept in one variable, a merge of them and
+/// a read of the merge use that variable too, not a name of their own.
+#[test]
+fn a_merge_of_a_register_web_kept_in_one_variable_is_that_variable() {
+    let pcode = accumulator_with_guarded_write();
+    let options = arm_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let seed_name = lower_seed(&mut builder, &pcode);
+    let r0 = reg(0x20, 4);
+    builder.keep_register_web_in(1, 0, &r0, &seed_name);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 1,
+        op_idx: 0,
+    });
+    let read = builder
+        .lower_varnode(&r0, &mut HashSet::default())
+        .expect("reads the loop value");
+    assert_eq!(expr_var(&read), Some(seed_name.as_str()));
+    let merge = builder.ensure_explicit_merge_binding_for_block(1, &r0);
+    assert_eq!(merge.name, seed_name);
+}

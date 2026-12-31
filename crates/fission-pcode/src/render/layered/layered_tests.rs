@@ -244,9 +244,9 @@ fn called_extern_respects_pointer_arguments_in_printed_c() {
         ..HirFunction::default()
     };
     let output = render_hir_function_with_global_decls(&hir, &MlilPreviewOptions::default());
-    // `p` is a word, so the argument is the byte after it, not the next element.
+    // The integer node adds one byte; the argument is still the pointer.
     assert!(
-        output.contains("take_pointer((unsigned long long)p + 1);"),
+        output.contains("take_pointer((unsigned long long *)((uint8_t *)p + 1));"),
         "{output}"
     );
     assert!(

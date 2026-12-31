@@ -1796,6 +1796,11 @@ pub(super) fn narrow_zero_extended_return_width(
     if *signed && !rederived_int {
         return false;
     }
+    // Zeros above a value are no part of it where one register holds both. A
+    // type of two registers says what the second one holds, a zero as well.
+    if *return_bits > 64 {
+        return false;
+    }
     let (candidates, value_return_count) =
         collect_zero_extended_return_candidates(&func.body, defs, known_binding_types);
     if value_return_count == 0 || candidates.len() != value_return_count {

@@ -1,6 +1,8 @@
 //! The machine operations the target-independent lowering needs, and the code
 //! buffer both encoders fill.
 
+use fission_sleigh::runtime::Operand;
+
 /// Registers the lowering uses. No value lives in one across two semantic ops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reg {
@@ -51,10 +53,19 @@ pub(super) struct LocalSymbol {
     pub offset: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// A branch whose target is not placed yet: a form and its operands but the
+/// last, which is the target.
+#[derive(Debug, Clone)]
+pub(super) struct Pending {
+    pub form: usize,
+    pub operands: Vec<Operand>,
+}
+
+#[derive(Debug, Clone)]
 struct Fixup {
     word: usize,
     label: Label,
+    pending: Pending,
 }
 
 /// Instruction words with their unresolved branches and relocations.
@@ -65,6 +76,8 @@ pub(super) struct CodeBuffer {
     fixups: Vec<Fixup>,
     pub relocs: Vec<Reloc>,
     pub locals: Vec<LocalSymbol>,
+    /// The first instruction that could not be encoded.
+    error: Option<String>,
 }
 
 impl CodeBuffer {
@@ -76,6 +89,18 @@ impl CodeBuffer {
         self.words.push(word);
     }
 
+    /// Emit an encoded word, or keep why there is none. A zero word holds its
+    /// place, so that later offsets stay as they would be.
+    pub fn emit_encoded(&mut self, word: Result<u32, String>) {
+        match word {
+            Ok(word) => self.emit(word),
+            Err(error) => {
+                self.error.get_or_insert(error);
+                self.emit(0);
+            }
+        }
+    }
+
     pub fn label(&mut self) -> Label {
         self.labels.push(None);
         Label(self.labels.len() - 1)
@@ -85,14 +110,15 @@ impl CodeBuffer {
         self.labels[label.0] = Some(self.words.len());
     }
 
-    /// Emit `word`, whose displacement to `label` is filled in by
+    /// Emit a placeholder for a branch to `label`, filled in by
     /// [`Self::resolve`].
-    pub fn emit_branch(&mut self, word: u32, label: Label) {
+    pub fn emit_branch(&mut self, pending: Pending, label: Label) {
         self.fixups.push(Fixup {
             word: self.words.len(),
             label,
+            pending,
         });
-        self.emit(word);
+        self.emit(0);
     }
 
     pub fn relocate(&mut self, kind: u32, symbol: &str) {
@@ -103,20 +129,21 @@ impl CodeBuffer {
         });
     }
 
-    /// Patch every branch with `encode(word, byte_distance)`; `false` when a
-    /// target is out of reach.
-    pub fn resolve(&mut self, encode: impl Fn(u32, i64) -> Option<u32>) -> bool {
-        for fixup in &self.fixups {
-            let Some(target) = self.labels[fixup.label.0] else {
-                return false;
-            };
-            let distance = 4 * (target as i64 - fixup.word as i64);
-            let Some(word) = encode(self.words[fixup.word], distance) else {
-                return false;
-            };
-            self.words[fixup.word] = word;
+    /// Fill in every branch with `encode(branch, its address, the target's)`,
+    /// and report the first instruction that has no encoding.
+    pub fn resolve(
+        &mut self,
+        encode: impl Fn(&Pending, u64, u64) -> Result<u32, String>,
+    ) -> Result<(), String> {
+        if let Some(error) = self.error.take() {
+            return Err(error);
         }
-        true
+        for fixup in &self.fixups {
+            let target = self.labels[fixup.label.0].ok_or("a branch to an unplaced label")?;
+            self.words[fixup.word] =
+                encode(&fixup.pending, 4 * fixup.word as u64, 4 * target as u64)?;
+        }
+        Ok(())
     }
 }
 
@@ -160,5 +187,21 @@ pub(super) trait Assembler {
     fn epilogue(&mut self, frame: u64);
 
     /// Append runtime helpers that were referenced and resolve branches.
-    fn finish(self) -> Option<CodeBuffer>;
+    fn finish(self) -> Result<CodeBuffer, String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_instruction_that_cannot_be_encoded_is_reported() {
+        let mut code = CodeBuffer::default();
+        code.emit_encoded(Ok(1));
+        code.emit_encoded(Err("first".to_string()));
+        code.emit_encoded(Err("second".to_string()));
+        // A failed word keeps its place.
+        assert_eq!(code.words, [1, 0, 0]);
+        assert_eq!(code.resolve(|_, _, _| Ok(0)), Err("first".to_string()));
+    }
 }

@@ -57,8 +57,15 @@ impl<'a> PreviewBuilder<'a> {
         // looks the value up. A copy the emission plan names is printed, as
         // the assignment that gives a merge its value on this path, and a
         // block holding one cannot be stepped over.
+        // Neither can one that copies into a global: that is a store.
         let pcode_idx = self.pcode_block_idx(idx);
-        if (0..block.ops.len()).any(|op| self.ssa_emitted_definition(pcode_idx, op).is_some()) {
+        if block.ops.iter().enumerate().any(|(op_idx, op)| {
+            self.ssa_emitted_definition(pcode_idx, op_idx).is_some()
+                || op
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| self.output_is_mapped_global_memory(output))
+        }) {
             return false;
         }
         self.is_linear_tail_terminator(idx, last.opcode)
@@ -381,6 +388,7 @@ impl<'a> PreviewBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::midend::support::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
     use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
     fn test_options() -> MlilPreviewOptions {
@@ -581,6 +589,88 @@ mod tests {
 
         assert!(builder.forwarding_block_defines_return_tail_live_in(1, 2));
         assert!(!builder.forwarding_block_defines_return_tail_live_in(0, 2));
+    }
+
+    /// `if (a == 3) *p = 3; else g = 95;`, laid out with the second arm in
+    /// front of the join it falls into.
+    #[test]
+    fn an_arm_that_only_stores_a_global_is_not_an_empty_one() {
+        let varnode = |space_id, offset, size| Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let number = |value| Varnode::constant(value, 4);
+        let register = |offset, size| varnode(RUST_SLEIGH_REGISTER_SPACE_ID, offset, size);
+        let equal = varnode(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x100, 1);
+        let global = varnode(3, 0x4010, 4);
+        let block = |index: u32, successors, ops: Vec<(PcodeOpcode, Option<Varnode>, _)>| {
+            let start_address = 0x1000 + 0x100 * u64::from(index);
+            let ops = (0u32..).zip(ops);
+            PcodeBasicBlock {
+                index,
+                start_address,
+                successors,
+                ops: ops
+                    .map(|(seq_num, (opcode, output, inputs))| PcodeOp {
+                        seq_num,
+                        opcode,
+                        address: start_address + 4 * u64::from(seq_num),
+                        output,
+                        inputs,
+                        asm_mnemonic: None,
+                    })
+                    .collect(),
+            }
+        };
+        let func = PcodeFunction {
+            blocks: vec![
+                block(
+                    0,
+                    vec![3, 1],
+                    vec![
+                        (
+                            PcodeOpcode::IntEqual,
+                            Some(equal.clone()),
+                            vec![register(0x8, 4), number(3)],
+                        ),
+                        (PcodeOpcode::CBranch, None, vec![number(0x1300), equal]),
+                    ],
+                ),
+                block(
+                    1,
+                    vec![2],
+                    vec![(PcodeOpcode::Copy, Some(global), vec![number(95)])],
+                ),
+                block(
+                    2,
+                    vec![],
+                    vec![(PcodeOpcode::Return, None, vec![number(0)])],
+                ),
+                block(
+                    3,
+                    vec![2],
+                    vec![
+                        (
+                            PcodeOpcode::Store,
+                            None,
+                            vec![number(3), register(0x10, 8), number(3)],
+                        ),
+                        (PcodeOpcode::Branch, None, vec![number(0x1200)]),
+                    ],
+                ),
+            ],
+        };
+        let options = MlilPreviewOptions {
+            sections: vec![(0x4000, 0x5000)],
+            ..test_options()
+        };
+        let code =
+            crate::midend::render_mechanical_preview(&func, "f", 0x1000, &options).expect("render");
+        assert!(code.contains(" = 3;"), "{code}");
+        assert!(code.contains(" = 95;"), "{code}");
     }
 
     #[test]

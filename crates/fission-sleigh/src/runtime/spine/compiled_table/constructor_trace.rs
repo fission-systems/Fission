@@ -15,8 +15,8 @@ use anyhow::Result;
 use super::decode_instruction_raw_state;
 
 use crate::compiler::{
-    CompiledDecisionLeafEntry, CompiledDisjointPattern, CompiledFrontend,
-    CompiledSubtableDefinition,
+    CompiledDecisionLeafEntry, CompiledDisjointPattern, CompiledExecutableConstructor,
+    CompiledFrontend, CompiledSubtableDefinition,
 };
 use crate::runtime::spine::RuntimeConstructState;
 use crate::runtime::ConstructorKey;
@@ -62,6 +62,15 @@ impl ConstructorIndex {
             by_pattern,
         }
     }
+
+    /// The key of a constructor a decode bound.
+    pub(super) fn key(
+        &self,
+        constructor: &Arc<CompiledExecutableConstructor>,
+    ) -> Option<&ConstructorKey> {
+        self.by_constructor
+            .get(&(Arc::as_ptr(constructor) as usize))
+    }
 }
 
 /// Every constructor of the decode of `bytes` at `address` under the
@@ -93,10 +102,7 @@ fn collect(
     state: &RuntimeConstructState,
     out: &mut Vec<(ConstructorKey, usize)>,
 ) {
-    if let Some(key) = index
-        .by_constructor
-        .get(&(Arc::as_ptr(&state.constructor) as usize))
-    {
+    if let Some(key) = index.key(&state.constructor) {
         out.push((key.clone(), state.absolute_offset));
     }
     for (offset, pattern) in &state.replaced_wrapper_patterns {

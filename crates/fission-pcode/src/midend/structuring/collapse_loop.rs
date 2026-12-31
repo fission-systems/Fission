@@ -161,6 +161,7 @@ mod tests {
             cspec_extrapop: None,
             sla_register_map: None,
             cspec_return_offset: None,
+            cspec_return_second_offset: None,
             cspec_float_return_offset: None,
             cspec_return_live_outs: None,
             cspec_return_target: None,

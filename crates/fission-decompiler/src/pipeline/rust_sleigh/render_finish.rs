@@ -1,5 +1,6 @@
 use crate::engine::NirEngineMode;
 use crate::rust_sleigh::decode::render_pcode_text;
+use crate::rust_sleigh::return_address_thunk::fold_return_address_calls;
 use crate::rust_sleigh::{
     RustSleighDecompileConfig, RustSleighDecompileResult, RustSleighPipelineEvidence,
 };
@@ -303,6 +304,9 @@ pub(crate) fn finish_rust_sleigh_render(
             options.cspec_param_offsets = Some(inferred);
         }
     }
+
+    let folded = fold_return_address_calls(binary, pcode, &options);
+    let pcode = folded.as_ref().map_or(pcode, |folded| &folded.function);
 
     let (selection, learned_facts) =
         select_nir_output_from_prebuilt_pcode_with_learned_facts_and_isolation(

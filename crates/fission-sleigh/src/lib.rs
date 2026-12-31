@@ -12,5 +12,6 @@
 #![allow(unused_assignments)]
 
 pub mod compiler;
+pub mod instruction_form;
 pub mod packed_context;
 pub mod runtime;

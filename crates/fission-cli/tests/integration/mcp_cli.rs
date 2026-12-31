@@ -137,7 +137,7 @@ fn an_mcp_session_answers_what_the_cli_answers() {
         tools[..5],
         ["info", "list_functions", "decompile", "xrefs", "verify"]
     );
-    assert_eq!(tools.len(), 27, "{tools:?}");
+    assert_eq!(tools.len(), 28, "{tools:?}");
     for tool in ["fuzz", "call", "sandbox", "patch", "disassemble", "strings"] {
         assert!(tools.contains(&tool), "{tool} is not offered: {tools:?}");
     }
@@ -556,7 +556,7 @@ fn a_static_server_offers_only_inspection_and_decompilation() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools.len(), 22, "{tools:?}");
+    assert_eq!(tools.len(), 23, "{tools:?}");
     for tool in ["verify", "call", "sandbox", "fuzz", "patch"] {
         assert!(!tools.contains(&tool), "{tool} is offered: {tools:?}");
     }
@@ -566,6 +566,7 @@ fn a_static_server_offers_only_inspection_and_decompilation() {
         "decompile",
         "xrefs",
         "disassemble",
+        "model",
     ] {
         assert!(tools.contains(&tool), "{tool} is not offered: {tools:?}");
     }
@@ -609,5 +610,123 @@ fn a_static_server_offers_only_inspection_and_decompilation() {
             format!("unknown tool: {tool}"),
             "{tool}"
         );
+    }
+}
+
+/// A model file over MCP: `model` answers what the command answers, one page of
+/// rows at a time, `info` gives the summary of the same report, and a tool that
+/// loads a program refuses the file with the contract's code.
+#[test]
+fn a_model_file_is_reported_and_never_loaded_over_the_wire() {
+    let inputs = super::model_file_cli::Inputs::new();
+    let path = inputs.file(
+        "x.gguf",
+        &super::model_file_cli::gguf(&["first", "second", "third"]),
+    );
+    let replies = session(&[
+        call(1, "model", json!({"binary": path})),
+        call(2, "model", json!({"binary": path, "offset": 1, "limit": 1})),
+        call(3, "info", json!({"binary": path})),
+        call(4, "decompile", json!({"binary": path, "address": "0x0"})),
+        call(5, "model", json!({"binary": FIXTURE})),
+        call(6, "model", json!({"binary": path, "limit": 201})),
+    ]);
+
+    let (reported, is_error) = envelope(&replies, 1);
+    assert!(!is_error, "{reported}");
+    assert_eq!(reported["command"], "model");
+    assert_eq!(reported["data"]["format"], "gguf");
+    assert_eq!(reported["data"]["verdict"], "unknown");
+    let direct = cli(&["--contract", "v1", "model", &path, "--json"]);
+    let direct: Value = serde_json::from_slice(&direct.stdout).expect("contract json");
+    assert_eq!(reported["data"], direct["data"]);
+
+    let (page, _) = envelope(&replies, 2);
+    assert_eq!(page["data"]["tensors"]["total"], 3, "{page}");
+    assert_eq!(page["data"]["tensors"]["items"][0]["name"], "second");
+    assert_eq!(
+        page["data"]["tensors"]["items"].as_array().unwrap().len(),
+        1
+    );
+
+    let (summary, is_error) = envelope(&replies, 3);
+    assert!(!is_error, "{summary}");
+    assert_eq!(summary["data"]["format"], "gguf");
+    assert!(summary["data"].get("tensors").is_none(), "{summary}");
+
+    for (id, code) in [(4, "input_is_model"), (5, "input_not_a_model")] {
+        let (refused, is_error) = envelope(&replies, id);
+        assert!(is_error, "{refused}");
+        assert_eq!(refused["error"]["code"], code, "{refused}");
+    }
+
+    let past = &replies["6"]["result"];
+    assert_eq!(past["isError"], true, "{past}");
+    assert!(
+        past["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("at most 200"),
+        "{past}"
+    );
+}
+
+/// A safetensors file of `rows` tensors and `rows` metadata entries whose
+/// strings are as long as a report prints them, all backslashes, which grow
+/// most on the way to JSON. Each tensor also draws several findings.
+fn longest_rows(rows: u64) -> Vec<u8> {
+    // Printed as 4 KiB, and as 8 KiB in JSON.
+    let long = |index: u64| format!("{index:04}{}", r"\\".repeat(2046));
+    let metadata: Vec<String> = (0..rows)
+        .map(|index| format!(r#""{}":"{}""#, long(index), long(index)))
+        .collect();
+    let tensors: Vec<String> = (0..rows)
+        .map(|index| {
+            // Unknown dtypes, holes between the ranges, ranges past the end of
+            // the file and a field the format does not have.
+            let (name, begin) = (long(index), 2 * index + 1);
+            format!(
+                r#""t{name}":{{"dtype":"{name}","shape":[1],"data_offsets":[{begin},{end}],"{name}":0}}"#,
+                end = begin + 1
+            )
+        })
+        .collect();
+    let header = format!(
+        r#"{{"__metadata__":{{{}}},{}}}"#,
+        metadata.join(","),
+        tensors.join(",")
+    );
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header.as_bytes());
+    bytes
+}
+
+/// The server drops a result past its output cap, whole. The largest page the
+/// tool offers has to fit whatever the file says.
+#[test]
+fn the_largest_model_page_fits_the_output_cap() {
+    let listed = session(&[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
+    let model = listed["1"]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "model")
+        .expect("the model tool");
+    let most = model["inputSchema"]["properties"]["limit"]["maximum"]
+        .as_u64()
+        .expect("a maximum");
+
+    let inputs = super::model_file_cli::Inputs::new();
+    let path = inputs.file("long.safetensors", &longest_rows(most));
+    let replies = session(&[call(1, "model", json!({"binary": path, "limit": most}))]);
+    let result = &replies["1"]["result"];
+    let text = result["content"][0]["text"].as_str().expect("text content");
+    let start: String = text.chars().take(300).collect();
+    assert_eq!(result["isError"], false, "{start}");
+
+    let report: Value = serde_json::from_str(text).expect("an envelope");
+    for listing in ["tensors", "metadata"] {
+        let rows = report["data"][listing]["items"].as_array().expect("rows");
+        assert_eq!(rows.len() as u64, most, "{listing}");
     }
 }

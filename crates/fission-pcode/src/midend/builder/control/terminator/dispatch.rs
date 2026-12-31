@@ -257,6 +257,8 @@ impl<'a> PreviewBuilder<'a> {
             self.options,
             self.binary,
             self.type_context,
+        ) || fission_pcode_ir::block_cfg::block_ends_in_terminal_userop(
+            self.pcode, block,
         ) {
             LoweredTerminator::Return(None, Default::default())
         } else if let Some(term_idx) = self.block_terminator_index(block) {

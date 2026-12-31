@@ -4,6 +4,7 @@
 //! Policy: `crates/fission-pcode/src/render/AGENTS.md`, ADR 0011.
 
 mod c_operators;
+mod c_pointers;
 #[cfg(test)]
 mod c_semantics_tests;
 mod c_types;
@@ -23,6 +24,8 @@ use super::{
     NirBindingOrigin, NirType, PrintProfile, expr_type,
 };
 use c_operators::*;
+pub(crate) use c_pointers::node_counts_bytes;
+use c_pointers::*;
 pub(crate) use c_types::CTarget;
 use c_types::*;
 use calls::*;
@@ -565,46 +568,6 @@ impl<'a> PrintCtx<'a> {
         }
     }
 
-    /// Whether C counts arithmetic on the variable `expr` in more than the
-    /// bytes it counts: a machine word declared by the pointer type a callee
-    /// names (`int *`, `timespec *`) that was not recovered as a pointer.
-    fn word_steps_as_wide_pointer(&self, expr: &HirExpr) -> bool {
-        let HirExpr::Var(name) = expr else {
-            return false;
-        };
-        let name = name.as_str();
-        !self.expr_is_pointer(expr)
-            && self.pointer_decl_names.contains(name)
-            && !self.declared_pointee_is_void(name)
-            && self.decl_type_text.get(name).is_some_and(|text| {
-                text.trim_end().ends_with('*') && surface_pointee_byte_size(text) != Some(1)
-            })
-    }
-
-    /// Whether `expr` is a sum with a [`Self::word_steps_as_wide_pointer`]
-    /// term. It prints as an integer, which C does not store in a pointer
-    /// without a cast.
-    fn sums_a_wide_pointer_word(&self, expr: &HirExpr) -> bool {
-        self.sums_a_wide_pointer_word_at(expr, 0)
-    }
-
-    fn sums_a_wide_pointer_word_at(&self, expr: &HirExpr, depth: usize) -> bool {
-        let HirExpr::Binary {
-            op: HirBinaryOp::Add | HirBinaryOp::Sub,
-            lhs,
-            rhs,
-            ..
-        } = expr
-        else {
-            return false;
-        };
-        depth <= 8
-            && [lhs, rhs].into_iter().any(|term| {
-                self.word_steps_as_wide_pointer(term)
-                    || self.sums_a_wide_pointer_word_at(term, depth + 1)
-            })
-    }
-
     /// The integer type as wide as a pointer. gcc sign-extends a pointer it
     /// converts to a wider one.
     fn pointer_integer_type(&self) -> &'static str {
@@ -999,7 +962,7 @@ fn print_hir_function_impl(func: &HirFunction, ctx: PrintCtx<'_>) -> String {
             out.push_str(&format!(
                 "    {} = {};\n",
                 print_binding_declaration(local),
-                print_stored_expr(initializer, bits, &ctx)
+                print_stored_expr(initializer, bits, bits.is_some(), &ctx)
             ));
         } else {
             out.push_str(&format!("    {};\n", print_binding_declaration(local)));

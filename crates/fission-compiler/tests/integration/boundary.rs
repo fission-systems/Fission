@@ -2,10 +2,10 @@
 //! for `fission-compiler` (COMP-03).
 
 use fission_compiler::{
-    BlockId, Compiler, DEFAULT_STEP_BUDGET, DataLayout, EquivalenceVerdict, ExecOutcome,
-    InterpreterBackend, MemoryModel, ScalarType, SemanticBlock, SemanticContract, SemanticFunction,
-    SemanticModule, SemanticOp, SemanticTerminator, Span, ValueId, compile_c_to_ir, execute_pcode,
-    prove_equivalent_functions, validate_module,
+    ArtifactKind, BlockId, Compiler, DEFAULT_STEP_BUDGET, DataLayout, EquivalenceVerdict,
+    ExecOutcome, InterpreterBackend, MemoryModel, NativeBackend, ScalarType, SemanticBlock,
+    SemanticContract, SemanticFunction, SemanticModule, SemanticOp, SemanticTerminator, Span,
+    ValueId, compile_c_to_ir, execute_pcode, prove_equivalent_functions, validate_module,
 };
 
 #[test]
@@ -542,4 +542,48 @@ fn v0_validator_rejects_malformed_function_pointer_ir() {
         m.globals[0].relocs[0].symbol = "missing".to_string();
     });
     rejects("V0_BAD_GLOBAL", &|m| m.globals[0].relocs[0].offset = 4);
+}
+
+/// Native emission reads its tables, not the SLEIGH specs: it works with no
+/// spec tree and compiles no `.sla`.
+#[test]
+fn native_emission_loads_no_sleigh_spec() {
+    const NAME: &str = "boundary::native_emission_loads_no_sleigh_spec";
+    const CHILD: &str = "FISSION_NO_SPEC_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        for target in ["riscv64", "aarch64"] {
+            Compiler::new()
+                .emit(ArtifactKind::ObjectFile)
+                .target(target)
+                .compile_c(
+                    "none.c",
+                    "int twice(int x) { return x * 2; }",
+                    &NativeBackend,
+                )
+                .unwrap_or_else(|error| panic!("{target}: {error}"));
+        }
+        return;
+    }
+    let cache = std::env::temp_dir().join(format!("fission-no-spec-{}", std::process::id()));
+    std::fs::create_dir_all(&cache).expect("a cache directory");
+    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([NAME, "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .env("FISSION_SLEIGH_CACHE_DIR", &cache)
+        .env("FISSION_SLEIGH_SPEC_DIR", "/nonexistent")
+        .output()
+        .expect("run the child");
+    let written: Vec<_> = std::fs::read_dir(&cache)
+        .expect("the cache directory")
+        .collect();
+    std::fs::remove_dir_all(&cache).expect("remove the cache directory");
+    let output = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success(),
+        "{output}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    // A name that matched no test would succeed without compiling anything.
+    assert!(output.contains("1 passed"), "{output}");
+    assert!(written.is_empty(), "{written:?}");
 }

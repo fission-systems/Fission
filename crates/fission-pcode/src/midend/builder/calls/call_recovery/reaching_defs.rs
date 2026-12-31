@@ -231,6 +231,11 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(expr) = self.ssa_emitted_read(vn) {
             return Some(self.normalize_recovered_call_arg(expr));
         }
+        if reached_defs.len() > 1
+            && let Some(name) = self.ssa_name_shared_by_writes(vn, &reached_defs)
+        {
+            return Some(PreHirExpr::Var(name));
+        }
         if let Some(name) = self.promise_call_argument_merge(&reached_defs) {
             return Some(PreHirExpr::Var(name));
         }

@@ -6,49 +6,52 @@ Workspace path dependencies from Cargo metadata. Counts include all declared
 dependency kinds and targets, irrespective of active features. Direct counts
 deduplicate the destination package. Transitive dependents exclude self.
 
-Packages: 42.
+Packages: 45.
 
 | Package | Path | Direct dependencies | Transitive dependents |
 | --- | --- | ---: | ---: |
-| fission-analysis-db | crates/fission-analysis-db | 1 | 15 |
+| fission-analysis-db | crates/fission-analysis-db | 1 | 16 |
 | fission-analysis-kernel | crates/fission-analysis-kernel | 9 | 2 |
 | fission-analysis-protocol | crates/fission-analysis-protocol | 0 | 5 |
 | fission-causal | crates/fission-causal | 6 | 0 |
-| fission-cli | crates/fission-cli | 23 | 1 |
-| fission-core | crates/fission-core | 4 | 27 |
+| fission-cli | crates/fission-cli | 25 | 1 |
+| fission-compiler | crates/fission-compiler | 5 | 2 |
+| fission-core | crates/fission-core | 4 | 28 |
 | fission-crypto | crates/fission-crypto | 0 | 2 |
-| fission-cspec | crates/fission-cspec | 4 | 16 |
+| fission-cspec | crates/fission-cspec | 4 | 17 |
 | fission-debug-native | crates/fission-debug-native | 4 | 2 |
 | fission-decompiler | crates/fission-decompiler | 13 | 4 |
 | fission-dir | crates/fission-dir | 13 | 2 |
 | fission-dynamic | crates/fission-dynamic | 7 | 4 |
-| fission-emulator | crates/fission-emulator | 9 | 10 |
+| fission-emulator | crates/fission-emulator | 10 | 11 |
 | fission-evidence | crates/fission-evidence | 1 | 6 |
 | fission-fuzz | crates/fission-fuzz | 3 | 2 |
-| fission-knowledge | crates/fission-knowledge | 2 | 15 |
-| fission-loader | crates/fission-loader | 3 | 24 |
+| fission-jit | crates/fission-jit | 2 | 12 |
+| fission-knowledge | crates/fission-knowledge | 2 | 16 |
+| fission-loader | crates/fission-loader | 4 | 25 |
 | fission-mcp | crates/fission-mcp | 1 | 2 |
-| fission-midend-core | crates/fission-midend-core | 2 | 21 |
+| fission-midend-core | crates/fission-midend-core | 3 | 22 |
 | fission-midend-normalize | crates/fission-midend-normalize | 5 | 6 |
 | fission-midend-prehir | crates/fission-midend-prehir | 2 | 9 |
 | fission-midend-ssa | crates/fission-midend-ssa | 5 | 6 |
 | fission-midend-structuring | crates/fission-midend-structuring | 3 | 7 |
+| fission-model | crates/fission-model | 1 | 26 |
 | fission-pcode | crates/fission-pcode | 12 | 5 |
-| fission-pcode-ir | crates/fission-pcode-ir | 0 | 17 |
+| fission-pcode-ir | crates/fission-pcode-ir | 0 | 24 |
 | fission-presentation | crates/fission-presentation | 1 | 6 |
 | fission-project | crates/fission-project | 2 | 2 |
 | fission-provider | crates/fission-provider | 3 | 5 |
-| fission-resources | crates/fission-resources | 0 | 28 |
+| fission-resources | crates/fission-resources | 0 | 29 |
 | fission-script | crates/fission-script | 4 | 2 |
-| fission-signatures | crates/fission-signatures | 2 | 25 |
-| fission-slacomp | crates/fission-slacomp | 1 | 15 |
-| fission-sleigh | crates/fission-sleigh | 7 | 14 |
-| fission-sleigh-specs | crates/fission-sleigh/specs | 1 | 28 |
-| fission-solver | crates/fission-solver | 1 | 14 |
-| fission-static | crates/fission-static | 10 | 14 |
+| fission-signatures | crates/fission-signatures | 2 | 26 |
+| fission-slacomp | crates/fission-slacomp | 1 | 16 |
+| fission-sleigh | crates/fission-sleigh | 7 | 15 |
+| fission-sleigh-specs | crates/fission-sleigh/specs | 1 | 29 |
+| fission-solver | crates/fission-solver | 1 | 15 |
+| fission-static | crates/fission-static | 10 | 15 |
 | fission-sym | crates/fission-sym | 4 | 2 |
-| fission-ttd | crates/fission-ttd | 1 | 11 |
-| fission-util | crates/fission-util | 0 | 34 |
+| fission-ttd | crates/fission-ttd | 1 | 12 |
+| fission-util | crates/fission-util | 0 | 36 |
 | fission-wasm | crates/fission-wasm | 5 | 1 |
-| fission-workspace-hack | crates/fission-workspace-hack | 0 | 31 |
+| fission-workspace-hack | crates/fission-workspace-hack | 0 | 33 |
 | xtask | xtask | 0 | 0 |

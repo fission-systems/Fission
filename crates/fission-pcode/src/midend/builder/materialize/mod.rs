@@ -34,7 +34,7 @@ pub(in crate::midend::builder) use self::contracts::MaterializeOwnerRepartition;
 use self::contracts::*;
 pub(in crate::midend::builder) use self::cross_block::ForwardDistances;
 pub(in crate::midend::builder) use self::loop_carried::{
-    BlockKeyScan, LoopCarriedDefinitionProof, PhiFlow,
+    BlockKeyScan, LoopCarriedDefinitionProof, PhiFlow, RegisterWebs,
 };
 pub(in crate::midend::builder) use self::no_consumer::{OutsideUseSummary, SpaceOpIndex};
 pub(in crate::midend::builder) use self::reaching_use::{KeyBlockEvents, ReachingUseIndex};
@@ -382,7 +382,9 @@ impl<'a> PreviewBuilder<'a> {
         if diag {
             Self::report_large_statements(block_idx, &lowered);
         }
+        let from = body.len();
         body.extend(lowered);
+        self.apply_supervisor_call_plan(block_idx, from, &mut body);
         body.extend(self.composed_exit_stmts(block_idx));
         self.append_ssa_edge_copies(block_idx, &mut body)?;
         self.append_split_join_copies(block_idx, &mut body);
@@ -1024,10 +1026,7 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    pub(in crate::midend::builder) fn output_is_mapped_global_memory(
-        &self,
-        output: &Varnode,
-    ) -> bool {
+    pub(in crate::midend) fn output_is_mapped_global_memory(&self, output: &Varnode) -> bool {
         !output.is_constant
             && output.space_id == UNIQUE_SPACE_ID
             && self.pcode_uses_runtime_space_numbering()
@@ -1182,28 +1181,7 @@ impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn operands_of_needed_phis(
         ssa: &NirScalarSsa,
     ) -> rustc_hash::FxHashSet<SsaValueId> {
-        let mut needed = rustc_hash::FxHashSet::default();
-        for pieces in ssa.operation_inputs.values() {
-            for piece in pieces {
-                needed.insert(piece.value);
-            }
-        }
-        loop {
-            let mut grew = false;
-            for phis in ssa.phis.values() {
-                for phi in phis {
-                    if !needed.contains(&phi.output) {
-                        continue;
-                    }
-                    for operand in &phi.operands {
-                        grew |= needed.insert(operand.value);
-                    }
-                }
-            }
-            if !grew {
-                break;
-            }
-        }
+        let needed = Self::values_read_through_phis(ssa, []);
         let mut operands = rustc_hash::FxHashSet::default();
         for phis in ssa.phis.values() {
             for phi in phis {
@@ -1216,6 +1194,35 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         operands
+    }
+
+    /// The values a real op reads, those in `also_read`, and the operands of
+    /// every phi whose output is one of them.
+    fn values_read_through_phis(
+        ssa: &NirScalarSsa,
+        also_read: impl IntoIterator<Item = SsaValueId>,
+    ) -> rustc_hash::FxHashSet<SsaValueId> {
+        let mut read: rustc_hash::FxHashSet<SsaValueId> = ssa
+            .operation_inputs
+            .values()
+            .flatten()
+            .map(|piece| piece.value)
+            .chain(also_read)
+            .collect();
+        loop {
+            let mut grew = false;
+            for phi in ssa.phis.values().flatten() {
+                if !read.contains(&phi.output) {
+                    continue;
+                }
+                for operand in &phi.operands {
+                    grew |= read.insert(operand.value);
+                }
+            }
+            if !grew {
+                return read;
+            }
+        }
     }
 
     /// Ghidra's `max_implied_ref` (`architecture.cc`: "2 is best"). A value
@@ -1380,8 +1387,9 @@ impl<'a> PreviewBuilder<'a> {
                 lhs: PreHirLValue::Var(name.clone()),
                 rhs,
             };
-            let mut pieces =
-                self.ssa_definition_piece_stmts(self.lowering_block_index(block), op_idx, &name);
+            let block_idx = self.lowering_block_index(block);
+            let mut pieces = self.ssa_definition_piece_stmts(block_idx, op_idx, &name);
+            pieces.extend(self.call_argument_merge_copy(block_idx, op_idx, output, &name));
             return Ok(Some(if pieces.is_empty() {
                 assignment
             } else {
@@ -1753,6 +1761,8 @@ impl<'a> PreviewBuilder<'a> {
                 !this.cover_proves_existing_name_claim_interferes(bi, op_idx, output, name)
             })
         };
+        let register_web_variable = block_idx_for_rhs
+            .and_then(|block_idx| self.register_web_variable(block_idx, op_idx, output));
         let mut lhs_name_is_proven_loop_carried = false;
         let mut guarded_join_widen_to: Option<u32> = None;
         let mut lhs_name = if computes_dispatch_target {
@@ -1793,13 +1803,32 @@ impl<'a> PreviewBuilder<'a> {
         } else if let Some(name) = merged_read_claim.filter(|n| name_claim_is_safe(self, n)) {
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some((name, widen_to)) =
-            guarded_carried_name.filter(|(n, _)| name_claim_is_safe(self, n))
-        {
+        } else if let Some(name) = register_web_variable {
+            // Another value of this register's web took the name because the
+            // web is kept in one variable; so is this one.
+            self.bind_materialized_output_to_existing_name(op, output, &name, true);
+            lhs_name_is_proven_loop_carried = true;
+            name
+        } else if let Some((name, widen_to)) = guarded_carried_name.filter(|(n, _)| {
+            name_claim_is_safe(self, n)
+                || block_idx_for_rhs.is_some_and(|bi| {
+                    self.is_variable_of_register_past_guarded_call(bi, op_idx, output, n)
+                })
+        }) {
             guarded_join_widen_to = widen_to;
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some(name) = loop_carried_lhs_name.filter(|n| name_claim_is_safe(self, n)) {
+        } else if let Some(name) = loop_carried_lhs_name.filter(|name| {
+            name_claim_is_safe(self, name)
+                || block_idx_for_rhs.is_some_and(|block_idx| {
+                    self.register_web_can_be_kept_in(block_idx, op_idx, output, name)
+                })
+        }) {
+            if !name_claim_is_safe(self, &name)
+                && let Some(block_idx) = block_idx_for_rhs
+            {
+                self.keep_register_web_in(block_idx, op_idx, output, &name);
+            }
             self.seed_loop_carried_binding_initializer_from_edge_zero(block, output, &name);
             self.bind_materialized_output_to_existing_name(
                 op,
@@ -1904,6 +1933,20 @@ impl<'a> PreviewBuilder<'a> {
             // entry-owned register in this block. Keep the ABI parameter as
             // the sequential carrier so the fall-through path retains the
             // incoming value when the guarded write is skipped.
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
+        } else if let Some(name) = self
+            .merge_sibling_cmov_entry_register_binding_name(block, op_idx, output)
+            .filter(|n| name_claim_is_safe(self, n))
+        {
+            // Sibling arm of a guarded cmov writing the same entry-owned
+            // register into the same merge block: share the parameter carrier
+            // so the post-merge read observes both arms.
             self.bind_materialized_output_to_existing_name(
                 op,
                 output,
@@ -2024,9 +2067,57 @@ impl<'a> PreviewBuilder<'a> {
         // are never observed (`guarded_write_observed_only_at_its_own_width`),
         // but the variable is declared wider and a bare signed source would
         // sign-extend into it where the machine zero-extends, changing the
-        // value of the variable itself.
-        let rhs = match guarded_join_widen_to {
-            Some(bytes) if bytes > output.size => {
+        // value of the variable itself. One whose upper bytes are observed is
+        // written into its own lane instead (`cmovg dx, ax` keeps bits 16..63
+        // of `rdx`).
+        let kept_bits = if guarded_join_widen_to.is_none() {
+            self.guarded_write_lane_of_wider_variable(block, op_idx, output, &lhs_name, &rhs)
+        } else {
+            None
+        };
+        let rhs = match (kept_bits, guarded_join_widen_to) {
+            (Some((wide_bytes, shift)), _) => {
+                let unsigned = |bytes: u32| NirType::Int {
+                    bits: bytes * 8,
+                    signed: false,
+                };
+                let wide_ty = unsigned(wide_bytes);
+                let mask = |bytes: u32| u64::MAX >> (64 - bytes * 8);
+                let keep_mask = mask(wide_bytes) & !(mask(output.size) << shift);
+                let cleared = PreHirExpr::Binary {
+                    op: PreHirBinaryOp::And,
+                    lhs: Box::new(PreHirExpr::Cast {
+                        ty: wide_ty.clone(),
+                        expr: Box::new(PreHirExpr::Var(lhs_name.clone())),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(keep_mask as i64, wide_ty.clone())),
+                    ty: wide_ty.clone(),
+                };
+                let widened = PreHirExpr::Cast {
+                    ty: wide_ty.clone(),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: unsigned(output.size),
+                        expr: Box::new(rhs),
+                    }),
+                };
+                let inserted = if shift == 0 {
+                    widened
+                } else {
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Shl,
+                        lhs: Box::new(widened),
+                        rhs: Box::new(PreHirExpr::Const(i64::from(shift), wide_ty.clone())),
+                        ty: wide_ty.clone(),
+                    }
+                };
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Or,
+                    lhs: Box::new(cleared),
+                    rhs: Box::new(inserted),
+                    ty: wide_ty,
+                }
+            }
+            (None, Some(bytes)) if bytes > output.size => {
                 let unsigned = |bytes: u32| NirType::Int {
                     bits: bytes * 8,
                     signed: false,

@@ -10,7 +10,7 @@ use super::coverage_decode::{
 };
 use super::discovery_diag_enabled;
 use super::ranges::{executable_ranges, is_in_executable_ranges};
-use super::targets::{collect_instruction_targets, normalize_target};
+use super::targets::{collect_instruction_targets, normalize_target, same_section};
 use super::thumb::image_decode_context;
 
 pub(super) struct ControlFlowReferences {
@@ -347,6 +347,7 @@ fn scan_section_references(
     let mut offset = 0usize;
     let mut current = base_address;
     let mut resync = Resync::new(frontend.instruction_alignment());
+    let mut last_auipc: Option<Auipc> = None;
 
     while offset < bytes.len() {
         let remaining = &bytes[offset..];
@@ -390,6 +391,15 @@ fn scan_section_references(
                         jump_targets,
                         jump_edges,
                     );
+                    collect_pc_rel_pair_target(
+                        binary,
+                        instruction,
+                        &mut last_auipc,
+                        executable_ranges,
+                        call_targets,
+                        jump_targets,
+                        jump_edges,
+                    );
                     facts.collect(binary, instruction, executable_ranges);
                     decoded_count += 1;
                 }
@@ -407,6 +417,15 @@ fn scan_section_references(
                 collect_instruction_targets(
                     binary,
                     &instruction,
+                    call_targets,
+                    jump_targets,
+                    jump_edges,
+                );
+                collect_pc_rel_pair_target(
+                    binary,
+                    &instruction,
+                    &mut last_auipc,
+                    executable_ranges,
                     call_targets,
                     jump_targets,
                     jump_edges,
@@ -438,4 +457,84 @@ fn scan_section_references(
     }
 
     (decoded_count, issued)
+}
+
+/// Accumulate the target of a two-instruction PC-relative call or jump that
+/// `instruction` completes, by the rules
+/// [`collect_instruction_targets`] applies to one-instruction flow.
+fn collect_pc_rel_pair_target(
+    binary: &LoadedBinary,
+    instruction: &DecodedInstruction,
+    last_auipc: &mut Option<Auipc>,
+    executable_ranges: &[(u64, u64)],
+    call_targets: &mut Vec<u64>,
+    jump_targets: &mut Vec<u64>,
+    jump_edges: &mut Vec<(u64, u64)>,
+) {
+    let Some((target, is_call)) = resolve_pc_rel_pair_target(instruction, last_auipc) else {
+        return;
+    };
+    let target = normalize_target(binary, target);
+    if !is_in_executable_ranges(target, executable_ranges) {
+        return;
+    }
+    if is_call {
+        call_targets.push(target);
+        return;
+    }
+    jump_edges.push((instruction.address, target));
+    if instruction.address.abs_diff(target) > 512
+        || !same_section(binary, instruction.address, target)
+    {
+        jump_targets.push(target);
+    }
+}
+
+/// An `auipc` the sweep has just read.
+#[derive(Clone, Copy)]
+pub(super) struct Auipc {
+    address: u64,
+    rd: u32,
+    value: u64,
+}
+
+/// Pair an adjacent RISC-V `auipc rd, imm20` with a following `jalr rd, rs1, imm12`
+/// (including `jr imm12(rs1)`) so two-instruction PC-relative calls and tail
+/// jumps surface in linear discovery even when `operands_text` is empty (as in
+/// the fast no-pcode sweep) and when section headers are stripped.
+///
+/// A pair whose target is its own `auipc` is refused: that is what the two
+/// zero immediates of a call still waiting for its relocation spell, in a
+/// relocatable object, and the address is inside the calling function.
+pub(super) fn resolve_pc_rel_pair_target(
+    instruction: &DecodedInstruction,
+    last_auipc: &mut Option<Auipc>,
+) -> Option<(u64, bool)> {
+    // Any instruction ends the previous `auipc`'s turn.
+    let auipc = last_auipc.take();
+    let word = u32::from_le_bytes(instruction.bytes.as_slice().try_into().ok()?);
+    match instruction.mnemonic.as_str() {
+        "auipc" if (word & 0x7f) == 0x17 => {
+            let upper = i64::from((word & 0xffff_f000) as i32);
+            *last_auipc = Some(Auipc {
+                address: instruction.address,
+                rd: (word >> 7) & 0x1f,
+                value: instruction.address.wrapping_add_signed(upper),
+            });
+            None
+        }
+        "jalr" | "jr" if (word & 0x7f) == 0x67 && ((word >> 12) & 0x7) == 0 => {
+            let auipc = auipc?;
+            // Bytes that did not decode may lie between the two.
+            let adjacent = auipc.address.checked_add(4) == Some(instruction.address);
+            if !adjacent || (word >> 15) & 0x1f != auipc.rd {
+                return None;
+            }
+            let lower = i64::from((word as i32) >> 20);
+            let target = auipc.value.wrapping_add_signed(lower) & !1;
+            let links = (word >> 7) & 0x1f != 0;
+            (target != auipc.address).then_some((target, links))
+        }
+        _ => None,
+    }
 }

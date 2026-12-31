@@ -81,8 +81,8 @@ use decode_types::{checked_instruction_fallthrough, DEFAULT_FUNCTION_INSTRUCTION
 pub use decode_types::{
     is_terminal_control_flow, DecodeContract, DecodeMemoryContext, DecodeStopReason,
     DecodedFlowKind, DecodedInstruction, DecodedPcodeFunction, DecodedReference,
-    DecodedReferenceKind, InstructionCfgHints, RuntimeExecutionDetails, RuntimeFrontendStatus,
-    RuntimeSleighError, UNIQUE_SPACE_ID,
+    DecodedReferenceKind, InstructionCfgHints, NoreturnSyscallSpec, RuntimeExecutionDetails,
+    RuntimeFrontendStatus, RuntimeSleighError, UNIQUE_SPACE_ID,
 };
 use function::build_cfg_blocks_with_hosts;
 pub use function::{
@@ -107,6 +107,10 @@ pub use sla_maps::{
     try_sla_runtime_maps_for_load_spec, try_userop_map_for_load_spec, userop_map_for_load_spec,
     SlaRuntimeMaps,
 };
+pub use spine::compiled_table::encode::{
+    reads_as, Alias, EncodeError, Encoded, Encoder, InstructionRequest, Operand, ReadsAs, Required,
+};
+pub use spine::compiled_table::{Base, Witness};
 pub use spine::{LanguageRuntime, ProcessorRuntimeProfile, RuntimeAttemptReport, RuntimeEndian};
 pub use userop_classes::{classed_userop_names, userop_class_of, userop_classes};
 

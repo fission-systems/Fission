@@ -66,7 +66,11 @@ impl Emulator {
             if !out.is_empty() && self.is_breakpoint(cur) {
                 break;
             }
-            if cur >= 0xFFFFFFF0_00000000 {
+            // User-mode HLE trampolines live at/above `0xFFFFFFF0_0000_0000`
+            // (`os::windows::imports::MAGIC_BASE`, `os::linux::MAGIC_BASE`).
+            // In full-system mode (`system_ram.is_some()`), higher-half kernel
+            // text legitimately executes there (e.g. Linux x86-64 `-2 GiB` map).
+            if self.state.system_ram.is_none() && cur >= 0xFFFFFFF0_00000000 {
                 break;
             }
 

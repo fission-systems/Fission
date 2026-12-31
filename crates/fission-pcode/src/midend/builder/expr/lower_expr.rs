@@ -549,18 +549,16 @@ impl<'a> PreviewBuilder<'a> {
             && let Some(value) = self.scalar_ssa_value_at_use(vn, scope)
             && self.ssa_emission.bindings.contains_key(&value)
             && let Some(site) = self.scalar_ssa_definition_at_use(vn, scope)
-            && !self.call_may_write_global_between(vn, site, scope)
+            && !self.stored_global_is_stale_at(vn, site, scope)
         {
             let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
             return Some((site, op));
         }
-        // `(site, sole, clobbered)`: a definition a call may have overwritten
-        // since is neither the value read nor its name -- the read is a load.
+        // `(site, sole, stale)`: a definition whose value memory no longer
+        // holds is neither the value read nor its name -- the read is a load.
         let admit = |resolved: Option<(LoweringSite, bool, bool)>| {
             resolved
-                .filter(|(_, sole, clobbered)| {
-                    !clobbered && (*sole || role == DefinitionRole::Name)
-                })
+                .filter(|(_, sole, stale)| !stale && (*sole || role == DefinitionRole::Name))
                 .map(|(site, _, _)| {
                     let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
                     (site, op)
@@ -667,9 +665,9 @@ impl<'a> PreviewBuilder<'a> {
         let resolved = resolved_site.map(|site| {
             let sole =
                 scope.is_none_or(|use_site| self.definition_is_sole_reaching(vn, site, use_site));
-            let clobbered = scope
-                .is_some_and(|use_site| self.call_may_write_global_between(vn, site, use_site));
-            (site, sole, clobbered)
+            let stale =
+                scope.is_some_and(|use_site| self.stored_global_is_stale_at(vn, site, use_site));
+            (site, sole, stale)
         });
         self.lookup_site_cache
             .borrow_mut()
@@ -775,6 +773,9 @@ impl<'a> PreviewBuilder<'a> {
         }
         self.with_lowering_trace(false, |this| {
             let mut result = this.lower_varnode_inner(vn, visiting);
+            if let Ok(read) = &result {
+                this.note_merged_register_read(vn, read);
+            }
             if let Ok(read) = &mut result {
                 this.note_named_read(vn, read);
             }
@@ -1434,6 +1435,9 @@ impl<'a> PreviewBuilder<'a> {
         // make up is rebuilt from all of them first.
         if let Some(expr) = self.composed_read(vn, &key, visiting)? {
             return Ok(expr);
+        }
+        if let Some(name) = self.register_web_variable_at_read(vn) {
+            return Ok(PreHirExpr::Var(name));
         }
         if let Some(snapshot) = self.snapshot_name_for_loaded_register(vn) {
             return Ok(snapshot);

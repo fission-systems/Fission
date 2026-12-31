@@ -9,6 +9,8 @@ pub(super) struct CompiledInstructionContext<'a> {
     pub(super) instruction_cursor: usize,
     pub(super) context_register: ContextWords,
     pub(super) context_known_mask: ContextWords,
+    /// Set only by the encoder's read-back (`decode_forced`).
+    pub(super) forced: Option<&'a ForcedChoices>,
 }
 
 impl<'a> std::ops::Deref for CompiledInstructionContext<'a> {
@@ -42,6 +44,7 @@ impl<'a> CompiledInstructionContext<'a> {
             instruction_cursor: cursor,
             context_register: ContextWords::ZERO,
             context_known_mask: ContextWords::ZERO,
+            forced: None,
         })
     }
 }

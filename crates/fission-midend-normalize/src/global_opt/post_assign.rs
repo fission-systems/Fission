@@ -13,6 +13,11 @@
 //! not the post-assignment C expression `x + 2`.  This pass tracks pure
 //! expression representatives inside a single straight-line statement list and
 //! rewrites control expressions to use the latest representative.
+//!
+//! `x + 2` after `x = x + 2` is the stale reading only in a condition, where
+//! the flags of the addition are what is tested. A stored, returned or passed
+//! `x + 2` adds again, and an assignment that does not read its own variable
+//! is the only one that can stand for a value there.
 
 use super::super::analysis::expr_key::{PureExprMap, invalidate_pure_map, pure_expr_key};
 use crate::HashSet;
@@ -22,6 +27,13 @@ pub fn apply_post_assign_value_representative_pass(func: &mut PreHirFunction) ->
     let addr_taken = crate::analysis::exposure::exposed_locals(func);
     let mut reps = PureExprMap::default();
     stabilize_stmts(&mut func.body, &mut reps, &addr_taken)
+}
+
+/// What an expression is read for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Condition,
+    Value,
 }
 
 fn expr_has_call_pa(expr: &PreHirExpr) -> bool {
@@ -221,7 +233,7 @@ fn stabilize_stmt(
                 }
             } else {
                 changed |= stabilize_lvalue(lhs, reps);
-                changed |= stabilize_expr(rhs, reps);
+                changed |= stabilize_expr(rhs, reps, Use::Value);
                 if !reps.is_empty() {
                     if let Some(root) = lvalue_base_var_pa(lhs) {
                         invalidate_pure_map(reps, root);
@@ -237,7 +249,7 @@ fn stabilize_stmt(
             else_body,
             ..
         } => {
-            changed |= stabilize_expr(cond, reps);
+            changed |= stabilize_expr(cond, reps, Use::Condition);
             if expr_has_call_pa(cond) {
                 invalidate_vars(reps, addr_taken);
             }
@@ -277,7 +289,7 @@ fn stabilize_stmt(
                 if touches_addr_taken {
                     invalidate_vars(reps, addr_taken);
                 }
-                changed |= stabilize_expr(cond, reps);
+                changed |= stabilize_expr(cond, reps, Use::Condition);
                 if expr_has_call_pa(cond) {
                     invalidate_vars(reps, addr_taken);
                 }
@@ -308,7 +320,7 @@ fn stabilize_stmt(
                     addr_taken,
                 );
             }
-            changed |= stabilize_expr(cond, reps);
+            changed |= stabilize_expr(cond, reps, Use::Condition);
             reps.clear();
         }
         PreHirStmt::For {
@@ -333,7 +345,7 @@ fn stabilize_stmt(
                     invalidate_vars(reps, addr_taken);
                 }
                 if let Some(cond) = cond {
-                    changed |= stabilize_expr(cond, reps);
+                    changed |= stabilize_expr(cond, reps, Use::Condition);
                     if expr_has_call_pa(cond) {
                         invalidate_vars(reps, addr_taken);
                     }
@@ -357,7 +369,7 @@ fn stabilize_stmt(
             default,
             ..
         } => {
-            changed |= stabilize_expr(expr, reps);
+            changed |= stabilize_expr(expr, reps, Use::Condition);
             if expr_has_call_pa(expr) {
                 invalidate_vars(reps, addr_taken);
             }
@@ -401,7 +413,7 @@ fn stabilize_stmt(
             }
         }
         PreHirStmt::VaStart { va_list: expr, .. } => {
-            changed |= stabilize_expr(expr, reps);
+            changed |= stabilize_expr(expr, reps, Use::Value);
             if !reps.is_empty() {
                 if let PreHirExpr::Var(name) = expr {
                     invalidate_pure_map(reps, name);
@@ -411,7 +423,7 @@ fn stabilize_stmt(
             }
         }
         PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
-            changed |= stabilize_expr(expr, reps);
+            changed |= stabilize_expr(expr, reps, Use::Value);
             if expr_has_call_pa(expr) {
                 invalidate_vars(reps, addr_taken);
             }
@@ -433,22 +445,24 @@ fn stabilize_lvalue(lhs: &mut PreHirLValue, reps: &PureExprMap) -> bool {
     }
     match lhs {
         PreHirLValue::Var(_) => false,
-        PreHirLValue::Deref { ptr, .. } => stabilize_expr(ptr, reps),
+        PreHirLValue::Deref { ptr, .. } => stabilize_expr(ptr, reps, Use::Value),
         PreHirLValue::Index { base, index, .. } => {
-            let base_changed = stabilize_expr(base, reps);
-            let index_changed = stabilize_expr(index, reps);
+            let base_changed = stabilize_expr(base, reps, Use::Value);
+            let index_changed = stabilize_expr(index, reps, Use::Value);
             base_changed || index_changed
         }
-        PreHirLValue::FieldAccess { base, .. } => stabilize_expr(base, reps),
+        PreHirLValue::FieldAccess { base, .. } => stabilize_expr(base, reps, Use::Value),
     }
 }
 
-fn stabilize_expr(expr: &mut PreHirExpr, reps: &PureExprMap) -> bool {
+fn stabilize_expr(expr: &mut PreHirExpr, reps: &PureExprMap, read_for: Use) -> bool {
     if reps.is_empty() {
         return false;
     }
     if let Some(key) = pure_expr_key(expr) {
-        if let Some(name) = reps.get(&key) {
+        if let Some(name) = reps.get(&key)
+            && (read_for == Use::Condition || !key.contains(&format!("V({name})")))
+        {
             *expr = PreHirExpr::Var(name.clone());
             return true;
         }
@@ -462,20 +476,20 @@ fn stabilize_expr(expr: &mut PreHirExpr, reps: &PureExprMap) -> bool {
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::AggregateCopy { src: expr, .. }
         | PreHirExpr::FieldAccess { base: expr, .. } => {
-            changed |= stabilize_expr(expr, reps);
+            changed |= stabilize_expr(expr, reps, read_for);
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            changed |= stabilize_expr(lhs, reps);
-            changed |= stabilize_expr(rhs, reps);
+            changed |= stabilize_expr(lhs, reps, read_for);
+            changed |= stabilize_expr(rhs, reps, read_for);
         }
         PreHirExpr::Call { args, .. } => {
             for arg in args {
-                changed |= stabilize_expr(arg, reps);
+                changed |= stabilize_expr(arg, reps, Use::Value);
             }
         }
         PreHirExpr::Index { base, index, .. } => {
-            changed |= stabilize_expr(base, reps);
-            changed |= stabilize_expr(index, reps);
+            changed |= stabilize_expr(base, reps, read_for);
+            changed |= stabilize_expr(index, reps, read_for);
         }
         PreHirExpr::Select {
             cond,
@@ -483,9 +497,9 @@ fn stabilize_expr(expr: &mut PreHirExpr, reps: &PureExprMap) -> bool {
             else_expr,
             ..
         } => {
-            changed |= stabilize_expr(cond, reps);
-            changed |= stabilize_expr(then_expr, reps);
-            changed |= stabilize_expr(else_expr, reps);
+            changed |= stabilize_expr(cond, reps, read_for);
+            changed |= stabilize_expr(then_expr, reps, read_for);
+            changed |= stabilize_expr(else_expr, reps, read_for);
         }
         PreHirExpr::Var(_)
         | PreHirExpr::AddressOfGlobal(_)
@@ -821,5 +835,63 @@ mod tests {
             panic!("expected if");
         };
         assert_eq!(cond, &var("r"));
+    }
+
+    /// `lea rsi, [rdi + rdx]` after `add rdx, rdi`: the second sum is not the
+    /// first.
+    #[test]
+    fn a_sum_with_the_assigned_variable_is_added_again_where_its_value_is_used() {
+        let sum = || PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(var("x")),
+            rhs: Box::new(var("y")),
+            ty: int(64),
+        };
+        let call = || PreHirExpr::Call {
+            origin: Default::default(),
+            target: "g".to_string(),
+            args: vec![sum(), var("x")],
+            ty: int(64),
+        };
+        let store = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Deref {
+                ptr: Box::new(var("p")),
+                ty: int(64),
+            },
+            rhs: sum(),
+        };
+        let uses = vec![
+            PreHirStmt::Expr(call(), Default::default()),
+            store,
+            PreHirStmt::If {
+                origin: Default::default(),
+                cond: call(),
+                then_body: vec![].into(),
+                else_body: vec![].into(),
+            },
+            PreHirStmt::Return(Some(sum()), Default::default()),
+        ];
+        for reader in uses {
+            let assigned = |name: &str| PreHirFunction {
+                name: "test_post_assign_value_use".to_string(),
+                body: vec![
+                    PreHirStmt::Assign {
+                        origin: Default::default(),
+                        lhs: PreHirLValue::Var(name.to_string()),
+                        rhs: sum(),
+                    },
+                    reader.clone(),
+                ],
+                ..Default::default()
+            };
+            let mut func = assigned("x");
+            assert!(!apply_post_assign_value_representative_pass(&mut func));
+            assert_eq!(func.body[1], reader);
+
+            let mut func = assigned("z");
+            assert!(apply_post_assign_value_representative_pass(&mut func));
+            assert_ne!(func.body[1], reader);
+        }
     }
 }

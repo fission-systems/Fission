@@ -281,6 +281,8 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// Walks `scan_block.ops` locally (not `lookup_def_site`) so a wider zext of
     /// the same register family is not treated as the seed's own definition.
+    /// A copy the instruction can skip (a conditional move's) ends the walk: its
+    /// source is the value on one path only.
     fn peel_prefer_source_arg_varnode(
         &self,
         scan_block: &crate::pcode::PcodeBasicBlock,
@@ -305,7 +307,8 @@ impl<'a> PreviewBuilder<'a> {
                         | PcodeOpcode::IntZExt
                         | PcodeOpcode::IntSExt
                         | PcodeOpcode::Cast
-                ) {
+                ) || Self::op_is_inside_instruction_local_skip(scan_block, prev_idx)
+                {
                     break;
                 }
                 let Some(input) = prev.inputs.first() else {
@@ -518,20 +521,30 @@ impl<'a> PreviewBuilder<'a> {
                 // written again before the jump (`mov rdi, rbx; pop rbx; jmp
                 // f`). Only a copy has a source to prefer -- `xor edi, edi`
                 // is `edi = edi ^ edi`, whose first input is not its value --
-                // so any other definition is read just after itself.
+                // so any other definition is read just after itself. A
+                // conditional move's copy has none either: on the path that
+                // skips it the register keeps its earlier value, so it is
+                // read where both paths meet again.
                 let (source, source_site) = if prefer_source_values {
-                    let copies = matches!(
-                        prev.opcode,
-                        PcodeOpcode::Copy
-                            | PcodeOpcode::Cast
-                            | PcodeOpcode::IntZExt
-                            | PcodeOpcode::IntSExt
-                    );
+                    let copies =
+                        matches!(
+                            prev.opcode,
+                            PcodeOpcode::Copy
+                                | PcodeOpcode::Cast
+                                | PcodeOpcode::IntZExt
+                                | PcodeOpcode::IntSExt
+                        ) && !Self::op_is_inside_instruction_local_skip(scan_block, prev_idx);
                     let (source, read_at) = match prev.inputs.first() {
                         Some(seed) if copies => {
                             self.peel_prefer_source_arg_varnode(scan_block, prev_idx, seed)
                         }
-                        _ => (output.clone(), prev_idx + 1),
+                        _ => {
+                            let mut read_at = prev_idx + 1;
+                            while Self::op_is_inside_instruction_local_skip(scan_block, read_at) {
+                                read_at += 1;
+                            }
+                            (output.clone(), read_at)
+                        }
                     };
                     let site = LoweringSite {
                         block_idx: scan_block.index as usize,
@@ -739,12 +752,7 @@ impl<'a> PreviewBuilder<'a> {
                 });
                 if marked && recovered[slot].is_none() && skip_param != Some(slot) {
                     let size = param_slots[slot].1;
-                    recovered[slot] = Some(PreHirExpr::Call {
-                        origin: None,
-                        target: UNRECOVERED_ARGUMENT.to_string(),
-                        args: Vec::new(),
-                        ty: type_from_size(size, false),
-                    });
+                    recovered[slot] = Some(unrecovered_argument(size));
                 }
             }
         }

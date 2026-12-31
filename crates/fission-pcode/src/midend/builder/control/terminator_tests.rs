@@ -2355,6 +2355,54 @@ fn a_dispatch_already_being_bounded_gets_no_bound_on_re_entry() {
     assert!(builder.dispatch.bound_probes.contains(&1));
 }
 
+/// A dispatch in front of a dispatch is no conditional guard. A probe lowers it
+/// once, as the main pass will, and not again: lowering it probes its own
+/// predecessors in turn and its result is not always cached, so a chain of
+/// dispatches was lowered a number of times exponential in its length.
+#[test]
+fn a_guard_probe_lowers_a_dispatch_in_front_of_the_dispatch_only_once() {
+    let dispatch = |index: u32, address: u64, successors: Vec<u32>| PcodeBasicBlock {
+        index,
+        start_address: address,
+        successors,
+        ops: vec![PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::BranchInd,
+            address,
+            output: None,
+            inputs: vec![reg(0x38, 4)],
+            asm_mnemonic: None,
+        }],
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            dispatch(0, 0x1000, vec![1]),
+            dispatch(1, 0x1010, Vec::new()),
+        ],
+    };
+    let options = bound_probe_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    assert_eq!(builder.infer_switch_default_target(1, &[0x1020]), None);
+    assert!(builder.terminator_cache.contains_key(&0), "the first probe");
+
+    // What a lowering that must not be cached leaves behind.
+    builder.terminator_cache.remove(&0);
+    assert_eq!(builder.infer_switch_default_target(1, &[0x1020]), None);
+    assert!(
+        !builder.terminator_cache.contains_key(&0),
+        "the dispatch in front was lowered again"
+    );
+
+    // Dropping the cache starts over, for the probes as for the main pass.
+    builder.invalidate_scoped_materialization_caches();
+    assert_eq!(builder.infer_switch_default_target(1, &[0x1020]), None);
+    assert!(
+        builder.terminator_cache.contains_key(&0),
+        "after invalidation"
+    );
+}
+
 #[test]
 fn selector_upper_bound_requires_both_sides_on_disjunction_edges() {
     let sel = PreHirExpr::Var("sel".to_string());
@@ -4806,5 +4854,37 @@ fn recovers_whole_vector_return_and_rejects_zeroing_store_or_scalar() {
     assert!(
         !rendered.contains("x30") && !rendered.contains("Const(0"),
         "expected real vector CallOther return, got: {rendered}"
+    );
+}
+
+/// The sign of a half widened by it, `cdqe; ret`, filled the high half with
+/// ones: `(unsigned __int128)G << 64 | (unsigned __int128)(long long)(int)v`.
+#[test]
+fn halves_of_a_return_pair_do_not_reach_into_each_other() {
+    let int = |bits, signed| NirType::Int { bits, signed };
+    let cast = |ty, expr| PreHirExpr::Cast {
+        ty,
+        expr: Box::new(expr),
+    };
+    let half = |name: &str, signed| {
+        let narrow = cast(int(32, signed), PreHirExpr::Var(name.to_string()));
+        cast(int(64, signed), narrow)
+    };
+    let pcode = PcodeFunction { blocks: vec![] };
+    let options = preview_options_with_cspec(MlilPreviewOptions::default());
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let pair = builder.compose_return_pair(half("low", true), half("high", false), 8, 128);
+
+    let wide = |expr| cast(int(128, false), expr);
+    let high = test_binary(
+        PreHirBinaryOp::Shl,
+        wide(half("high", false)),
+        PreHirExpr::Const(64, int(128, false)),
+        int(128, false),
+    );
+    let low = wide(cast(int(64, false), half("low", true)));
+    assert_eq!(
+        pair,
+        test_binary(PreHirBinaryOp::Or, high, low, int(128, false))
     );
 }

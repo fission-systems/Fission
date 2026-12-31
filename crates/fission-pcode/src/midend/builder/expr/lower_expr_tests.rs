@@ -6323,6 +6323,78 @@ fn a_global_read_after_storing_it_reads_memory_not_the_stored_expression() {
     );
 }
 
+/// Renders `ops; eax = [g]; ret`, one instruction per operation, with `h` the
+/// global after `g`.
+fn render_then_read_g(ops: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>) -> String {
+    let (eax, rax) = (register(0, 4), register(0, 8));
+    let read = [
+        (PcodeOpcode::Copy, Some(eax.clone()), vec![mapped_global(4)]),
+        (PcodeOpcode::IntZExt, Some(rax), vec![eax]),
+    ];
+    let mut ops: Vec<PcodeOp> = (0u32..)
+        .zip(ops.into_iter().chain(read))
+        .map(|(seq_num, (opcode, output, inputs))| PcodeOp {
+            seq_num,
+            opcode,
+            address: 0x1000 + 4 * u64::from(seq_num),
+            output,
+            inputs,
+            asm_mnemonic: None,
+        })
+        .collect();
+    ops.extend(ret_ops(ops.len() as u32, 0x1040));
+    let mut options = global_test_options();
+    options.global_names.insert(0x1400_1804, "h".to_string());
+    options.global_sizes.insert(0x1400_1804, 4);
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    render_mlil_preview(&pcode, "reads_g", 0x1000, &options).expect("render")
+}
+
+/// `g = a; *p = 1; return g;`: `p` may point at `g`, so the read is a load of
+/// it. A store into the frame is not one of `g`, and `a` still is its value.
+#[test]
+fn a_global_read_after_a_store_through_a_pointer_is_a_load() {
+    let stored = |pointer: Vec<Varnode>| {
+        let to = register(0x90, 8);
+        render_then_read_g(vec![
+            (
+                PcodeOpcode::Copy,
+                Some(mapped_global(4)),
+                vec![register(0x38, 4)],
+            ),
+            (PcodeOpcode::IntAdd, Some(to.clone()), pointer),
+            (
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), to, constant_sized(1, 4)],
+            ),
+        ])
+    };
+    let through_argument = stored(vec![register(0x30, 8), constant(8)]);
+    assert!(through_argument.contains("return g;"), "{through_argument}");
+    let into_frame = stored(vec![register(0x20, 8), constant(-8)]);
+    assert!(into_frame.contains("g = "), "{into_frame}");
+    assert!(!into_frame.contains("return g;"), "{into_frame}");
+}
+
+/// `g = h; h = a; return g;`: `g` holds what `h` held, which `h` no longer
+/// does.
+#[test]
+fn a_global_stored_from_a_global_written_since_is_read_from_memory() {
+    let h = Varnode {
+        offset: 0x1400_1804,
+        ..mapped_global(4)
+    };
+    let ecx = register(0x8, 4);
+    let code = render_then_read_g(vec![
+        (PcodeOpcode::Copy, Some(ecx.clone()), vec![h.clone()]),
+        (PcodeOpcode::Copy, Some(mapped_global(4)), vec![ecx]),
+        (PcodeOpcode::Copy, Some(h), vec![register(0x38, 4)]),
+    ]);
+    assert!(code.contains("g = h;"), "{code}");
+    assert!(code.contains("return g;"), "{code}");
+}
+
 #[test]
 fn systemv_amd64_call_clobbers_rdi_and_rsi_unlike_win64() {
     let pcode = pcode_function(vec![block_at(

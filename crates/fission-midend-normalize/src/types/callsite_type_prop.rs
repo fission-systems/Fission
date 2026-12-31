@@ -43,6 +43,7 @@
 mod call_arity;
 mod call_target_surface;
 mod direct_callee_pointer;
+mod format_arity;
 mod format_inference;
 
 pub use super::api_signature::{
@@ -62,9 +63,10 @@ use call_target_surface::{
 use direct_callee_pointer::{
     apply_direct_callee_pointer_transitively, cast_direct_callee_pointer_arguments,
 };
+use format_arity::FormatArguments;
 use format_inference::{
     apply_site_sensitive_translated_format_types, apply_variadic_printf_format_string_arg_types,
-    collect_copy_sources, parse_printf_format_specifier_types,
+    collect_copy_sources, parse_printf_format_specifier_types, quoted_string_literal_text,
 };
 
 use crate::prelude::*;
@@ -78,7 +80,7 @@ use fission_midend_prehir::util::rename_vars_in_stmts;
 use fission_signatures::{
     canonical_variadic_runtime_symbol, is_known_variadic_runtime_symbol,
     pointer_surface_type_name_is_specific, printf_style_format_string_arg_index,
-    type_name_is_informative,
+    scanf_style_format_string_arg_index, type_name_is_informative,
 };
 
 /// Attempt to tighten a binding's type using a new candidate.
@@ -489,7 +491,9 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
     if !rename_conflicts.is_empty() {
         add_typed_fact_conflicts(rename_conflicts.len());
     }
-    let pruned_count = prune_known_api_call_args_stmts(&mut func.body, &func.callee_summaries);
+    let formats = FormatArguments::of(func);
+    let pruned_count =
+        prune_known_api_call_args_stmts(&mut func.body, &func.callee_summaries, &formats);
     if pruned_count > 0 {
         add_call_signature_refinements(pruned_count);
         add_call_prototype_exact_api_arity_pruned(pruned_count);
@@ -1146,7 +1150,11 @@ mod tests {
         }
     }
 
-    fn unsigned_binding(name: &str, bits: u32, origin: Option<NirBindingOrigin>) -> PreHirBinding {
+    pub(super) fn unsigned_binding(
+        name: &str,
+        bits: u32,
+        origin: Option<NirBindingOrigin>,
+    ) -> PreHirBinding {
         PreHirBinding {
             name: name.to_string(),
             ty: NirType::Int {
@@ -1241,7 +1249,7 @@ mod tests {
         }
     }
 
-    fn imported_variadic_summary(target: &str, fixed_arity: usize) -> CallSummary {
+    pub(super) fn imported_variadic_summary(target: &str, fixed_arity: usize) -> CallSummary {
         CallSummary {
             alias_addresses: Vec::new(),
             target: CallTargetRef {
@@ -1275,7 +1283,7 @@ mod tests {
         }
     }
 
-    fn translated_error_fixture() -> PreHirFunction {
+    pub(super) fn translated_error_fixture() -> PreHirFunction {
         PreHirFunction {
             variadic_fixed_arity: None,
             name: "caller".to_string(),

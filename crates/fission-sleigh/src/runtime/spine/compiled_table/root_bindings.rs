@@ -412,7 +412,7 @@ fn bind_unshared(
 
 /// [`bind_unshared`] in the context `ctx` starts in, with how far it read and
 /// which address dependencies it had.
-fn bind_witnessed(
+pub(super) fn bind_witnessed(
     compiled: &CompiledFrontend,
     ctx: &CompiledInstructionContext<'_>,
     bytes: &[u8],

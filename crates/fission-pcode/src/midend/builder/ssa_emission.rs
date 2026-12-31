@@ -183,6 +183,8 @@ pub(super) struct SsaEmissionPlan {
     pub(super) loop_variable_writes: rustc_hash::FxHashMap<(usize, usize), bool>,
     /// The flow of values through phis, built at its first use.
     pub(super) phi_flow: std::rc::Rc<std::cell::OnceCell<super::materialize::PhiFlow>>,
+    /// The register values that stay in one variable, built at its first use.
+    pub(super) register_webs: std::rc::Rc<std::cell::OnceCell<super::materialize::RegisterWebs>>,
 }
 
 impl PreviewBuilder<'_> {
@@ -821,7 +823,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         self.ssa_emission.zero_values = self.ssa_zero_values();
         self.prepare_ssa_entry_values();
-        self.terminator_cache.clear();
+        self.clear_terminator_cache();
         if !self.prepare_ssa_conditional_copies() {
             discard!();
         }

@@ -12,10 +12,388 @@ use crate::system::env::{pack_live_rflags, unpack_live_rflags};
 #[cfg(feature = "jit")]
 use crate::system::jit::JitSession;
 use crate::system::machine::PcMachine;
-use crate::system::mode_switch::ModeSwitcher;
+use crate::system::mode_switch::{DecodeWidth, ModeSwitcher};
+use crate::system::smp::VcpuActivity;
 use crate::system::x86::{
-    InterruptRegs, X86Mode, deliver_interrupt, iret_64, iret_real, rflags, vector,
+    InterruptError, InterruptRegs, IretOutcome, X86Mode, deliver_interrupt, iret_32, iret_64,
+    iret_real, rflags, vector,
 };
+
+fn build_ap_emulator(
+    machine: &Arc<Mutex<PcMachine>>,
+    start_pc: u64,
+    mode: X86Mode,
+) -> Result<(Emulator, ModeSwitcher)> {
+    use crate::arch::ArchInfo;
+    use crate::pcode::state::MachineState;
+    use crate::system::env::SystemEnv;
+    use crate::system::machine::SystemBusRamAdapter;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+    let width = DecodeWidth::from_mode(mode);
+    let lang = width.language_id();
+    let binary = LoadedBinaryBuilder::new("ap.bin".into(), DataBuffer::Heap(vec![0x90]))
+        .format("raw")
+        .is_64bit(width.is_64bit())
+        .image_base(start_pc)
+        .entry_point(start_pc)
+        .add_section(SectionInfo {
+            name: ".text".into(),
+            virtual_address: start_pc,
+            virtual_size: 1,
+            file_offset: 0,
+            file_size: 1,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .arch_spec(lang)
+        .build()?;
+    let load_spec = binary
+        .load_spec()
+        .ok_or_else(|| anyhow::anyhow!("missing load spec for {lang}"))?
+        .clone();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("no SLEIGH frontend available for {lang}"))?;
+    let arch = ArchInfo::from_language_id(lang, Some(&binary))?;
+    let mut state = MachineState::new();
+    state.system_ram = Some(Arc::new(SystemBusRamAdapter::new(Arc::clone(machine))));
+    let env = SystemEnv::from_shared(Arc::clone(machine));
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env))?;
+    emu.pc = start_pc;
+    Ok((emu, ModeSwitcher::new(width)))
+}
+
+fn sync_cr8_and_lapic_tpr(m: &mut PcMachine, g_cr8: Option<u64>) -> Option<u64> {
+    let lapic_id = m.lapic;
+    let tpr = m
+        .bus
+        .device::<crate::system::devices::LocalApic>(lapic_id)
+        .map(crate::system::devices::LocalApic::tpr)?;
+    let tpr_class = u64::from((tpr >> 4) & 0x0F);
+    if let Some(v) = g_cr8 {
+        let masked = v & 0x0F;
+        if masked != m.cpu.cr8 {
+            m.cpu.cr8 = masked;
+            if let Some(apic) = m
+                .bus
+                .device_mut::<crate::system::devices::LocalApic>(lapic_id)
+            {
+                // Per Intel SDM Vol. 3A 10.8.3.1, MOV to CR8 sets TPR[3:0] to 0.
+                apic.set_tpr((masked as u32) << 4);
+            }
+            return None;
+        }
+    }
+    if tpr_class != m.cpu.cr8 {
+        m.cpu.cr8 = tpr_class;
+        return Some(tpr_class);
+    }
+    None
+}
+
+fn sync_machine_control_regs(
+    machine: &Arc<Mutex<PcMachine>>,
+    emu: &mut Emulator,
+) -> (X86Mode, bool) {
+    let g_cr0 = emu.read_register_u64("CR0").ok();
+    let g_cr3 = emu.read_register_u64("CR3").ok();
+    let g_cr4 = emu.read_register_u64("CR4").ok();
+    let g_cr8 = emu.read_register_u64("CR8").ok();
+    let mut flush_jit = false;
+    let (mode, cr8_writeback) = {
+        let mut m = machine.lock().expect("PcMachine lock poisoned");
+        if let Some(v) = g_cr4.filter(|&v| v != 0 && v != m.cpu.cr4) {
+            let flush_global = ((v ^ m.cpu.cr4) & crate::system::x86::cr4::PGE) != 0;
+            m.cpu.cr4 = v;
+            m.mmu.flush_tlb(flush_global);
+            flush_jit |= flush_global;
+        }
+        if let Some(v) = g_cr0.filter(|&v| v != 0 && v != m.cpu.cr0) {
+            let mode_changed = ((v ^ m.cpu.cr0)
+                & (crate::system::x86::cr0::PG | crate::system::x86::cr0::PE))
+                != 0;
+            m.cpu.write_cr0(v);
+            flush_jit |= mode_changed;
+        }
+        if let Some(v) = g_cr3.filter(|&v| v != 0 && v != m.cpu.cr3) {
+            m.cpu.cr3 = v;
+            m.mmu.flush_tlb(false);
+            flush_jit = true;
+        }
+        if let Ok(v) = emu.read_register_u64("XCR0")
+            && (v & 1) != 0
+            && v != m.cpu.xcr0
+        {
+            m.cpu.xcr0 = v;
+        }
+        let cr8_wb = sync_cr8_and_lapic_tpr(&mut m, g_cr8);
+        (m.cpu.mode(), cr8_wb)
+    };
+    if let Some(val) = cr8_writeback {
+        let _ = emu.write_register_u64("CR8", val);
+    }
+    (mode, flush_jit)
+}
+
+fn deliver_ap_vector(
+    machine: &Arc<Mutex<PcMachine>>,
+    emu: &mut Emulator,
+    mode: X86Mode,
+    vec: u8,
+    ret_pc: u64,
+    error_code: Option<u64>,
+    is_exception: bool,
+    stats: &mut SystemRunStats,
+) -> bool {
+    let live_rf = pack_live_rflags(emu);
+    let sp = read_stack_ptr(emu, mode);
+    let outcome = {
+        let mut m = machine.lock().expect("PcMachine lock poisoned");
+        let cs_base = if mode == X86Mode::Real {
+            m.cpu.cs.base
+        } else {
+            0
+        };
+        let regs = InterruptRegs {
+            rip: ret_pc.wrapping_sub(cs_base),
+            rsp: sp,
+            rflags: live_rf,
+        };
+        let m_ref = &mut *m;
+        match deliver_interrupt(
+            &mut m_ref.cpu,
+            &mut m_ref.mmu,
+            &mut m_ref.bus,
+            regs,
+            vec,
+            error_code,
+            is_exception,
+        ) {
+            Ok(out) => {
+                let new_base = if mode == X86Mode::Real {
+                    m_ref.cpu.cs.base
+                } else {
+                    0
+                };
+                Some((out, new_base))
+            }
+            Err(_) => {
+                stats.triple_faulted = m_ref.cpu.triple_faulted;
+                None
+            }
+        }
+    };
+    let Some((out, new_base)) = outcome else {
+        return false;
+    };
+    emu.pc = new_base.wrapping_add(out.new_rip);
+    write_stack_ptr(emu, mode, out.new_rsp);
+    unpack_live_rflags(emu, out.new_rflags);
+    stats.interrupts_delivered = stats.interrupts_delivered.saturating_add(1);
+    true
+}
+
+fn deliver_ap_lapic_irq(
+    machine: &Arc<Mutex<PcMachine>>,
+    emu: &mut Emulator,
+    mode: X86Mode,
+    stats: &mut SystemRunStats,
+) -> bool {
+    let nmi_pending = machine
+        .lock()
+        .expect("PcMachine lock poisoned")
+        .poll_pending_nmi();
+    if nmi_pending {
+        return deliver_ap_vector(machine, emu, mode, vector::NMI, emu.pc, None, false, stats);
+    }
+    let if_set = emu.read_register_u64("IF").is_ok_and(|v| v != 0);
+    if !if_set {
+        machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .cpu
+            .interrupt_shadow = false;
+        return false;
+    }
+    let vec = {
+        let mut m = machine.lock().expect("PcMachine lock poisoned");
+        if m.cpu.interrupt_shadow {
+            m.cpu.interrupt_shadow = false;
+            return false;
+        }
+        let lapic_id = m.lapic;
+        m.bus
+            .device_mut::<crate::system::devices::LocalApic>(lapic_id)
+            .and_then(crate::system::devices::LocalApic::ack_next_vector)
+    };
+    let Some(vec) = vec else {
+        return false;
+    };
+    deliver_ap_vector(machine, emu, mode, vec, emu.pc, None, false, stats)
+}
+
+fn exec_ap_instruction(
+    machine: &Arc<Mutex<PcMachine>>,
+    emu: &mut Emulator,
+    ms: &mut ModeSwitcher,
+    mode: X86Mode,
+    is_sti: bool,
+    stats: &mut SystemRunStats,
+) -> Result<()> {
+    let fault_pc = emu.pc;
+    let rf = pack_live_rflags(emu);
+    {
+        let mut m = machine.lock().expect("PcMachine lock poisoned");
+        m.last_page_fault = None;
+        m.current_rflags = rf;
+    }
+    if let Err(err) = emu.step_single_instruction() {
+        let fault = machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .last_page_fault
+            .take();
+        let Some(fault) = fault else {
+            return Err(err);
+        };
+        machine.lock().expect("PcMachine lock poisoned").cpu.cr2 = fault.linear_addr;
+        let _ = emu.write_register_u64("CR2", fault.linear_addr);
+        let _ = deliver_ap_vector(
+            machine,
+            emu,
+            mode,
+            vector::PAGE_FAULT,
+            fault_pc,
+            Some(fault.error_code),
+            true,
+            stats,
+        );
+        return Ok(());
+    }
+    if is_sti {
+        machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .cpu
+            .interrupt_shadow = true;
+    }
+    let (new_mode, _) = sync_machine_control_regs(machine, emu);
+    let _ = ms.ensure_mode(emu, new_mode)?;
+    stats.instructions = stats.instructions.saturating_add(1);
+    Ok(())
+}
+
+fn step_swapped_ap(
+    machine: &Arc<Mutex<PcMachine>>,
+    ap_idx: usize,
+    emu: &mut Emulator,
+    ms: &mut ModeSwitcher,
+    stats: &mut SystemRunStats,
+) -> Result<()> {
+    let mode = machine.lock().expect("PcMachine lock poisoned").cpu.mode();
+    let _ = ms.ensure_mode(emu, mode)?;
+    if deliver_ap_lapic_irq(machine, emu, mode, stats) {
+        return Ok(());
+    }
+    let ram = emu.state.ram_space();
+    let peek = emu
+        .state
+        .read_space_readonly(ram, emu.pc, 2)
+        .unwrap_or_default();
+    let first = peek.first().copied();
+    let is_hlt = first == Some(0xF4);
+    let is_sti = first == Some(0xFB);
+    let is_iretq =
+        mode == X86Mode::Long64 && peek.len() == 2 && (peek[0] & 0xF8) == 0x48 && peek[1] == 0xCF;
+    let is_iret_short = matches!(
+        mode,
+        X86Mode::Real | X86Mode::Protected32 | X86Mode::Compatibility
+    ) && first == Some(0xCF);
+    let sw_int: Option<(u8, u64)> = match first {
+        Some(0xF1) => Some((vector::DEBUG, 1)),
+        Some(0xCC) => Some((vector::BREAKPOINT, 1)),
+        Some(0xCD) if peek.len() == 2 => Some((peek[1], 2)),
+        _ => None,
+    };
+    if is_hlt {
+        emu.pc = emu.pc.wrapping_add(1);
+        let mut m = machine.lock().expect("PcMachine lock poisoned");
+        m.cpu.halted = true;
+        m.smp.vcpus[ap_idx].activity = VcpuActivity::Halted;
+        stats.instructions = stats.instructions.saturating_add(1);
+        return Ok(());
+    }
+    if let Some((vec, insn_len)) = sw_int {
+        let ret_pc = emu.pc.wrapping_add(insn_len);
+        let _ = deliver_ap_vector(machine, emu, mode, vec, ret_pc, None, false, stats);
+        stats.instructions = stats.instructions.saturating_add(1);
+        return Ok(());
+    }
+    if is_iretq || is_iret_short {
+        let sp = read_stack_ptr(emu, mode);
+        let live_rf = pack_live_rflags(emu);
+        let (out, new_base) = {
+            let mut m = machine.lock().expect("PcMachine lock poisoned");
+            let out = unwind_iret(&mut m, mode, sp, live_rf)?;
+            let base = if mode == X86Mode::Real {
+                m.cpu.cs.base
+            } else {
+                0
+            };
+            (out, base)
+        };
+        emu.pc = new_base.wrapping_add(out.rip);
+        write_stack_ptr(emu, mode, out.rsp);
+        unpack_live_rflags(emu, out.rflags);
+        stats.instructions = stats.instructions.saturating_add(1);
+        return Ok(());
+    }
+    exec_ap_instruction(machine, emu, ms, mode, is_sti, stats)
+}
+
+fn read_stack_ptr(emu: &mut Emulator, mode: X86Mode) -> u64 {
+    let names: &[&str] = match mode {
+        X86Mode::Long64 => &["RSP"],
+        X86Mode::Protected32 | X86Mode::Compatibility => &["ESP", "RSP"],
+        X86Mode::Real | X86Mode::Protected16 => &["SP", "ESP", "RSP"],
+    };
+    names
+        .iter()
+        .find_map(|name| emu.read_register_u64(name).ok())
+        .unwrap_or(0)
+}
+
+fn write_stack_ptr(emu: &mut Emulator, mode: X86Mode, val: u64) {
+    let names: &[&str] = match mode {
+        X86Mode::Long64 => &["RSP"],
+        X86Mode::Protected32 | X86Mode::Compatibility => &["ESP", "RSP"],
+        X86Mode::Real | X86Mode::Protected16 => &["SP", "ESP", "RSP"],
+    };
+    for name in names {
+        if emu.write_register_u64(name, val).is_ok() {
+            return;
+        }
+    }
+}
+
+fn unwind_iret(
+    m: &mut PcMachine,
+    mode: X86Mode,
+    sp: u64,
+    live_rf: u64,
+) -> Result<IretOutcome, InterruptError> {
+    match mode {
+        X86Mode::Long64 => iret_64(&mut m.cpu, &mut m.mmu, &mut m.bus, sp, live_rf),
+        X86Mode::Protected32 | X86Mode::Compatibility => {
+            iret_32(&mut m.cpu, &mut m.mmu, &mut m.bus, sp as u32, live_rf)
+        }
+        X86Mode::Real | X86Mode::Protected16 => Ok(iret_real(&mut m.cpu, &mut m.bus, sp as u16)),
+    }
+}
 
 /// Outcome and telemetry returned by [`SystemRunner::run`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -74,50 +452,7 @@ impl SystemRunner {
     /// and flush the software TLB (plus optional JIT cache) whenever paging
     /// configuration or `CR3` changes.
     fn sync_control_regs(&self, emu: &mut Emulator) {
-        let g_cr0 = emu.read_register_u64("CR0").ok();
-        let g_cr3 = emu.read_register_u64("CR3").ok();
-        let g_cr4 = emu.read_register_u64("CR4").ok();
-        let mut flush_jit = false;
-        let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-        if let Some(v) = g_cr4
-            && v != 0
-            && v != m.cpu.cr4
-        {
-            let flush_global = ((v ^ m.cpu.cr4) & crate::system::x86::cr4::PGE) != 0;
-            m.cpu.cr4 = v;
-            m.mmu.flush_tlb(flush_global);
-            if flush_global {
-                flush_jit = true;
-            }
-        }
-        if let Some(v) = g_cr0
-            && v != 0
-            && v != m.cpu.cr0
-        {
-            let mode_changed = ((v ^ m.cpu.cr0)
-                & (crate::system::x86::cr0::PG | crate::system::x86::cr0::PE))
-                != 0;
-            m.cpu.write_cr0(v);
-            if mode_changed {
-                flush_jit = true;
-            }
-        }
-        if let Some(v) = g_cr3
-            && v != 0
-            && v != m.cpu.cr3
-        {
-            m.cpu.cr3 = v;
-            m.mmu.flush_tlb(false);
-            flush_jit = true;
-        }
-        if let Ok(v) = emu.read_register_u64("XCR0")
-            && (v & 1) != 0
-            && v != m.cpu.xcr0
-        {
-            m.cpu.xcr0 = v;
-        }
-        let mode = m.cpu.mode();
-        drop(m);
+        let (mode, mut flush_jit) = sync_machine_control_regs(&self.machine, emu);
         if let Some(ms_arc) = &self.mode_switcher {
             let mode_changed = ms_arc
                 .lock()
@@ -139,12 +474,67 @@ impl SystemRunner {
         let _ = flush_jit;
     }
 
+    fn step_active_aps(
+        &self,
+        ap_emus: &mut Vec<Option<(Emulator, ModeSwitcher)>>,
+        stats: &mut SystemRunStats,
+    ) -> Result<()> {
+        let active_aps: Vec<(usize, u64, X86Mode)> = {
+            let m = self.machine.lock().expect("PcMachine lock poisoned");
+            m.smp
+                .vcpus
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter_map(|(idx, v)| match v.activity {
+                    VcpuActivity::Active => {
+                        Some((idx, v.cpu.cs.base.wrapping_add(v.rip), v.cpu.mode()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        if active_aps.is_empty() {
+            return Ok(());
+        }
+        let cpu_count = self
+            .machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .smp
+            .cpu_count();
+        if ap_emus.len() < cpu_count {
+            ap_emus.resize_with(cpu_count, || None);
+        }
+        for (ap_idx, start_pc, mode) in active_aps {
+            let slot = &mut ap_emus[ap_idx];
+            if slot.is_none() {
+                *slot = Some(build_ap_emulator(&self.machine, start_pc, mode)?);
+            }
+            let Some((emu, ms)) = slot.as_mut() else {
+                continue;
+            };
+            self.machine
+                .lock()
+                .expect("PcMachine lock poisoned")
+                .swap_active_vcpu(ap_idx);
+            let res = step_swapped_ap(&self.machine, ap_idx, emu, ms, stats);
+            let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+            m.swap_active_vcpu(ap_idx);
+            let _ = m.route_pending_ipis();
+            drop(m);
+            res?;
+        }
+        Ok(())
+    }
+
     pub fn run(&self, emu: &mut Emulator, max_steps: u64) -> Result<SystemRunStats> {
         let mut stats = SystemRunStats::default();
+        let mut ap_emus: Vec<Option<(Emulator, ModeSwitcher)>> = Vec::new();
         #[cfg(feature = "jit")]
         let mut replay_interp_pc: Option<u64> = None;
         #[cfg(feature = "jit")]
-        let ctrl_reg_locs: Vec<(u64, u64)> = ["CR0", "CR3", "CR4", "XCR0"]
+        let ctrl_reg_locs: Vec<(u64, u64)> = ["CR0", "CR2", "CR3", "CR4", "CR8", "XCR0"]
             .into_iter()
             .filter_map(|name| {
                 emu.register_location(name)
@@ -177,22 +567,48 @@ impl SystemRunner {
                 break;
             }
 
-            // 2. Deliver any pending external interrupt if live IF=1 (or wake from HLT).
+            // 2. Deliver pending NMI (bypasses IF/TPR/SVR), or maskable IRQ if live IF=1.
             // SLEIGH's `CLI`/`STI` update the standalone `IF` register without touching
             // packed `rflags.IF`, so never OR stale `rflags.IF` here.
+            let nmi_pending = self
+                .machine
+                .lock()
+                .expect("PcMachine lock poisoned")
+                .poll_pending_nmi();
             let if_set = emu.read_register_u64("IF").is_ok_and(|v| v != 0);
-            if if_set {
+            if nmi_pending || if_set {
                 let live_rflags = pack_live_rflags(emu);
-                let delivered = {
+                let irq_mode = self
+                    .machine
+                    .lock()
+                    .expect("PcMachine lock poisoned")
+                    .cpu
+                    .mode();
+                let irq_rsp = read_stack_ptr(emu, irq_mode);
+                let (delivered, new_base) = {
                     let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-                    if m.cpu.interrupt_shadow {
+                    let next_vec = if nmi_pending {
+                        Some(vector::NMI)
+                    } else if m.cpu.interrupt_shadow {
                         m.cpu.interrupt_shadow = false;
                         None
-                    } else if let Some(vec) = m.poll_next_interrupt() {
+                    } else {
+                        m.poll_next_interrupt()
+                    };
+                    if let Some(vec) = next_vec {
+                        let cs_base = if irq_mode == X86Mode::Real {
+                            m.cpu.cs.base
+                        } else {
+                            0
+                        };
                         let regs = InterruptRegs {
-                            rip: emu.pc,
-                            rsp: emu.read_register_u64("RSP").unwrap_or(0),
-                            rflags: live_rflags | rflags::IF,
+                            rip: emu.pc.wrapping_sub(cs_base),
+                            rsp: irq_rsp,
+                            rflags: if nmi_pending {
+                                live_rflags
+                            } else {
+                                live_rflags | rflags::IF
+                            },
                         };
                         let m_ref = &mut *m;
                         match deliver_interrupt(
@@ -204,19 +620,32 @@ impl SystemRunner {
                             None,
                             false,
                         ) {
-                            Ok(outcome) => Some(outcome),
+                            Ok(outcome) => {
+                                let base = if irq_mode == X86Mode::Real {
+                                    m_ref.cpu.cs.base
+                                } else {
+                                    0
+                                };
+                                (Some(outcome), base)
+                            }
                             Err(_) => {
                                 stats.triple_faulted = m_ref.cpu.triple_faulted;
-                                None
+                                (None, 0)
                             }
                         }
                     } else {
-                        None
+                        (None, 0)
                     }
                 };
                 if let Some(outcome) = delivered {
-                    emu.pc = outcome.new_rip;
-                    let _ = emu.write_register_u64("RSP", outcome.new_rsp);
+                    let mode = self
+                        .machine
+                        .lock()
+                        .expect("PcMachine lock poisoned")
+                        .cpu
+                        .mode();
+                    emu.pc = new_base.wrapping_add(outcome.new_rip);
+                    write_stack_ptr(emu, mode, outcome.new_rsp);
                     unpack_live_rflags(emu, outcome.new_rflags);
                     stats.interrupts_delivered = stats.interrupts_delivered.saturating_add(1);
                 }
@@ -296,7 +725,10 @@ impl SystemRunner {
                     && peek.len() == 2
                     && (peek[0] & 0xF8) == 0x48
                     && peek[1] == 0xCF;
-                let is_iret_real = mode == X86Mode::Real && first == Some(0xCF);
+                let is_iret_short = matches!(
+                    mode,
+                    X86Mode::Real | X86Mode::Protected32 | X86Mode::Compatibility
+                ) && first == Some(0xCF);
                 let sw_int: Option<(u8, u64)> = match first {
                     Some(0xF1) => Some((vector::DEBUG, 1)),
                     Some(0xCC) => Some((vector::BREAKPOINT, 1)),
@@ -313,12 +745,17 @@ impl SystemRunner {
                     stats.instructions = stats.instructions.saturating_add(1);
                 } else if let Some((vec, insn_len)) = sw_int {
                     let ret_rip = emu.pc.wrapping_add(insn_len);
-                    let rsp = emu.read_register_u64("RSP").unwrap_or(0);
+                    let rsp = read_stack_ptr(emu, mode);
                     let live_rf = pack_live_rflags(emu);
                     let delivered = {
                         let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                        let cs_base = if mode == X86Mode::Real {
+                            m.cpu.cs.base
+                        } else {
+                            0
+                        };
                         let regs = InterruptRegs {
-                            rip: ret_rip,
+                            rip: ret_rip.wrapping_sub(cs_base),
                             rsp,
                             rflags: live_rf,
                         };
@@ -332,7 +769,14 @@ impl SystemRunner {
                             None,
                             false,
                         ) {
-                            Ok(outcome) => Ok(outcome),
+                            Ok(outcome) => {
+                                let new_base = if mode == X86Mode::Real {
+                                    m_ref.cpu.cs.base
+                                } else {
+                                    0
+                                };
+                                Ok((outcome, new_base))
+                            }
                             Err(_) => {
                                 stats.triple_faulted = m_ref.cpu.triple_faulted;
                                 Err(())
@@ -340,9 +784,9 @@ impl SystemRunner {
                         }
                     };
                     match delivered {
-                        Ok(outcome) => {
-                            emu.pc = outcome.new_rip;
-                            let _ = emu.write_register_u64("RSP", outcome.new_rsp);
+                        Ok((outcome, new_base)) => {
+                            emu.pc = new_base.wrapping_add(outcome.new_rip);
+                            write_stack_ptr(emu, mode, outcome.new_rsp);
                             unpack_live_rflags(emu, outcome.new_rflags);
                             stats.instructions = stats.instructions.saturating_add(1);
                             stats.interrupts_delivered =
@@ -355,22 +799,24 @@ impl SystemRunner {
                         .expect("PcMachine lock poisoned")
                         .tick_and_route(self.cycles_per_instruction);
                     continue;
-                } else if is_iretq || is_iret_real {
-                    let rsp = emu.read_register_u64("RSP").unwrap_or(0);
+                } else if is_iretq || is_iret_short {
+                    let rsp = read_stack_ptr(emu, mode);
                     let live_rf = pack_live_rflags(emu);
                     let outcome = {
                         let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-                        let m_ref = &mut *m;
-                        if is_iretq {
-                            iret_64(&mut m_ref.cpu, &mut m_ref.mmu, &mut m_ref.bus, rsp, live_rf)
-                        } else {
-                            Ok(iret_real(&mut m_ref.cpu, &mut m_ref.bus, rsp as u16))
-                        }
+                        unwind_iret(&mut m, mode, rsp, live_rf).map(|ret| {
+                            let new_base = if mode == X86Mode::Real {
+                                m.cpu.cs.base
+                            } else {
+                                0
+                            };
+                            (ret, new_base)
+                        })
                     };
                     match outcome {
-                        Ok(ret) => {
-                            emu.pc = ret.rip;
-                            let _ = emu.write_register_u64("RSP", ret.rsp);
+                        Ok((ret, new_base)) => {
+                            emu.pc = new_base.wrapping_add(ret.rip);
+                            write_stack_ptr(emu, mode, ret.rsp);
                             unpack_live_rflags(emu, ret.rflags);
                             stats.instructions = stats.instructions.saturating_add(1);
                         }
@@ -742,10 +1188,11 @@ impl SystemRunner {
                     #[cfg(feature = "jit")]
                     if let Some(fault) = jit_pf_after_mmio {
                         let fault_rip = emu.pc;
-                        let fault_rsp = emu.read_register_u64("RSP").unwrap_or(0);
+                        let fault_rsp = read_stack_ptr(emu, mode);
                         let fault_rflags = pack_live_rflags(emu);
                         let delivered = {
                             let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                            m.cpu.cr2 = fault.linear_addr;
                             let regs = InterruptRegs {
                                 rip: fault_rip,
                                 rsp: fault_rsp,
@@ -770,8 +1217,9 @@ impl SystemRunner {
                         };
                         match delivered {
                             Ok(outcome) => {
+                                let _ = emu.write_register_u64("CR2", fault.linear_addr);
                                 emu.pc = outcome.new_rip;
-                                let _ = emu.write_register_u64("RSP", outcome.new_rsp);
+                                write_stack_ptr(emu, mode, outcome.new_rsp);
                                 unpack_live_rflags(emu, outcome.new_rflags);
                                 stats.interrupts_delivered =
                                     stats.interrupts_delivered.saturating_add(1);
@@ -786,7 +1234,7 @@ impl SystemRunner {
                     }
                     if jit_stepped.is_none() {
                         let fault_rip = emu.pc;
-                        let fault_rsp = emu.read_register_u64("RSP").unwrap_or(0);
+                        let fault_rsp = read_stack_ptr(emu, mode);
                         let fault_rflags = pack_live_rflags(emu);
                         {
                             let mut m = self.machine.lock().expect("PcMachine lock poisoned");
@@ -813,6 +1261,7 @@ impl SystemRunner {
                                     let mut m =
                                         self.machine.lock().expect("PcMachine lock poisoned");
                                     if let Some(fault) = m.last_page_fault.take() {
+                                        m.cpu.cr2 = fault.linear_addr;
                                         let regs = InterruptRegs {
                                             rip: fault_rip,
                                             rsp: fault_rsp,
@@ -828,7 +1277,7 @@ impl SystemRunner {
                                             Some(fault.error_code),
                                             true,
                                         ) {
-                                            Ok(outcome) => Some(Ok(outcome)),
+                                            Ok(outcome) => Some(Ok((outcome, fault.linear_addr))),
                                             Err(_) => {
                                                 stats.triple_faulted = m_ref.cpu.triple_faulted;
                                                 Some(Err(()))
@@ -839,9 +1288,10 @@ impl SystemRunner {
                                     }
                                 };
                                 match delivered {
-                                    Some(Ok(outcome)) => {
+                                    Some(Ok((outcome, cr2))) => {
+                                        let _ = emu.write_register_u64("CR2", cr2);
                                         emu.pc = outcome.new_rip;
-                                        let _ = emu.write_register_u64("RSP", outcome.new_rsp);
+                                        write_stack_ptr(emu, mode, outcome.new_rsp);
                                         unpack_live_rflags(emu, outcome.new_rflags);
                                         stats.interrupts_delivered =
                                             stats.interrupts_delivered.saturating_add(1);
@@ -857,6 +1307,7 @@ impl SystemRunner {
                         .lock()
                         .expect("PcMachine lock poisoned")
                         .tick_and_route(self.cycles_per_instruction.saturating_mul(ticked_insns));
+                    self.step_active_aps(&mut ap_emus, &mut stats)?;
                     continue;
                 }
             }
@@ -866,6 +1317,7 @@ impl SystemRunner {
                 .lock()
                 .expect("PcMachine lock poisoned")
                 .tick_and_route(self.cycles_per_instruction);
+            self.step_active_aps(&mut ap_emus, &mut stats)?;
         }
 
         stats.serial_output = self
@@ -1858,6 +2310,7 @@ mod tests {
         #[rustfmt::skip]
         let pf_handler: &[u8] = &[
             0x41, 0x5F,                                     // pop r15 (error code)
+            0x41, 0x0F, 0x20, 0xD6,                         // mov r14, cr2
             0x51,                                           // push rcx (preserve caller RCX!)
             0xB9, 0x00, 0x40, 0x00, 0x00,                   // mov ecx, 0x4000 (PT[0])
             0x48, 0xC7, 0x01, 0x03, 0x00, 0x30, 0x00,       // mov qword [rcx], 0x300003
@@ -1930,6 +2383,7 @@ mod tests {
         assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
         assert_eq!(stats.interrupts_delivered, 1);
         assert_eq!(emu.read_register_u64("R15").unwrap(), 0); // #PF not-present read error code
+        assert_eq!(emu.read_register_u64("R14").unwrap(), 0x0020_0000); // guest `mov r14, cr2`
         assert_eq!(emu.read_register_u64("R8").unwrap(), 0xCAFE_BABE);
         assert_eq!(shared.lock().unwrap().cpu.cr2, 0x0020_0000);
     }
@@ -2848,5 +3302,769 @@ mod tests {
                 .is_none(),
             "stale 64-bit TB must be flushed on CS mode transition"
         );
+    }
+
+    #[test]
+    fn prot32_sw_int_and_iretd_use_esp_not_rsp() {
+        use crate::system::x86::{SegmentCache, cr0};
+
+        let code_base = 0x10_0000u64;
+        let idt_base = 0x02_0000u64;
+        let handler_addr = code_base + 0x40;
+        let esp_init = 0x08_0000u64;
+
+        let mut code = vec![0x90u8; 0x80];
+        // Main at 0x10_0000: int 0x30; mov dx, 0x3F8; mov al, '!'; out dx, al; mov dx, 0x604; mov ax, 0x2000; out dx, ax
+        #[rustfmt::skip]
+        let main_bytes: &[u8] = &[
+            0xCD, 0x30,                   // int 0x30
+            0x66, 0xBA, 0xF8, 0x03,       // mov dx, 0x3F8
+            0xB0, b'!',                   // mov al, '!'
+            0xEE,                         // out dx, al
+            0x66, 0xBA, 0x04, 0x06,       // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,       // mov ax, 0x2000
+            0x66, 0xEF,                   // out dx, ax
+            0xF4,                         // hlt
+        ];
+        code[..main_bytes.len()].copy_from_slice(main_bytes);
+        // Handler at 0x10_0040: mov dx, 0x3F8; mov al, 'K'; out dx, al; iretd
+        #[rustfmt::skip]
+        let handler_bytes: &[u8] = &[
+            0x66, 0xBA, 0xF8, 0x03,       // mov dx, 0x3F8
+            0xB0, b'K',                   // mov al, 'K'
+            0xEE,                         // out dx, al
+            0xCF,                         // iretd
+        ];
+        code[0x40..0x40 + handler_bytes.len()].copy_from_slice(handler_bytes);
+
+        let mut m = PcMachine::new(0x40_0000).unwrap();
+        m.cpu = crate::system::x86::X86SystemState::reset_real_mode();
+        m.cpu.cr0 |= cr0::PE;
+        m.cpu.cs = SegmentCache {
+            selector: 0x08,
+            base: 0,
+            limit: 0xFFFF_FFFF,
+            access: 0xC09A,
+        };
+        m.cpu.ss = SegmentCache {
+            selector: 0x10,
+            base: 0,
+            limit: 0xFFFF_FFFF,
+            access: 0xC092,
+        };
+        m.cpu.idtr.base = idt_base;
+        m.cpu.idtr.limit = 0x07FF;
+        // 32-bit interrupt gate for vector 0x30.
+        let gate = (handler_addr & 0xFFFF)
+            | (0x08u64 << 16)
+            | (0x8Eu64 << 40)
+            | ((handler_addr & 0xFFFF_0000) << 32);
+        m.bus.write_phys_u64(idt_base + 0x30 * 8, gate);
+        m.bus.write_phys_bytes(code_base, &code).unwrap();
+
+        let shared = Arc::new(Mutex::new(m));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("p32.bin".into(), DataBuffer::Heap(code.clone()))
+            .format("raw")
+            .is_64bit(false)
+            .image_base(code_base)
+            .entry_point(code_base)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: code_base,
+                virtual_size: 0x80,
+                file_offset: 0,
+                file_size: 0x80,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:32:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:32:default", Some(&binary)).unwrap();
+        let mut emu =
+            Emulator::new(MachineState::new(), binary, sleigh, arch, Box::new(env)).unwrap();
+        let ram = emu.state.ram_space();
+        emu.state
+            .page_map
+            .map_region(code_base, 0x1000, prot::RWX, true);
+        emu.state.write_space(ram, code_base, &code).unwrap();
+        emu.write_register_u64("ESP", esp_init).unwrap();
+
+        let runner = SystemRunner::new(Arc::clone(&shared));
+        let stats = runner.run(&mut emu, 64).unwrap();
+        assert!(stats.powered_off);
+        assert_eq!(stats.interrupts_delivered, 1);
+        assert_eq!(stats.serial_output, b"K!");
+        assert_eq!(emu.read_register_u64("ESP").unwrap(), esp_init);
+        // Confirm the 32-bit interrupt frame was pushed at ESP (not address 0).
+        assert_eq!(
+            shared.lock().unwrap().bus.read_phys_u32(esp_init - 12),
+            (code_base + 2) as u32
+        );
+    }
+
+    #[test]
+    fn bsp_boots_ap_via_init_sipi_and_ap_executes_trampoline() {
+        use crate::system::devices::LAPIC_DEFAULT_BASE;
+        use crate::system::machine::SystemBusRamAdapter;
+        use crate::system::smp::VcpuActivity;
+
+        let (mut m, _ids, _env, _fw) =
+            PcMachine::standard_modern(16 * 1024 * 1024, 2, 128).unwrap();
+        m.cpu.cr0 &= !cr0::PG; // Identity map for simple bring-up test.
+
+        // 16-bit Real Mode AP trampoline at 0x8000 (SIPI vector 0x08):
+        //   mov eax, 1; cpuid; shr ebx, 24; mov ds:[0x9001], bl
+        //   mov dx, 0x3F8; mov al, 'A'; out dx, al
+        //   mov byte ptr ds:[0x9000], 0x42
+        //   hlt
+        #[rustfmt::skip]
+        let trampoline: &[u8] = &[
+            0x66, 0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+            0x0F, 0xA2,                         // cpuid
+            0x66, 0xC1, 0xEB, 0x18,             // shr ebx, 24
+            0x88, 0x1E, 0x01, 0x90,             // mov byte ptr [0x9001], bl
+            0xBA, 0xF8, 0x03,                   // mov dx, 0x3F8
+            0xB0, b'A',                         // mov al, 'A'
+            0xEE,                               // out dx, al
+            0xC6, 0x06, 0x00, 0x90, 0x42,       // mov byte ptr [0x9000], 0x42
+            0xF4,                               // hlt
+        ];
+        m.bus.write_phys_bytes(0x8000, trampoline).unwrap();
+
+        // 64-bit BSP code at CODE_BASE:
+        //   Enable LAPIC SVR (0xFEE0_00F0 = 0x1FF)
+        //   INIT AP1 (ICR_HI = 1<<24, ICR_LO = 5<<8)
+        //   SIPI AP1 vector 0x08 (ICR_LO = (6<<8) | 0x08)
+        //   poll: mov al, [0x9000]; cmp al, 0x42; jne poll
+        //   print 'B' to COM1 and ACPI S5 poweroff
+        #[rustfmt::skip]
+        let bsp_code: &[u8] = &[
+            0xB8, 0xF0, 0x00, 0xE0, 0xFE,             // mov eax, 0xFEE0_00F0
+            0xC7, 0x00, 0xFF, 0x01, 0x00, 0x00,       // mov dword [rax], 0x1FF
+            0xB8, 0x10, 0x03, 0xE0, 0xFE,             // mov eax, 0xFEE0_0310 (ICR_HI)
+            0xC7, 0x00, 0x00, 0x00, 0x00, 0x01,       // mov dword [rax], 1 << 24
+            0xB8, 0x00, 0x03, 0xE0, 0xFE,             // mov eax, 0xFEE0_0300 (ICR_LO)
+            0xC7, 0x00, 0x00, 0x05, 0x00, 0x00,       // mov dword [rax], 5 << 8 (INIT)
+            0xC7, 0x00, 0x08, 0x06, 0x00, 0x00,       // mov dword [rax], (6 << 8) | 0x08 (SIPI)
+            // poll: offset 39
+            0xB9, 0x00, 0x90, 0x00, 0x00,             // mov ecx, 0x9000
+            0x8A, 0x01,                               // mov al, [rcx]
+            0x3C, 0x42,                               // cmp al, 0x42
+            0x75, 0xF5,                               // jne poll (-11)
+            0x66, 0xBA, 0xF8, 0x03,                   // mov dx, 0x3F8
+            0xB0, b'B',                               // mov al, 'B'
+            0xEE,                                     // out dx, al
+            0x66, 0xBA, 0x04, 0x06,                   // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,                   // mov ax, 0x2000
+            0x66, 0xEF,                               // out dx, ax
+            0xF4,                                     // hlt
+        ];
+        let _ = LAPIC_DEFAULT_BASE;
+        m.bus.write_phys_bytes(CODE_BASE, bsp_code).unwrap();
+
+        let shared = Arc::new(Mutex::new(m));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary =
+            LoadedBinaryBuilder::new("smp.bin".into(), DataBuffer::Heap(bsp_code.to_vec()))
+                .format("raw")
+                .is_64bit(true)
+                .image_base(CODE_BASE)
+                .entry_point(CODE_BASE)
+                .add_section(SectionInfo {
+                    name: ".text".into(),
+                    virtual_address: CODE_BASE,
+                    virtual_size: bsp_code.len() as u64,
+                    file_offset: 0,
+                    file_size: bsp_code.len() as u64,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .arch_spec("x86:LE:64:default")
+                .build()
+                .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(SystemBusRamAdapter::new(Arc::clone(&shared))));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+
+        let runner = SystemRunner::new(Arc::clone(&shared));
+        let stats = runner.run(&mut emu, 200).unwrap();
+        assert!(stats.powered_off);
+        assert_eq!(stats.serial_output, b"AB");
+        let mut m = shared.lock().unwrap();
+        assert_eq!(m.bus.read_phys_u8(0x9000), 0x42);
+        assert_eq!(m.bus.read_phys_u8(0x9001), 1);
+        assert_eq!(m.smp.vcpus[1].activity, VcpuActivity::Halted);
+        assert_eq!(m.cpuid.initial_apic_id, 0);
+    }
+
+    #[test]
+    fn ap_wakes_from_hlt_on_fixed_ipi_and_returns_via_iret() {
+        use crate::system::bus::IoDevice;
+        use crate::system::machine::SystemBusRamAdapter;
+        use crate::system::smp::VcpuActivity;
+
+        let (mut m, _ids, _env, _fw) =
+            PcMachine::standard_modern(16 * 1024 * 1024, 2, 128).unwrap();
+        m.cpu.cr0 &= !cr0::PG;
+        // Enable AP1 LAPIC SVR so Fixed IPIs latch.
+        m.smp.vcpus[1].lapic.mmio_write(0x0F0, 4, 0x1FF);
+
+        // Install Real Mode IVT vector 0x40 -> 0x0000:0x8200.
+        m.bus.write_phys_u16(0x40 * 4, 0x8200);
+        m.bus.write_phys_u16(0x40 * 4 + 2, 0x0000);
+        // Handler at 0x8200: print 'I' to COM1; iret
+        #[rustfmt::skip]
+        let handler: &[u8] = &[
+            0xBA, 0xF8, 0x03, // mov dx, 0x3F8
+            0xB0, b'I',       // mov al, 'I'
+            0xEE,             // out dx, al
+            0xCF,             // iret
+        ];
+        m.bus.write_phys_bytes(0x8200, handler).unwrap();
+
+        // AP trampoline at 0x8000 (SIPI vector 0x08 -> CS=0x0800, IP=0):
+        //   mov sp, 0x7000; mov byte [0x9000], 1; sti; hlt;
+        //   mov dx, 0x3F8; mov al, 'W'; out dx, al; mov byte [0x9000], 2; hlt
+        #[rustfmt::skip]
+        let trampoline: &[u8] = &[
+            0xBC, 0x00, 0x70,             // mov sp, 0x7000
+            0xC6, 0x06, 0x00, 0x90, 0x01, // mov byte [0x9000], 1
+            0xFB,                         // sti
+            0xF4,                         // hlt
+            0xBA, 0xF8, 0x03,             // mov dx, 0x3F8
+            0xB0, b'W',                   // mov al, 'W'
+            0xEE,                         // out dx, al
+            0xC6, 0x06, 0x00, 0x90, 0x02, // mov byte [0x9000], 2
+            0xF4,                         // hlt
+        ];
+        m.bus.write_phys_bytes(0x8000, trampoline).unwrap();
+
+        // 64-bit BSP code:
+        //   enable LAPIC SVR, INIT + SIPI(0x08) AP1
+        //   wait1: while [0x9000] != 1 {}
+        //   send Fixed IPI vector 0x40 to AP1
+        //   wait2: while [0x9000] != 2 {}
+        //   print 'B', S5 poweroff
+        #[rustfmt::skip]
+        let bsp_code: &[u8] = &[
+            0xB8, 0xF0, 0x00, 0xE0, 0xFE,       // mov eax, 0xFEE0_00F0
+            0xC7, 0x00, 0xFF, 0x01, 0x00, 0x00, // mov dword [rax], 0x1FF
+            0xB8, 0x10, 0x03, 0xE0, 0xFE,       // mov eax, 0xFEE0_0310
+            0xC7, 0x00, 0x00, 0x00, 0x00, 0x01, // mov dword [rax], 1 << 24
+            0xB8, 0x00, 0x03, 0xE0, 0xFE,       // mov eax, 0xFEE0_0300
+            0xC7, 0x00, 0x00, 0x05, 0x00, 0x00, // INIT
+            0xC7, 0x00, 0x08, 0x06, 0x00, 0x00, // SIPI vector 0x08
+            // wait1:
+            0xB9, 0x00, 0x90, 0x00, 0x00,       // mov ecx, 0x9000
+            0x8A, 0x11,                         // mov dl, [rcx]
+            0x80, 0xFA, 0x01,                   // cmp dl, 1
+            0x75, 0xF4,                         // jne wait1 (-12)
+            // send Fixed IPI 0x40 to AP1:
+            0xC7, 0x00, 0x40, 0x00, 0x00, 0x00, // mov dword [rax], 0x40
+            // wait2:
+            0x8A, 0x11,                         // mov dl, [rcx]
+            0x80, 0xFA, 0x02,                   // cmp dl, 2
+            0x75, 0xF9,                         // jne wait2 (-7)
+            0x66, 0xBA, 0xF8, 0x03,             // mov dx, 0x3F8
+            0xB0, b'B',                         // mov al, 'B'
+            0xEE,                               // out dx, al
+            0x66, 0xBA, 0x04, 0x06,             // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,             // mov ax, 0x2000
+            0x66, 0xEF,                         // out dx, ax
+            0xF4,                               // hlt
+        ];
+        m.bus.write_phys_bytes(CODE_BASE, bsp_code).unwrap();
+
+        let shared = Arc::new(Mutex::new(m));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary =
+            LoadedBinaryBuilder::new("smp_ipi.bin".into(), DataBuffer::Heap(bsp_code.to_vec()))
+                .format("raw")
+                .is_64bit(true)
+                .image_base(CODE_BASE)
+                .entry_point(CODE_BASE)
+                .add_section(SectionInfo {
+                    name: ".text".into(),
+                    virtual_address: CODE_BASE,
+                    virtual_size: bsp_code.len() as u64,
+                    file_offset: 0,
+                    file_size: bsp_code.len() as u64,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .arch_spec("x86:LE:64:default")
+                .build()
+                .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(SystemBusRamAdapter::new(Arc::clone(&shared))));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+
+        let runner = SystemRunner::new(Arc::clone(&shared));
+        let stats = runner.run(&mut emu, 250).unwrap();
+        assert!(stats.powered_off);
+        assert_eq!(stats.interrupts_delivered, 1);
+        assert_eq!(stats.serial_output, b"IWB");
+        let mut m = shared.lock().unwrap();
+        assert_eq!(m.bus.read_phys_u8(0x9000), 2);
+        assert_eq!(m.smp.vcpus[1].activity, VcpuActivity::Halted);
+    }
+
+    #[test]
+    fn ap_handles_sw_int_and_cr0_pe_sync() {
+        use crate::system::machine::SystemBusRamAdapter;
+        use crate::system::smp::VcpuActivity;
+
+        let (mut m, _ids, _env, _fw) =
+            PcMachine::standard_modern(16 * 1024 * 1024, 2, 128).unwrap();
+        m.cpu.cr0 &= !cr0::PG;
+
+        // Real Mode IVT vector 0x31 -> 0x0000:0x8200 printing 'S' and returning via iret.
+        m.bus.write_phys_u16(0x31 * 4, 0x8200);
+        m.bus.write_phys_u16(0x31 * 4 + 2, 0x0000);
+        #[rustfmt::skip]
+        let handler: &[u8] = &[
+            0xBA, 0xF8, 0x03, // mov dx, 0x3F8
+            0xB0, b'S',       // mov al, 'S'
+            0xEE,             // out dx, al
+            0xCF,             // iret
+        ];
+        m.bus.write_phys_bytes(0x8200, handler).unwrap();
+
+        // AP trampoline at 0x8000:
+        //   mov sp, 0x7000; int 0x31;
+        //   mov eax, cr0; or eax, 1; mov cr0, eax;
+        //   mov dx, 0x3F8; mov al, 'P'; out dx, al;
+        //   mov byte [0x9000], 3; hlt
+        #[rustfmt::skip]
+        let trampoline: &[u8] = &[
+            0xBC, 0x00, 0x70,                   // mov sp, 0x7000
+            0xCD, 0x31,                         // int 0x31
+            0x0F, 0x20, 0xC0,                   // mov eax, cr0
+            0x66, 0x83, 0xC8, 0x01,             // or eax, 1
+            0x0F, 0x22, 0xC0,                   // mov cr0, eax
+            0xBA, 0xF8, 0x03,                   // mov dx, 0x3F8
+            0xB0, b'P',                         // mov al, 'P'
+            0xEE,                               // out dx, al
+            0xC6, 0x06, 0x00, 0x90, 0x03,       // mov byte [0x9000], 3
+            0xF4,                               // hlt
+        ];
+        m.bus.write_phys_bytes(0x8000, trampoline).unwrap();
+
+        #[rustfmt::skip]
+        let bsp_code: &[u8] = &[
+            0xB8, 0xF0, 0x00, 0xE0, 0xFE,       // mov eax, 0xFEE0_00F0
+            0xC7, 0x00, 0xFF, 0x01, 0x00, 0x00, // SVR = 0x1FF
+            0xB8, 0x10, 0x03, 0xE0, 0xFE,       // ICR_HI
+            0xC7, 0x00, 0x00, 0x00, 0x00, 0x01, // dest = AP1
+            0xB8, 0x00, 0x03, 0xE0, 0xFE,       // ICR_LO
+            0xC7, 0x00, 0x00, 0x05, 0x00, 0x00, // INIT
+            0xC7, 0x00, 0x08, 0x06, 0x00, 0x00, // SIPI 0x08
+            // poll:
+            0xB9, 0x00, 0x90, 0x00, 0x00,       // mov ecx, 0x9000
+            0x8A, 0x11,                         // mov dl, [rcx]
+            0x80, 0xFA, 0x03,                   // cmp dl, 3
+            0x75, 0xF4,                         // jne poll
+            0x66, 0xBA, 0xF8, 0x03,             // mov dx, 0x3F8
+            0xB0, b'B',                         // mov al, 'B'
+            0xEE,                               // out dx, al
+            0x66, 0xBA, 0x04, 0x06,             // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,             // mov ax, 0x2000
+            0x66, 0xEF,                         // out dx, ax
+            0xF4,                               // hlt
+        ];
+        m.bus.write_phys_bytes(CODE_BASE, bsp_code).unwrap();
+
+        let shared = Arc::new(Mutex::new(m));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary =
+            LoadedBinaryBuilder::new("smp_cr0.bin".into(), DataBuffer::Heap(bsp_code.to_vec()))
+                .format("raw")
+                .is_64bit(true)
+                .image_base(CODE_BASE)
+                .entry_point(CODE_BASE)
+                .add_section(SectionInfo {
+                    name: ".text".into(),
+                    virtual_address: CODE_BASE,
+                    virtual_size: bsp_code.len() as u64,
+                    file_offset: 0,
+                    file_size: bsp_code.len() as u64,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .arch_spec("x86:LE:64:default")
+                .build()
+                .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(SystemBusRamAdapter::new(Arc::clone(&shared))));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+
+        let runner = SystemRunner::new(Arc::clone(&shared));
+        let stats = runner.run(&mut emu, 250).unwrap();
+        assert!(stats.powered_off);
+        assert_eq!(stats.interrupts_delivered, 1);
+        assert_eq!(stats.serial_output, b"SPB");
+        let mut m = shared.lock().unwrap();
+        assert_ne!(m.smp.vcpus[1].cpu.cr0 & cr0::PE, 0);
+        assert_eq!(m.bus.read_phys_u8(0x9000), 3);
+        assert_eq!(m.smp.vcpus[1].activity, VcpuActivity::Halted);
+    }
+
+    #[test]
+    fn cr8_syncs_bidirectionally_with_lapic_tpr_and_gates_vectors() {
+        use crate::system::bus::IoDevice;
+        use crate::system::devices::LocalApic;
+        use crate::system::machine::SystemBusRamAdapter;
+
+        let mut m = PcMachine::new(16 * 1024 * 1024).unwrap();
+        m.cpu.cr0 &= !cr0::PG;
+        m.cpu.idtr.base = 0x2000;
+        m.cpu.idtr.limit = 0x0FFF;
+
+        // Enable LAPIC (SVR = 0x1FF) and pend vector 0x50 (class 5).
+        let lapic_id = m.lapic;
+        {
+            let apic = m.bus.device_mut::<LocalApic>(lapic_id).unwrap();
+            apic.mmio_write(0x0F0, 4, 0x1FF);
+            apic.raise_vector(0x50);
+        }
+
+        // IDT gate 0x50 -> 0x4000 (prints '5', sends EOI, iretq).
+        let gate = (0x4000u64 & 0xFFFF) | (0x10u64 << 16) | (0x8Eu64 << 40);
+        m.bus.write_phys_u64(0x2000 + 0x50 * 16, gate);
+        m.bus.write_phys_u64(0x2000 + 0x50 * 16 + 8, 0);
+        #[rustfmt::skip]
+        let isr: &[u8] = &[
+            0x66, 0xBA, 0xF8, 0x03,             // mov dx, 0x3F8
+            0xB0, b'5',                         // mov al, '5'
+            0xEE,                               // out dx, al
+            0xB8, 0xB0, 0x00, 0xE0, 0xFE,       // mov eax, 0xFEE0_00B0 (EOI)
+            0xC7, 0x00, 0x00, 0x00, 0x00, 0x00, // mov dword [rax], 0
+            0x48, 0xCF,                         // iretq
+        ];
+        m.bus.write_phys_bytes(0x4000, isr).unwrap();
+
+        // Guest raises CR8=5 (masks vector 0x50), enables IF, prints 'H',
+        // lowers CR8=0 (delivers 0x50 -> '5'), writes LAPIC.TPR=0x40 via x2APIC MSR 0x808,
+        // reads CR8 back into R8, prints 'D', powers off.
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xBC, 0x00, 0x80, 0x00, 0x00,       // mov esp, 0x8000
+            0xB8, 0x05, 0x00, 0x00, 0x00,       // mov eax, 5
+            0x44, 0x0F, 0x22, 0xC0,             // mov cr8, rax
+            0xFB,                               // sti
+            0x66, 0xBA, 0xF8, 0x03,             // mov dx, 0x3F8
+            0xB0, b'H',                         // mov al, 'H'
+            0xEE,                               // out dx, al
+            0x31, 0xC0,                         // xor eax, eax
+            0x44, 0x0F, 0x22, 0xC0,             // mov cr8, rax
+            0x90,                               // nop (allow delivery)
+            0xB9, 0x08, 0x08, 0x00, 0x00,       // mov ecx, 0x808 (x2APIC TPR)
+            0xB8, 0x40, 0x00, 0x00, 0x00,       // mov eax, 0x40
+            0x31, 0xD2,                         // xor edx, edx
+            0x0F, 0x30,                         // wrmsr
+            0x44, 0x0F, 0x20, 0xC0,             // mov rax, cr8
+            0x49, 0x89, 0xC0,                   // mov r8, rax
+            0x66, 0xBA, 0xF8, 0x03,             // mov dx, 0x3F8
+            0xB0, b'D',                         // mov al, 'D'
+            0xEE,                               // out dx, al
+            0x66, 0xBA, 0x04, 0x06,             // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,             // mov ax, 0x2000
+            0x66, 0xEF,                         // out dx, ax
+            0xF4,                               // hlt
+        ];
+        m.bus.write_phys_bytes(CODE_BASE, code).unwrap();
+
+        let shared = Arc::new(Mutex::new(m));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("cr8.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(SystemBusRamAdapter::new(Arc::clone(&shared))));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+
+        let runner = SystemRunner::new(Arc::clone(&shared));
+        let stats = runner.run(&mut emu, 100).unwrap();
+        assert!(stats.powered_off);
+        assert_eq!(stats.interrupts_delivered, 1);
+        assert_eq!(stats.serial_output, b"H5D");
+        assert_eq!(emu.read_register_u64("R8").unwrap(), 4);
+        assert_eq!(shared.lock().unwrap().cpu.cr8, 4);
+    }
+
+    #[test]
+    fn real_mode_sw_int_and_iret_preserve_nonzero_cs_base() {
+        use crate::system::x86::{SegmentCache, X86SystemState};
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+        use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+        let mut m = PcMachine::new(0x0040_0000).unwrap();
+        m.cpu = X86SystemState::reset_real_mode();
+        m.cpu.cs = SegmentCache::real_mode_cs(0x0800); // CS.base = 0x8000
+
+        // Caller at 0800:0000 (linear 0x8000): INT 0x21; out 'R'; ACPI poweroff.
+        #[rustfmt::skip]
+        let caller: &[u8] = &[
+            0xCD, 0x21,             // int 0x21
+            0xBA, 0xF8, 0x03,       // mov dx, 0x3F8
+            0xB0, b'R',             // mov al, 'R'
+            0xEE,                   // out dx, al
+            0xBA, 0x04, 0x06,       // mov dx, 0x604
+            0xB8, 0x00, 0x20,       // mov ax, 0x2000
+            0xEF,                   // out dx, ax
+            0xF4,                   // hlt
+        ];
+        // IVT[0x21] -> 0900:0000 (linear 0x9000): out 'I'; IRET.
+        #[rustfmt::skip]
+        let handler: &[u8] = &[
+            0xBA, 0xF8, 0x03,       // mov dx, 0x3F8
+            0xB0, b'I',             // mov al, 'I'
+            0xEE,                   // out dx, al
+            0xCF,                   // iret
+        ];
+        m.bus.write_phys_bytes(0x8000, caller).unwrap();
+        m.bus.write_phys_bytes(0x9000, handler).unwrap();
+        m.bus.write_phys_u16(0x21 * 4, 0x0000); // IP
+        m.bus.write_phys_u16(0x21 * 4 + 2, 0x0900); // CS
+
+        let shared = Arc::new(Mutex::new(m));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("rm.bin".into(), DataBuffer::Heap(caller.to_vec()))
+            .format("raw")
+            .is_64bit(false)
+            .image_base(0x8000)
+            .entry_point(0x8000)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x8000,
+                virtual_size: caller.len() as u64,
+                file_offset: 0,
+                file_size: caller.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:16:Real Mode")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch =
+            crate::arch::ArchInfo::from_language_id("x86:LE:16:Real Mode", Some(&binary)).unwrap();
+        let mut state = crate::pcode::state::MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        emu.write_register_u64("SP", 0x7000).unwrap();
+
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .run(&mut emu, 64)
+            .unwrap();
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
+        assert_eq!(stats.interrupts_delivered, 1);
+        assert_eq!(stats.serial_output, b"IR");
+        assert_eq!(shared.lock().unwrap().cpu.cs.selector, 0x0800);
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn jit_breaks_tb_on_cr8_write_so_lapic_tpr_updates_immediately() {
+        use crate::system::devices::{LAPIC_DEFAULT_BASE, LocalApic};
+        use crate::system::jit::JitSession;
+        use crate::system::x86::{X86SystemState, cr0};
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+        use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        const CODE_BASE: u64 = 0x10_0000;
+        let mut m = PcMachine::new(0x0040_0000).unwrap();
+        m.cpu = X86SystemState::long_mode_flat(0);
+        m.cpu.cr0 &= !cr0::PG;
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0F0, 0x1FF); // enable LAPIC
+
+        // Loop 4 times raising CR8 to 6 (TPR=0x60) via `mov cr8, rax`, then power off.
+        // Without `"CR8"` in `ctrl_reg_locs`, JIT swallows `mov cr8, rax` into the TB
+        // and leaves `LAPIC.TPR == 0` until the entire burst finishes.
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB9, 0x04, 0x00, 0x00, 0x00, // mov ecx, 4
+            0xB8, 0x06, 0x00, 0x00, 0x00, // mov eax, 6
+            // loop_top (+10):
+            0x44, 0x0F, 0x22, 0xC0,       // mov cr8, rax
+            0xFF, 0xC9,                   // dec ecx
+            0x75, 0xF8,                   // jnz loop_top
+            0x66, 0xBA, 0x04, 0x06,       // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,       // mov ax, 0x2000
+            0x66, 0xEF,                   // out dx, ax
+            0xF4,                         // hlt
+        ];
+        m.bus.write_phys_bytes(CODE_BASE, code).unwrap();
+        let shared = Arc::new(Mutex::new(m));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("cr8j.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let session = JitSession::from_machine_state(&state, 256 * 1024, 1).unwrap();
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+
+        let jit_arc = Arc::new(Mutex::new(session));
+        let runner = SystemRunner::new(Arc::clone(&shared)).with_jit(Arc::clone(&jit_arc));
+        let stats = runner.run(&mut emu, 64).unwrap();
+        assert!(stats.powered_off, "stats={stats:?}");
+        // `mov cr8, rax` must NOT have been compiled into a cached TB.
+        assert!(!jit_arc.lock().unwrap().engine.has_block(CODE_BASE + 10));
+        let m = shared.lock().unwrap();
+        assert_eq!(m.cpu.cr8, 6);
+        assert_eq!(m.bus.device::<LocalApic>(m.lapic).unwrap().tpr(), 0x60);
+    }
+
+    #[test]
+    fn system_runner_executes_higher_half_kernel_text() {
+        // Real x86-64 kernels (e.g. Linux `-2 GiB` map `0xFFFF_FFFF_8000_0000..`)
+        // execute above the user-mode HLE trampoline base `0xFFFF_FFF0_0000_0000`.
+        const HIGH_VA: u64 = 0xFFFF_FFFF_8020_0000;
+        const PML4: u64 = 0x1000;
+        const PDPT: u64 = 0x2000;
+        const PD: u64 = 0x3000;
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB8, 0x77, 0x11, 0x00, 0x00, // mov eax, 0x1177
+            0x66, 0xBA, 0x04, 0x06,       // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,       // mov ax, 0x2000
+            0x66, 0xEF,                   // out dx, ax (ACPI S5 poweroff)
+            0xF4,                         // hlt
+        ];
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.bus.write_phys_u64(PML4 + 511 * 8, PDPT | 0x03);
+        machine.bus.write_phys_u64(PDPT + 510 * 8, PD | 0x03);
+        machine.bus.write_phys_u64(PD + 8, 0x0020_0000 | 0x83); // 2 MiB huge page -> PA 0x200000
+        machine.bus.load_phys_bytes(0x0020_0000, code).unwrap();
+        machine.cpu = crate::system::x86::X86SystemState::long_mode_flat(PML4);
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("high.bin".into(), DataBuffer::Heap(vec![0x90]))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(HIGH_VA)
+            .entry_point(HIGH_VA)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: HIGH_VA,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+
+        let stats = SystemRunner::new(Arc::clone(&shared))
+            .run(&mut emu, 32)
+            .unwrap();
+        assert!(stats.powered_off, "stats={stats:?} pc=0x{:X}", emu.pc);
     }
 }
