@@ -4082,6 +4082,14 @@ guest pointers in call order. <code>outcome</code> is
 its argument registers are recorded in <code>calls</code>, VALUE is returned, and every
 byte stored outside the function's frame is listed in <code>writes</code>. This executes
 the binary's code in the emulator; use it only on binaries you may run.</p>
+<p>An instruction, import or system call the emulator does not answer gives a zero
+the run goes on with. <code>call</code> then repeats the run with other values in its place.
+If the report changes, or the operation could have done more than give a value
+(it has no result, or it was handed writable memory), <code>call</code> fails and names the
+operations. Otherwise it prints the report with the operations listed in
+<code>unanswered</code>: the result was the same for every value tried, but whatever else
+they would have done is not in it. <code>call</code> also refuses <code>--arg</code> for JVM and Dalvik
+bytecode, whose parameters live in the callee's own frame.</p>
 <p><code>--host-files allow|deny</code> (also on <code>sandbox</code> and <code>fuzz</code>) decides whether the
 emulated program may open host files: <code>allow</code> (the default) lets it open any
 existing host path, which dynamic-loader library search relies on; <code>deny</code>
