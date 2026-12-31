@@ -61,8 +61,13 @@ impl A64BlockCompiler {
         if cycle_cost > 0 {
             self.emitter
                 .ldr_u64(A64Reg::X9, A64Reg::X19, offset::REMAINING_CYCLES as u32);
-            self.emitter
-                .subs_imm12(A64Reg::X9, A64Reg::X9, cycle_cost as u32);
+            if cycle_cost <= 0xFFF {
+                self.emitter
+                    .subs_imm12(A64Reg::X9, A64Reg::X9, cycle_cost as u32);
+            } else {
+                self.emitter.mov_r64_imm64(A64Reg::X10, cycle_cost as u64);
+                self.emitter.subs_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+            }
             budget_exits.push(self.emitter.b_cond_patchable(A64Cond::Le));
             self.emitter
                 .str_u64(A64Reg::X9, A64Reg::X19, offset::REMAINING_CYCLES as u32);
@@ -1553,5 +1558,46 @@ mod tests {
                 "case {i}: {opcode:?} size={sz} a=0x{a:X} b=0x{b:X}"
             );
         }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn live_aarch64_cycle_cost_above_imm12_preempts_and_accounts_exactly() {
+        let mut engine = crate::JitEngine::new(64 * 1024, 2, 1, 3).unwrap();
+        let nop = PcodeOp {
+            opcode: PcodeOpcode::Copy,
+            inputs: vec![Varnode::constant(42, 8)],
+            output: Some(Varnode {
+                space_id: 2,
+                offset: 0,
+                size: 8,
+                is_constant: false,
+                constant_val: 0,
+            }),
+            address: 0x8000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        };
+        // 4096 previously truncated to 0 in `subs_imm12`, never decrementing budget.
+        engine
+            .compile_and_install(0x8000, &[nop], 0x8004, 4096)
+            .unwrap();
+
+        let mut ctx = crate::context::JitContext::new();
+        ctx.remaining_cycles = 5000;
+        assert_eq!(
+            engine.run_block(0x8000, &mut ctx).unwrap(),
+            JitExitReason::Branch
+        );
+        assert_eq!(ctx.regs[0], 42);
+        assert_eq!(ctx.remaining_cycles, 904);
+
+        // Insufficient budget preempts cleanly without mutating remaining_cycles.
+        ctx.remaining_cycles = 4096;
+        assert_eq!(
+            engine.run_block(0x8000, &mut ctx).unwrap(),
+            JitExitReason::BudgetExhausted
+        );
+        assert_eq!(ctx.remaining_cycles, 4096);
     }
 }
