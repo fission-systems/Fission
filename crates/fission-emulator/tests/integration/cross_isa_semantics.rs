@@ -22,6 +22,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 const CODE: u64 = 0x1000;
 const DATA: u64 = 0x50_0000;
 
+#[derive(Clone, Copy)]
 struct Case {
     name: &'static str,
     /// The status register the run starts with (SH's S bit).
@@ -200,7 +201,8 @@ fn tricore_wide_products_compares_and_shuffle() {
         ("d6", 0x1111_1111),
         ("d7", 0x2222_2222),
     ];
-    check(isa, TRICORE, &inputs, &["d2", "d3"]);
+    let rows: Vec<Case> = TRICORE.iter().chain(TRICORE_FRACTIONS).copied().collect();
+    check(isa, &rows, &inputs, &["d2", "d3"]);
 }
 
 /// `imm` applies to the instruction after it alone, so the delay slot of the
@@ -1833,4 +1835,85 @@ const TRICORE: &[Case] = &[
         code: "8f44fe20",
         expected: &[0x91d5b3f7, 0x0],
     },
+];
+
+/// A row that needs no status register.
+const fn row(name: &'static str, code: &'static str, expected: &'static [u64]) -> Case {
+    Case {
+        name,
+        sr: 0,
+        code,
+        expected,
+    }
+}
+
+/// The `.q` and `.h` products, with values measured in `qemu-system-tricore -cpu tc37x`. The
+/// suffix is the result width, the operand halves and the shift `n`. Where `msub.q` with a
+/// D[c] result shifts a fraction out, QEMU rounds the product up and the spec truncates it, so
+/// those rows load operands whose product has no fraction.
+const TRICORE_FRACTIONS: &[Case] = &[
+    row("mul_q_d_1", "93540920", &[0x10d4393, 0x0]),
+    row("mul_q_u_0", "93540020", &[0x86f809, 0x0]),
+    row("mul_q_l_1", "93540520", &[0x40298765, 0x0]),
+    row("mul_q_uu_1", "93541120", &[0x10df1e8, 0x0]),
+    row("mul_q_ll_0", "93541420", &[0xd92ebe8, 0x0]),
+    row("mulr_q_uu_0", "93541820", &[0x870000, 0x0]),
+    row("mulr_q_ll_1", "93541d20", &[0x1b260000, 0x0]),
+    row("madd_q_uu_1", "43541126", &[0x121f02f9, 0x0]),
+    row("madds_q_ll_0", "43549426", &[0x1ea3fcf9, 0x0]),
+    row("madd_q_e_uu_1", "43547126", &[0x2f91111, 0x22222330]),
+    row("madd_q_e_ll_0", "43547426", &[0xfcf91111, 0x22222fb4]),
+    row("maddr_q_uu_0", "43541826", &[0x11980000, 0x0]),
+    row("maddr_q_ll_1", "43541d26", &[0x2c370000, 0x0]),
+    row("msub_q_uu_0", "63541026", &[0x108a181d, 0x0]),
+    row("msubs_q_ll_1", "63549526", &[0xf5eb3941, 0x0]),
+    row("msub_q_e_ll_1", "63547526", &[0x39411111, 0x222206fc]),
+    row("msubr_q_uu_1", "63541926", &[0x10030000, 0x0]),
+    row("msubr_q_ll_0", "63541c26", &[0x37e0000, 0x0]),
+    row("mul_h_e_ul_0", "b3546020", &[0xd92ebe8, 0x86f8f4]),
+    row("mul_h_e_lu_1", "b3546520", &[0x7236c8, 0x4029f710]),
+    row("mul_h_e_ll_0", "b3546820", &[0xd92ebe8, 0x2014fb88]),
+    row("mul_h_e_uu_1", "b3546d20", &[0x10df1e8, 0x7236c8]),
+    row("mulr_h_ul_1", "b3543120", &[0x10e1b26, 0x0]),
+    row("mulr_h_lu_0", "b3543420", &[0x20150039, 0x0]),
+    row("mulr_h_ll_1", "b3543920", &[0x402a1b26, 0x0]),
+    row("mulr_h_uu_0", "b3543c20", &[0x390087, 0x0]),
+    row("mulm_h_e_ul_1", "b3547120", &[0xc9b80000, 0x1c33]),
+    row("mulm_h_e_ll_0", "b3547820", &[0xe7700000, 0x2da7]),
+    row("madd_h_e_ul_1", "83546126", &[0x2c36e8e1, 0x2330140a]),
+    row("msub_h_e_lu_0", "a3546426", &[0x10d7f5ad, 0x20d269a]),
+    row("maddsu_h_e_ll_1", "c3546926", &[0xf5eb3941, 0x624c1932]),
+    row("msubad_h_e_uu_0", "e3546c26", &[0x11980a05, 0x21e906be]),
+    row("maddr_h_ul_1", "83543126", &[0x121f2c37, 0x0]),
+    row("maddr_h_lu_0", "83543426", &[0x3126114a, 0x0]),
+    row("maddr_h_ll_1", "83543926", &[0x513b2c37, 0x0]),
+    row("maddr_h_uu_0", "83543c26", &[0x114a1198, 0x0]),
+    row("maddr_h_e_ul_1", "43547926", &[0x23302c37, 0x0]),
+    row("maddrs_h_ll_0", "8354b826", &[0x31261ea4, 0x0]),
+    row("msubr_h_ul_1", "a3543126", &[0x1003f5eb, 0x0]),
+    row("msubr_h_uu_0", "a3543c26", &[0x10d8108a, 0x0]),
+    row("msubrs_h_ll_1", "a354b926", &[0xd0e7f5eb, 0x0]),
+    row("msubr_h_e_ul_0", "63547826", &[0x219b037e, 0x0]),
+    row("maddsur_h_lu_1", "c3543526", &[0x513b109f, 0x0]),
+    row("msubadr_h_ul_0", "e3543026", &[0x108a1ea4, 0x0]),
+    row("maddm_h_e_ul_0", "83547026", &[0xf5ed1111, 0x2222303b]),
+    row("maddm_h_e_lu_1", "83547526", &[0x3ee91111, 0x222262be]),
+    row("msubm_h_e_ll_0", "a3547826", &[0x29a11111, 0x2221f47a]),
+    row("msubms_h_e_uu_1", "a354fd26", &[0xe8611111, 0x222220a1]),
+    row("maddsum_h_e_lu_0", "c3547426", &[0xf1351111, 0x222241fd]),
+    row("msubadm_h_e_ul_1", "e3547126", &[0xf6f91111, 0x22223c39]),
+    row("msub_q_d_u", "7b4023497b40655763540126", &[0x76912ef1, 0x0]),
+    row("msub_q_d_l", "7b40234963540426", &[0xf34c7a31, 0x0]),
+    row("msub_q_d_d", "7b4023497b40655763540926", &[0x76912ef1, 0x0]),
+    row(
+        "msubs_q_d_u",
+        "7b4023497b40655763548126",
+        &[0x76912ef1, 0x0],
+    ),
+    row("msubs_q_d_l", "7b40234963548426", &[0xf34c7a31, 0x0]),
+    row(
+        "msubs_q_d_d",
+        "7b4023497b40655763548926",
+        &[0x76912ef1, 0x0],
+    ),
 ];

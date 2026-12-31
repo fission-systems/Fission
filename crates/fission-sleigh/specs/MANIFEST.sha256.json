@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "9477b54de8511722ac5f65081bb135d9852a452fc1f415a7ca6735513eba93f1",
-      "size": 92891,
+      "sha256": "23b74f5dd84de50b5ec6180f163ff424b8f9f042032c0f2558022926e89b9c14",
+      "size": 92999,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "e96b32b8a340a39331c8d1dd45f061af320fd438a0c3d04294c241ce9d632cd5",
+      "sha256": "89e63e84397bc221abc7aee7958b4ea021cb7c1cc8f970812260ee5e58bafbaa",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -9423,8 +9423,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/tricore/tricore.sinc",
-      "sha256": "367a9d3922e8959556ce568a5b6ad67106506ef526438ef8c48a28d561d1efd3",
-      "size": 279918,
+      "sha256": "67e4873f7345d740f4468d099f1fa2d85203464090bfffd7e105955f3aa54aef",
+      "size": 280430,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/tricore/data/languages/tricore.sinc"
     },
     {

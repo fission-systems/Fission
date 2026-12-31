@@ -6,6 +6,13 @@ TriCore V1.6.2 instruction set manual:
   the .Q instructions and MULM/MADDM/MSUBM.H all form the product in the width of the result. The
   constructors multiplied (or shifted, or added) in 32 bits and then extended, so the high word of
   an unsigned divide by a constant (`mul.u`) was always 0.
+- A halfword product (16 * 16, the .H forms and the UU and LL forms of .Q) is 32 bits. It was
+  formed in 16 bits and then extended.
+- The rounding forms add D[d]'s halfwords as the upper halves of 32-bit terms, and MULR.Q
+  returns its result in D[c][31:16]. Both shifted 16-bit values left by 16, which left 0.
+- MUL.Q, MSUB.Q and MSUBS.Q with a D[c] result take bits 47..16 or 63..32 of the 64-bit product.
+  They shifted a 32-bit product right by 16 or by 32.
+- MSUBMS.H writes E[c]. It wrote its accumulator E[d].
 - OR.GE, OR.LT, OR.LT.U and OR.NE (RR) compare D[a] with D[b]; they compared D[a] with itself.
 - SHUFFLE D[c], D[a], const9 (RC) had no constructor. const9[2i+1:2i] selects the source byte of
   result byte i, and const9[8] reverses the bits inside each byte.
@@ -28,10 +35,31 @@ PRODUCTS = (
      r"((sext(Rd0811) * sext(Rd1215[\1,16])) << const1617Z)", None),
     (r"sext\(\(Rd0811 \* Rd1215\) << const1617Z\)",
      r"((sext(Rd0811) * sext(Rd1215)) << const1617Z)", None),
+    # .Q with a D[c] result: the upper part of the 64-bit product.
+    (r"(\n\t)([^\n]*)\(\(\(Rd0811 \* sext\(Rd1215\[(16|0),16\]\)\) << const1617Z\) s>> 16\);",
+     r"\1local wide:8 = (sext(Rd0811) * sext(Rd1215[\3,16])) << const1617Z;\1\2wide[16,32];", 4),
+    (r"(\n\t)([^\n]*)\(\(\(Rd0811 \* Rd1215\) << const1617Z\) s>> 32\);",
+     r"\1local wide:8 = (sext(Rd0811) * sext(Rd1215)) << const1617Z;\1\2wide[32,32];", 2),
+    (r"\n\tRd2831 = \(\(Rd0811 \* sext\(Rd1215\[(16|0),16\]\)\) << const1617Z\) s>> 16;",
+     r"\n\tlocal wide:8 = (sext(Rd0811) * sext(Rd1215[\1,16])) << const1617Z;"
+     r"\n\tRd2831 = wide[16,32];", 2),
+    (r"\n\tRd2831 = \(\(Rd0811 \* Rd1215\) << const1617Z\) s>> 32;",
+     r"\n\tlocal wide:8 = (sext(Rd0811) * sext(Rd1215)) << const1617Z;"
+     r"\n\tRd2831 = wide[32,32];", 1),
+    # A halfword product, in the shared macros and in MULR.H and MULR.Q.
+    (r"sext\(\((rega|regb)\[(16|0),16\] \* (rega|regb)\[(16|0),16\]\) << n\)",
+     r"((sext(\1[\2,16]) * sext(\3[\4,16])) << n)", 10),
+    (r"sext\(\(\(Rd0811\[(16|0),16\] \* Rd1215\[(16|0),16\]\) << const1617Z\) \+ 0x8000\)",
+     r"(((sext(Rd0811[\1,16]) * sext(Rd1215[\2,16])) << const1617Z) + 0x8000)", 8),
+    (r"\(sext\(Rd0811\[(16|0),16\] \* Rd1215\[(16|0),16\]\) << const1617Z\)",
+     r"((sext(Rd0811[\1,16]) * sext(Rd1215[\2,16])) << const1617Z)", 2),
+    (r"sext\(Rd2427\[(16|0),16\] << 16\)", r"(sext(Rd2427[\1,16]) << 16)", 56),
+    (r"Rd2831 = zext\(res\[16,16\] << 16\);", r"Rd2831 = zext(res[16,16]) << 16;", 2),
     # .H: the halfword products are widened before they are shifted or summed.
     (r"sext\(mres << 16\)", r"(sext(mres) << 16)", None),
     (r"sext\(\(mres1 ([+-]) mres0\) << 16\)", r"((sext(mres1) \1 sext(mres0)) << 16)", None),
     (r"sext\(mres1 ([+-]) mres0\) << 16", r"(sext(mres1) \1 sext(mres0)) << 16", None),
+    (r"ssov\(Re2427, res, 64\)", r"ssov(Re2831, res, 64)", 4),
 )
 
 OR_COMPARE = ("s>=", "s<", "<", "!=")
