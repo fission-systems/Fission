@@ -726,6 +726,72 @@ fn dispatch_wait_for_event(
     }
 }
 
+fn write_handle_array(bus: &mut SystemBus, dst: u64, handles: &[u64]) {
+    for (i, h) in handles.iter().enumerate() {
+        let _ = bus.write_phys_bytes(dst + (i * 8) as u64, &h.to_le_bytes());
+    }
+}
+
+fn dispatch_locate_handle(
+    fw: &UefiFirmware,
+    bus: &mut SystemBus,
+    search_type: u64,
+    proto_ptr: u64,
+    buf_size_ptr: u64,
+    rsp: u64,
+) -> u64 {
+    if search_type != 2 {
+        return crate::system::boot::uefi_services::EFI_NOT_FOUND;
+    }
+    let mut guid = [0u8; 16];
+    if bus.read_phys_bytes(proto_ptr, &mut guid).is_err() {
+        return EFI_INVALID_PARAMETER;
+    }
+    let handles = fw.locate_handles_by_protocol(&guid);
+    if handles.is_empty() {
+        return crate::system::boot::uefi_services::EFI_NOT_FOUND;
+    }
+    let buf_addr = bus.read_phys_u64(rsp.wrapping_add(0x28));
+    let caller_size = bus.read_phys_u64(buf_size_ptr);
+    let needed = (handles.len() * 8) as u64;
+    let _ = bus.write_phys_bytes(buf_size_ptr, &needed.to_le_bytes());
+    if caller_size < needed {
+        return crate::system::boot::uefi_services::EFI_BUFFER_TOO_SMALL;
+    }
+    write_handle_array(bus, buf_addr, &handles);
+    EFI_SUCCESS
+}
+
+fn dispatch_locate_handle_buffer(
+    fw: &mut UefiFirmware,
+    bus: &mut SystemBus,
+    search_type: u64,
+    proto_ptr: u64,
+    no_handles_ptr: u64,
+    rsp: u64,
+) -> u64 {
+    if search_type != 2 {
+        return crate::system::boot::uefi_services::EFI_NOT_FOUND;
+    }
+    let mut guid = [0u8; 16];
+    if bus.read_phys_bytes(proto_ptr, &mut guid).is_err() {
+        return EFI_INVALID_PARAMETER;
+    }
+    let handles = fw.locate_handles_by_protocol(&guid);
+    if handles.is_empty() {
+        return crate::system::boot::uefi_services::EFI_NOT_FOUND;
+    }
+    let out_buf_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
+    let arr = match fw.allocate_pool(handles.len() * 8) {
+        Ok(addr) => addr,
+        Err(st) => return st,
+    };
+    write_handle_array(bus, arr, &handles);
+    let _ = bus.write_phys_bytes(no_handles_ptr, &(handles.len() as u64).to_le_bytes());
+    let _ = bus.write_phys_bytes(out_buf_ptr, &arr.to_le_bytes());
+    EFI_SUCCESS
+}
+
 /// Dispatch a trapped Win64 ABI UEFI firmware call (`RCX, RDX, R8, R9, [RSP+0x28]`),
 /// returning the `EFI_STATUS` value to place in `RAX`.
 pub fn dispatch_uefi_call(
@@ -991,7 +1057,7 @@ pub fn dispatch_uefi_call(
         UefiServiceId::BlockIoReadBlocks => {
             // Win64 ABI: RCX=This, RDX=MediaId, R8=Lba, R9=BufferSize, [RSP+0x28]=Buffer
             let buf_addr = bus.read_phys_u64(rsp.wrapping_add(0x28));
-            let lba = r8.saturating_add(fw.block_io_lba_offset(rcx));
+            let lba = r8.saturating_add(fw.handles.block_io_lba_offset(rcx));
             match fw.block_read(rdx as u32, lba, r9 as usize) {
                 Ok(bytes) => {
                     if bus.write_phys_bytes(buf_addr, &bytes).is_err() {
@@ -1017,7 +1083,7 @@ pub fn dispatch_uefi_call(
             if bus.read_phys_bytes(buf_addr, &mut data).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
-            let lba = r8.saturating_add(fw.block_io_lba_offset(rcx));
+            let lba = r8.saturating_add(fw.handles.block_io_lba_offset(rcx));
             fw.block_write(rdx as u32, lba, &data)
         }
         UefiServiceId::BlockIoFlushBlocks => fw.block_flush(),
@@ -1101,56 +1167,9 @@ pub fn dispatch_uefi_call(
         UefiServiceId::BsCheckEvent => fw.check_event(rcx),
         UefiServiceId::BsEventNoop => EFI_SUCCESS,
         UefiServiceId::BsWaitForEvent => dispatch_wait_for_event(fw, bus, rcx, rdx, r8),
-        UefiServiceId::BsLocateHandle => {
-            // SearchType == 2 (ByProtocol).
-            if rcx != 2 {
-                return crate::system::boot::uefi_services::EFI_NOT_FOUND;
-            }
-            let mut guid = [0u8; 16];
-            if bus.read_phys_bytes(rdx, &mut guid).is_err() {
-                return EFI_INVALID_PARAMETER;
-            }
-            let handles = fw.locate_handles_by_protocol(&guid);
-            if handles.is_empty() {
-                return crate::system::boot::uefi_services::EFI_NOT_FOUND;
-            }
-            let buf_addr = bus.read_phys_u64(rsp.wrapping_add(0x28));
-            let caller_size = bus.read_phys_u64(r9);
-            let needed = (handles.len() * 8) as u64;
-            let _ = bus.write_phys_bytes(r9, &needed.to_le_bytes());
-            if caller_size < needed {
-                return crate::system::boot::uefi_services::EFI_BUFFER_TOO_SMALL;
-            }
-            for (i, h) in handles.iter().enumerate() {
-                let _ = bus.write_phys_bytes(buf_addr + (i * 8) as u64, &h.to_le_bytes());
-            }
-            EFI_SUCCESS
-        }
+        UefiServiceId::BsLocateHandle => dispatch_locate_handle(fw, bus, rcx, rdx, r9, rsp),
         UefiServiceId::BsLocateHandleBuffer => {
-            // RCX=SearchType, RDX=Protocol, R8=SearchKey, R9=NoHandles, [RSP+0x28]=Buffer
-            if rcx != 2 {
-                return crate::system::boot::uefi_services::EFI_NOT_FOUND;
-            }
-            let mut guid = [0u8; 16];
-            if bus.read_phys_bytes(rdx, &mut guid).is_err() {
-                return EFI_INVALID_PARAMETER;
-            }
-            let handles = fw.locate_handles_by_protocol(&guid);
-            if handles.is_empty() {
-                return crate::system::boot::uefi_services::EFI_NOT_FOUND;
-            }
-            let out_buf_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
-            match fw.allocate_pool(handles.len() * 8) {
-                Ok(arr) => {
-                    for (i, h) in handles.iter().enumerate() {
-                        let _ = bus.write_phys_bytes(arr + (i * 8) as u64, &h.to_le_bytes());
-                    }
-                    let _ = bus.write_phys_bytes(r9, &(handles.len() as u64).to_le_bytes());
-                    let _ = bus.write_phys_bytes(out_buf_ptr, &arr.to_le_bytes());
-                    EFI_SUCCESS
-                }
-                Err(st) => st,
-            }
+            dispatch_locate_handle_buffer(fw, bus, rcx, rdx, r9, rsp)
         }
         UefiServiceId::BsRaiseTpl => {
             // Return previous TPL (TPL_APPLICATION = 4) per UEFI 2.70 §7.1.
@@ -1273,7 +1292,7 @@ pub fn install_block_io_protocol(
         crate::system::boot::uefi_services::EFI_BLOCK_IO_GUID,
         bio_addr,
     );
-    fw.register_protocol_on_handle(
+    fw.handles.register(
         2,
         crate::system::boot::uefi_services::EFI_BLOCK_IO_GUID,
         bio_addr,
@@ -1430,7 +1449,7 @@ pub fn attach_esp_device_paths(
         crate::system::boot::uefi_services::EFI_DEVICE_PATH_GUID,
         hd_dp_addr,
     );
-    fw.register_protocol_on_handle(
+    fw.handles.register(
         1,
         crate::system::boot::uefi_services::EFI_DEVICE_PATH_GUID,
         hd_dp_addr,
@@ -1441,7 +1460,7 @@ pub fn attach_esp_device_paths(
     parent_dp[..18].copy_from_slice(&hd_dp[..18]);
     parent_dp[18..22].copy_from_slice(&[0x7F, 0xFF, 0x04, 0x00]);
     bus.load_phys_bytes(parent_dp_addr, &parent_dp)?;
-    fw.register_protocol_on_handle(
+    fw.handles.register(
         2,
         crate::system::boot::uefi_services::EFI_DEVICE_PATH_GUID,
         parent_dp_addr,
@@ -1464,8 +1483,8 @@ pub fn attach_esp_device_paths(
     pbio[0x20..0x28].copy_from_slice(&UefiServiceId::BlockIoWriteBlocks.trap_addr().to_le_bytes());
     pbio[0x28..0x30].copy_from_slice(&UefiServiceId::BlockIoFlushBlocks.trap_addr().to_le_bytes());
     bus.load_phys_bytes(part_bio, &pbio)?;
-    fw.set_block_io_lba_offset(part_bio, start_lba);
-    fw.register_protocol_on_handle(
+    fw.handles.set_block_io_lba_offset(part_bio, start_lba);
+    fw.handles.register(
         1,
         crate::system::boot::uefi_services::EFI_BLOCK_IO_GUID,
         part_bio,
@@ -4032,8 +4051,8 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         let media2 = bus.read_phys_u64(bio2 + 8);
         assert_eq!(bus.read_phys_u8(media1 + 0x06), 1);
         assert_eq!(bus.read_phys_u8(media2 + 0x06), 0);
-        assert_eq!(fw.block_io_lba_offset(bio1), esp.first_lba);
-        assert_eq!(fw.block_io_lba_offset(bio2), 0);
+        assert_eq!(fw.handles.block_io_lba_offset(bio1), esp.first_lba);
+        assert_eq!(fw.handles.block_io_lba_offset(bio2), 0);
 
         // Handle 1 DevicePath is ACPI/PCI/HD(1, GPT, ...)/End; Handle 2 is ACPI/PCI/End prefix.
         let dp1 = fw

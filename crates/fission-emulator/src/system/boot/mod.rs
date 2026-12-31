@@ -5,6 +5,7 @@ pub mod esp;
 pub mod linux_bzimage;
 pub mod multiboot;
 pub mod uefi_dispatch;
+pub mod uefi_handles;
 pub mod uefi_services;
 pub mod uefi_stub;
 

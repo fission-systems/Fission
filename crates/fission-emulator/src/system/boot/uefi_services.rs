@@ -223,8 +223,7 @@ pub struct UefiFirmware {
     gop_addr: u64,
     pub gop: GopMode,
     protocols: BTreeMap<[u8; 16], u64>,
-    handle_protocols: BTreeMap<(u64, [u8; 16]), u64>,
-    block_io_part_base_lba: BTreeMap<u64, u64>, // bio_iface_addr -> partition start LBA
+    pub handles: crate::system::boot::uefi_handles::HandleRegistry,
     pub virtual_address_map_set: bool,
     virtual_mappings: Vec<(u64, u64, u64)>, // (phys_start, phys_end, virt_start)
     pub reset_request: Option<u32>,
@@ -254,8 +253,7 @@ impl UefiFirmware {
             gop_addr,
             gop,
             protocols: BTreeMap::new(),
-            handle_protocols: BTreeMap::new(),
-            block_io_part_base_lba: BTreeMap::new(),
+            handles: crate::system::boot::uefi_handles::HandleRegistry::default(),
             virtual_address_map_set: false,
             virtual_mappings: Vec::new(),
             reset_request: None,
@@ -638,41 +636,13 @@ impl UefiFirmware {
         self.protocols.insert(guid, iface_addr);
     }
 
-    pub fn register_protocol_on_handle(&mut self, handle: u64, guid: [u8; 16], iface_addr: u64) {
-        self.handle_protocols.insert((handle, guid), iface_addr);
+    pub(crate) fn open_protocol_on_handle(&self, handle: u64, guid: &[u8; 16]) -> Result<u64, u64> {
+        self.handles
+            .open_on_handle(handle, guid, &self.protocols, self.gop_addr)
     }
 
-    pub fn set_block_io_lba_offset(&mut self, bio_addr: u64, start_lba: u64) {
-        self.block_io_part_base_lba.insert(bio_addr, start_lba);
-    }
-
-    pub fn block_io_lba_offset(&self, bio_addr: u64) -> u64 {
-        self.block_io_part_base_lba
-            .get(&bio_addr)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    pub fn open_protocol_on_handle(&self, handle: u64, guid: &[u8; 16]) -> Result<u64, u64> {
-        if let Some(&addr) = self.handle_protocols.get(&(handle, *guid)) {
-            return Ok(addr);
-        }
-        if handle == 1 {
-            return self.locate_protocol(guid);
-        }
-        Err(EFI_NOT_FOUND)
-    }
-
-    pub fn locate_handles_by_protocol(&self, guid: &[u8; 16]) -> Vec<u64> {
-        let mut handles: Vec<u64> = self
-            .handle_protocols
-            .keys()
-            .filter_map(|(h, g)| if g == guid { Some(*h) } else { None })
-            .collect();
-        if handles.is_empty() && self.locate_protocol(guid).is_ok() {
-            handles.push(1);
-        }
-        handles
+    pub(crate) fn locate_handles_by_protocol(&self, guid: &[u8; 16]) -> Vec<u64> {
+        self.handles.locate_handles(guid, &self.protocols)
     }
 
     pub fn console_output(&self) -> &str {
