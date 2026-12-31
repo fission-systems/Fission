@@ -226,6 +226,7 @@ pub struct UefiFirmware {
     pub virtual_address_map_set: bool,
     virtual_mappings: Vec<(u64, u64, u64)>, // (phys_start, phys_end, virt_start)
     pub reset_request: Option<u32>,
+    pub exit_request: Option<u64>,
     next_event_id: u64,
     monotonic_count: u64,
     events: BTreeMap<u64, UefiEventState>,
@@ -254,6 +255,7 @@ impl UefiFirmware {
             virtual_address_map_set: false,
             virtual_mappings: Vec::new(),
             reset_request: None,
+            exit_request: None,
             next_event_id: 1,
             monotonic_count: 0,
             events: BTreeMap::new(),

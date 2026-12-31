@@ -79,6 +79,8 @@ pub enum UefiServiceId {
     GopQueryMode = 53,
     GopSetMode = 54,
     GopBlt = 55,
+    BsLocateDevicePath = 56,
+    BsExit = 57,
 }
 
 impl UefiServiceId {
@@ -147,6 +149,8 @@ impl UefiServiceId {
             53 => Some(Self::GopQueryMode),
             54 => Some(Self::GopSetMode),
             55 => Some(Self::GopBlt),
+            56 => Some(Self::BsLocateDevicePath),
+            57 => Some(Self::BsExit),
             _ => None,
         }
     }
@@ -448,11 +452,11 @@ pub fn install_uefi_dispatch_env(
         // 0xA0 is Reserved per UEFI 2.70 §4.4.
         (0xA8, UefiServiceId::BsUnsupported), // RegisterProtocolNotify
         (0xB0, UefiServiceId::BsLocateHandle),
-        (0xB8, UefiServiceId::BsUnsupported), // LocateDevicePath
+        (0xB8, UefiServiceId::BsLocateDevicePath),
         (0xC0, UefiServiceId::BsUnsupported), // InstallConfigurationTable
         (0xC8, UefiServiceId::BsUnsupported), // LoadImage
         (0xD0, UefiServiceId::BsUnsupported), // StartImage
-        (0xD8, UefiServiceId::BsUnsupported), // Exit
+        (0xD8, UefiServiceId::BsExit),
         (0xE0, UefiServiceId::BsUnsupported), // UnloadImage
         (0xE8, UefiServiceId::BsExitBootServices),
         (0xF0, UefiServiceId::BsGetNextMonotonicCount),
@@ -1144,6 +1148,29 @@ pub fn dispatch_uefi_call(
             4
         }
         UefiServiceId::BsRestoreTpl | UefiServiceId::BsSetWatchdogTimer => EFI_SUCCESS,
+        UefiServiceId::BsLocateDevicePath => {
+            // UEFI 2.70 §7.3: LocateDevicePath(Protocol, &DevicePath, &Device).
+            if rcx == 0 || rdx == 0 || r8 == 0 {
+                return EFI_INVALID_PARAMETER;
+            }
+            let mut guid = [0u8; 16];
+            if bus.read_phys_bytes(rcx, &mut guid).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            let mut dp_bytes = [0u8; 8];
+            if bus.read_phys_bytes(rdx, &mut dp_bytes).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            if u64::from_le_bytes(dp_bytes) == 0 {
+                return EFI_INVALID_PARAMETER;
+            }
+            crate::system::boot::uefi_services::EFI_NOT_FOUND
+        }
+        UefiServiceId::BsExit => {
+            // UEFI 2.70 §7.4: Exit(ImageHandle, ExitStatus, ExitDataSize, ExitData).
+            fw.exit_request = Some(rdx);
+            rdx
+        }
         UefiServiceId::RsGetNextVariableName => {
             // RCX = &VariableNameSize, RDX = VariableName (CHAR16*), R8 = &VendorGuid
             if rcx == 0 || rdx == 0 || r8 == 0 {
@@ -3362,11 +3389,11 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
             (0x88, UefiServiceId::BsUnsupported),
             (0x90, UefiServiceId::BsUnsupported),
             (0xA8, UefiServiceId::BsUnsupported),
-            (0xB8, UefiServiceId::BsUnsupported),
+            (0xB8, UefiServiceId::BsLocateDevicePath),
             (0xC0, UefiServiceId::BsUnsupported),
             (0xC8, UefiServiceId::BsUnsupported),
             (0xD0, UefiServiceId::BsUnsupported),
-            (0xD8, UefiServiceId::BsUnsupported),
+            (0xD8, UefiServiceId::BsExit),
             (0xE0, UefiServiceId::BsUnsupported), // UnloadImage
             (0xF0, UefiServiceId::BsGetNextMonotonicCount),
             (0x108, UefiServiceId::BsUnsupported),
@@ -3719,5 +3746,99 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         let mut got = [0u8; 2];
         bus.read_phys_bytes(data_out, &mut got).unwrap();
         assert_eq!(got, [0x01, 0x02]);
+    }
+
+    #[test]
+    fn locate_device_path_and_exit_follow_uefi_2_70_contract() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x0040_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, mut fw) =
+            install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+
+        // Verify BootServices table slots +0xB8 (LocateDevicePath) and +0xD8 (Exit).
+        assert_eq!(
+            bus.read_phys_u64(env.boot_services + 0xB8),
+            UefiServiceId::BsLocateDevicePath.trap_addr()
+        );
+        assert_eq!(
+            bus.read_phys_u64(env.boot_services + 0xD8),
+            UefiServiceId::BsExit.trap_addr()
+        );
+
+        let guid_ptr = 0x0005_0000u64;
+        let dp_ptr_ptr = 0x0005_0020u64;
+        let dp_node = 0x0005_0040u64;
+        let out_handle = 0x0005_0060u64;
+        let rsp = 0x0006_0000u64;
+        bus.load_phys_bytes(guid_ptr, &crate::system::boot::EFI_GOP_GUID)
+            .unwrap();
+        // End-of-device-path node (type 0x7F, subtype 0xFF, length 4).
+        bus.load_phys_bytes(dp_node, &[0x7F, 0xFF, 0x04, 0x00])
+            .unwrap();
+
+        // Null pointer guards -> EFI_INVALID_PARAMETER.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsLocateDevicePath,
+                0,
+                dp_ptr_ptr,
+                out_handle,
+                0,
+                rsp,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+        bus.write_phys_u64(dp_ptr_ptr, 0);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsLocateDevicePath,
+                guid_ptr,
+                dp_ptr_ptr,
+                out_handle,
+                0,
+                rsp,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+
+        // Non-null device path with no matching handle -> EFI_NOT_FOUND (not EFI_UNSUPPORTED!).
+        bus.write_phys_u64(dp_ptr_ptr, dp_node);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsLocateDevicePath,
+                guid_ptr,
+                dp_ptr_ptr,
+                out_handle,
+                0,
+                rsp,
+            ),
+            crate::system::boot::uefi_services::EFI_NOT_FOUND
+        );
+
+        // Exit records ExitStatus on UefiFirmware and returns it verbatim.
+        assert_eq!(fw.exit_request, None);
+        let status = crate::system::boot::uefi_services::EFI_UNSUPPORTED;
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsExit,
+                1,
+                status,
+                0,
+                0,
+                rsp,
+            ),
+            status
+        );
+        assert_eq!(fw.exit_request, Some(status));
     }
 }
