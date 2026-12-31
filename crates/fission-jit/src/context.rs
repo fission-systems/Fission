@@ -7,7 +7,7 @@
 /// and `RIP` at `0x288`).
 pub const MAX_JIT_REGS: usize = 128;
 /// Maximum number of 8-byte p-code unique/temp slots directly addressed inside [`JitContext`].
-pub const MAX_JIT_UNIQUES: usize = 64;
+pub const MAX_JIT_UNIQUES: usize = 128;
 
 /// Reason a compiled translation block returned control to the Rust dispatcher.
 #[repr(u32)]
