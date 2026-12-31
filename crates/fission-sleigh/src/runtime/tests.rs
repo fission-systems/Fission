@@ -1676,6 +1676,25 @@ fn mips32_be_branch_reports_its_delay_slot_bytes() {
     assert_eq!(details.delay_slot_bytes, 0);
 }
 
+/// `std` with a long immediate as its source has no upper word to name: the
+/// pair field reads 62, which is the limm marker and not a register pair.
+#[test]
+fn arcv2_std_of_a_long_immediate_does_not_decode() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("ARC:LE:32:ARCv2").expect("ARCv2 runtime");
+    // std r2,[r0]
+    let pair = [0x00, 0x18, 0x86, 0x00];
+    assert!(frontend.decode_and_lift_with_len(&pair, 0x1000).is_ok());
+    // std 0x80000000,[r0] ; std -305419896,[r0]
+    for bytes in [
+        [0x00, 0x18, 0x86, 0x0f, 0x00, 0x80, 0x00, 0x00],
+        [0x00, 0x18, 0x86, 0x0f, 0xcb, 0xed, 0x88, 0xa9],
+    ] {
+        let lifted = frontend.decode_and_lift_with_len(&bytes, 0x1000);
+        assert!(lifted.is_err(), "{lifted:?}");
+    }
+}
+
 /// A delayed instruction's `inst_next` is the address after its delay slot
 /// (Ghidra `ParserContext::naddr`), not the delay-slot instruction itself.
 #[test]

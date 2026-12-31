@@ -11,7 +11,8 @@ Synopsys ARCv2 Programmer's Reference Manual:
 - LDD / STD (size field ZZ = 3): two 32-bit words, the lower address in the
   even-numbered register.
 
-Not added: the `.f` forms, the `.as` scaled forms of LDD / STD, and STD of an immediate.
+Not added: the `.f` forms, the `.as` scaled forms of LDD / STD, and STD of an immediate,
+neither the w6 form nor a long immediate (C = 62, which names no register pair).
 
 Usage: apply_arc_delayed_link_and_64bit.py ARC_LANG_DIR   (in place; idempotent)
 """
@@ -78,7 +79,7 @@ LOADS = f"""@ifndef ARCOMPACT
 :ldd^ldsfx dstA, ldEA is (maj=2 ; ldzz=3 & ldx=0 & areg0=0) ... & ldsfx ... & dstA ... & dstAhi ... & ldEA ... {{ local ea:4 = ldEA; local lo:4 = *:4 ea; local hi:4 = *:4 (ea + 4); dstA = lo; dstAhi = hi; }}
 :ldd^rrsfx dstA, rrEA is maj=4 ... & rrsub=6 ... & rrzz=3 ... & rrx=0 ... & rrsfx ... & dstA ... & dstAhi ... & rrEA ... {{ local ea:4 = rrEA; local lo:4 = *:4 ea; local hi:4 = *:4 (ea + 4); dstA = lo; dstAhi = hi; }}
 stValHi: cpair is maj ; creg0=0 & cpair {{ export cpair; }}
-:std^stsfx srcC, stEA is (maj=3 ; stzz=3 & stw=0 & creg0=0) ... & stsfx ... & srcC ... & stValHi ... & stEA ... & stWB ... {{ local lo:4 = srcC; local hi:4 = stValHi; local ea:4 = stEA; build stWB; *:4 ea = lo; *:4 (ea + 4) = hi; }}
+:std^stsfx srcC, stEA is (maj=3 ; stzz=3 & stw=0 & creg0=0 & cpair!=62) ... & stsfx ... & srcC ... & stValHi ... & stEA ... & stWB ... {{ local lo:4 = srcC; local hi:4 = stValHi; local ea:4 = stEA; build stWB; *:4 ea = lo; *:4 (ea + 4) = hi; }}
 @endif
 
 """

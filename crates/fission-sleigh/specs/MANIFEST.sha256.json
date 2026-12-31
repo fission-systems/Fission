@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "b037a3182df11e80725820496311832096c718d3b43f80730fda7d7ffefe8557",
-      "size": 98610,
+      "sha256": "85b560f28b4400edcafaf79da718ec97793649ce8c8c45f6a18fe2dcbd668bc5",
+      "size": 98663,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "db431210f391e3da078ba0ed282f13f1427882c5803f416b9ebc20808f4b7368",
+      "sha256": "1283683d4ba40b5ff75bb4da57c24d5dccd7d09a979a4c89970ed1e8bd0fe4a5",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -880,8 +880,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/ARC/arcv2.sinc",
       "source_path": "coleleavitt/unlace@d508b6c0c2fc5419b73e4b12c302378ce6160b34:specs/Ghidra/Processors/ARC/data/languages/arcv2.sinc + local (scripts/sleigh/apply_arc_delayed_link_and_64bit.py)",
-      "sha256": "4a304c4acd2e652800a72a6a26b030a5f7c358a4ce468881af6a8317caec979b",
-      "size": 81295
+      "sha256": "9c771c9b96a845c158eab8bb8f67547d76c155be58009b3c2918891531416ecf",
+      "size": 81307
     },
     {
       "path": "crates/fission-sleigh/specs/languages/ARC/arcv2_be.cspec",
