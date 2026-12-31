@@ -60,8 +60,8 @@ hlmS: "(HL)" is epsilon { local a:3 = 0; adS(a, HLs); export a; }
   $(H_flag) = (((o & 0xfff) + (s & 0xfff)) & 0x1000) != 0; $(C_flag) = carry(o, s); $(N_flag) = 0;
   ixS = o + s;
 }
-:ADC "HL",rrS is xy=0 & op0_8=0xed; op6_2=1 & rrS & bits0_4=0xa { local r:2 = 0; additionWithCarry(HLs, rrS, r); HLs = r; setResultFlags(r); }
-:SBC "HL",rrS is xy=0 & op0_8=0xed; op6_2=1 & rrS & bits0_4=0x2 { local r:2 = 0; subtractionWithCarry(HLs, rrS, r); HLs = r; setResultFlags(r); }
+:ADC "HL",rrS is xy=0 & op0_8=0xed; op6_2=1 & rrS & bits0_4=0xa { local r:2 = 0; additionWithCarryW(HLs, rrS, r); HLs = r; setResultFlags(r); }
+:SBC "HL",rrS is xy=0 & op0_8=0xed; op6_2=1 & rrS & bits0_4=0x2 { local r:2 = 0; subtractionWithCarryW(HLs, rrS, r); HLs = r; setResultFlags(r); }
 
 :PUSH qqS is op6_2=3 & qqS & bits0_4=5 { pushS(qqS); }
 :POP qqS is op6_2=3 & qqS & bits0_4=1 { popS(qqS); }

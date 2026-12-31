@@ -51,20 +51,27 @@ impl Emulator {
         let mut flowing_override: Option<fission_sleigh::runtime::PackedContextOverride> =
             self.flowing_context;
 
-        for _ in 0..MAX_TB_INSNS {
-            if (cur & !0xFFF) != page {
+        // Slots of a parallel packet run as one instruction (`crate::packet`).
+        let packet_rule = crate::packet::PacketRule::for_language(self.arch.name);
+        let mut slots: Vec<crate::packet::Slot> = Vec::new();
+        let mut packet_start = cur;
+        let mut packet_accesses_memory = false;
+
+        // A packet, once begun, is collected whole.
+        while !slots.is_empty() || out.len() < MAX_TB_INSNS {
+            if slots.is_empty() && (cur & !0xFFF) != page {
                 break;
             }
             // Stop before an already-cached block rather than decode its
             // instructions a second time into this one.
-            if !out.is_empty() && self.block_cache.lookup(cur).is_some() {
+            if slots.is_empty() && !out.is_empty() && self.block_cache.lookup(cur).is_some() {
                 break;
             }
             // And before a breakpoint, so the program counter lands exactly on
             // it at a block boundary where the run loop can see it. Not for the
             // first instruction: resuming from a breakpoint has to be able to
             // execute the instruction it stopped at.
-            if !out.is_empty() && self.is_breakpoint(cur) {
+            if slots.is_empty() && !out.is_empty() && self.is_breakpoint(cur) {
                 break;
             }
             if cur >= 0xFFFFFFF0_00000000 {
@@ -189,6 +196,43 @@ impl Emulator {
                 ram,
             )?;
 
+            // A delay-slot branch's p-code includes its slot instruction's
+            // (MIPS/SPARC/SH/MicroBlaze), so falling through must step past
+            // the slot too, or the slot runs a second time. The lifter reports
+            // how many slot bytes it emitted; `inst_len` covers the branch alone.
+            let total_len = inst_len.saturating_add(u64::from(details.delay_slot_bytes));
+            let mut insn_pc = cur;
+            let mut len = total_len;
+            if let Some(rule) = packet_rule {
+                let continues = rule.continues(cur, &bytes_vec, total_len, slots.len());
+                if continues || !slots.is_empty() {
+                    if slots.is_empty() {
+                        packet_start = cur;
+                    }
+                    slots.push(crate::packet::Slot {
+                        next_pc: cur.wrapping_add(total_len),
+                        skips_rest: rule.skips_rest(&bytes_vec),
+                        merges_into_packet: rule.merges_into_packet(&bytes_vec),
+                        ops: std::mem::take(&mut pcode_ops),
+                    });
+                    if continues {
+                        cur = cur.wrapping_add(total_len);
+                        continue;
+                    }
+                    insn_pc = packet_start;
+                    len = cur.wrapping_add(total_len).wrapping_sub(packet_start);
+                    pcode_ops = crate::packet::combine(
+                        packet_start,
+                        std::mem::take(&mut slots),
+                        self.state.register_space(),
+                        self.state.unique_space(),
+                    );
+                }
+            }
+            packet_accesses_memory |= pcode_ops
+                .iter()
+                .any(|op| matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store));
+
             let terminates = pcode_ops.iter().any(|op| {
                 matches!(
                     op.opcode,
@@ -222,24 +266,16 @@ impl Emulator {
             // Only the memory instructions end a block, not every one, and
             // only while something is watching -- arming and disarming both
             // flush the block cache, so no block outlives the decision.
-            let touches_memory = !self.watchpoints.is_empty()
-                && pcode_ops
-                    .iter()
-                    .any(|op| matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store));
+            let touches_memory = !self.watchpoints.is_empty() && packet_accesses_memory;
+            packet_accesses_memory = false;
 
-            // A delay-slot branch's p-code includes its slot instruction's
-            // (MIPS/SPARC/SH/MicroBlaze), so falling through must step past
-            // the slot too, or the slot runs a second time. The lifter reports
-            // how many slot bytes it emitted; `inst_len` covers the branch alone.
-            let total_len = inst_len.saturating_add(u64::from(details.delay_slot_bytes));
-            let len = total_len as u32;
             out.push(GuestInsn {
-                pc: cur,
-                len,
+                pc: insn_pc,
+                len: len as u32,
                 ops: pcode_ops,
             });
             flowing_after.push(flowing_override);
-            cur = cur.wrapping_add(len as u64);
+            cur = cur.wrapping_add(total_len);
             if terminates || touches_memory {
                 break;
             }

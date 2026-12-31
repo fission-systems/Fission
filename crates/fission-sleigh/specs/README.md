@@ -202,6 +202,17 @@ and logged here.
 | 2026-12-30 | `Atmel/avr8`, `Atmel/avr8e`, `Atmel/avr8eind`, `Atmel/avr8xmega` | A call pushes its return address one byte at a time instead of storing a byte-swapped 2- or 3-byte value, whose shifts and masks were printed before every call; the bytes stored are the same. Control: the unchanged source reproduced the pinned digests first, and no other digest moved | `apply_avr8_push_return_address_by_byte.py` |
 | 2026-12-30 | `JVM/JVM` | `f2i`/`f2l`/`d2i`/`d2l` truncate toward zero instead of `round` to a float, and `fcmpg`/`dcmpg` give 1 on NaN (JVMS 6.5); control: the unchanged source reproduced the pinned digest first | `apply_jvm_float_semantics.py` |
 | 2026-12-30 | `Dalvik/*` (11) | Shift counts masked to 5 or 6 bits, `neg-double` negates the register pair, `rem-float`/`rem-double` are the floating-point remainder, `cmpg-*` give 1 on NaN; control: the unchanged source reproduced all 11 pinned digests first | `apply_dalvik_arithmetic_semantics.py` |
+| 2026-12-30 | `Z80/z80`, `Z80/z180` | `ADC HL` takes the carry-in and sets P/V; `ADC A,(IX/IY+d)` no longer reads `(HL)`; `INC r` keeps C; `CCF` sets H; `DAA` covers every input; `CPIR`/`CPDR` stop on a match; `RLC (IX+d)` sets P/V; `ADD IY,IY` adds IY, not IX; control: the unchanged source reproduced the pinned digests first | `apply_z80_carry_daa_cpir.py` |
+| 2026-12-30 | `8085/8085` | `ADC`/`SBB` take the carry-in; P and AC are computed; `PUSH PSW`/`POP PSW` carry the flags; `DAA` is p-code; `STC` and the rotates keep AC; control: the unchanged source reproduced the pinned digests first | `apply_8085_flags_psw_daa.py` |
+| 2026-12-30 | `Rabbit/rabbit{2000,3000,4000,6000}` | `PUSH AF` keeps the F bits no flag models; control: the unchanged source reproduced the pinned digests first | `apply_rabbit_f_register.py` |
+| 2026-12-30 | `Z380/z380` | `JR cc` no longer takes opcodes `20`-`3F`; the missing base IX/IY instructions; `ADC`/`SBC` carry, half-carry and overflow; `RLC` clears H; `PUSH AF` keeps F bits 3 and 5; `DAA` is p-code; control: the unchanged source reproduced the pinned digests first | `apply_z380_decode_flags.py` |
+| 2026-12-30 | `eZ80/ez80` | `ADC HL`/`SBC HL` take H from bit 11; `DAA` is p-code; control: the unchanged source reproduced the pinned digests first | `apply_ez80_hl_half_carry_daa.py` |
+| 2026-12-30 | `M6800/*` (4) | `LSRD` shifts right, `ROR` is a logical rotate, shifts and rotates set V, `TST` clears C, `DAA` keeps a carry, `ABA` sets H, `TAP`/`TPA` condition-code bits, `MUL` carry, 68HC11 `BRSET` and `BSET`/`BCLR` flags; control: the unchanged source reproduced the pinned digests of every edited entry, and no other digest moved | `apply_m6800_family_flags_and_shifts.py` |
+| 2026-12-30 | `FRV/frv` | A destination of `gr0` (and of its pair) is discarded; control as above | `apply_frv_gr0.py` |
+| 2026-12-30 | `FRV/frv` | The nine condition-register logic operations compute in p-code; control as above | `apply_frv_cr_logic.py` |
+| 2026-12-31 | `8085/8085` | The borrow of `SUB`/`SBB`/`CMP` is a comparison again, with the same values; control as above | `apply_8085_borrow_compare.py` |
+| 2026-12-31 | `M6800/mc68hc11` | `BRSET` tests `(M & mask) == mask`, with the same values; control as above | `apply_m68hc11_brset_compare.py` |
+| 2026-12-31 | `FRV/frv` | `movgs`/`movsg` of `ccr` and `cccr` reach the `icc`, `fcc` and `cc` registers; control as above | `apply_frv_ccr_moves.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 

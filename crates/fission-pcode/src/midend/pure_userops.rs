@@ -66,6 +66,9 @@ fn computes_only_a_value(name: &str) -> bool {
         || matches!(name, M68K_ROUND_TO_INTEGER | M68K_DIVISION_RESULT)
         || negates(name)
         || divides(name).is_some()
+        // The FT32 spec's `bins` and `flip`: a bit-field insert, and a swap of
+        // adjacent bit groups.
+        || matches!(name, "bit_insert" | "flip")
         || ExtendedOp::from_name(name).is_some()
 }
 
@@ -567,6 +570,13 @@ mod tests {
     #[test]
     fn a_vector_configuration_is_no_longer_a_call() {
         for name in ["vsetvl", "vsetvl_vtype"] {
+            is_a_value(name);
+        }
+    }
+
+    #[test]
+    fn a_bit_field_insert_or_flip_is_no_longer_a_call() {
+        for name in ["bit_insert", "flip"] {
             is_a_value(name);
         }
     }

@@ -34,7 +34,18 @@ n8: "#"^imm8 is imm8 { export *[const]:1 imm8; }
 :HALT is op0_8=0x76 { halt(); }
 :DI   is op0_8=0xf3 { IEF1 = 0; IEF2 = 0; }
 :EI   is op0_8=0xfb { IEF1 = 1; IEF2 = 1; }
-:DAA  is op0_8=0x27 { A = BCDadjust(A, F); $(C_flag) = BCDadjustCarry(A, F); setResultFlags(A); setParity(A); }
+:DAA  is op0_8=0x27 {
+  local low:1 = A & 0xf;
+  local lowadj:1 = $(H_flag) | (low > 9);
+  local highadj:1 = $(C_flag) | (A > 0x99);
+  local adj:1 = (lowadj * 0x06) | (highadj * 0x60);
+  local sub:1 = $(N_flag);
+  $(H_flag) = (sub & $(H_flag) & (low < 6)) | ((sub == 0) & (low > 9));
+  $(C_flag) = highadj;
+  A = A + adj - ((adj * sub) * 2);
+  setResultFlags(A);
+  setParity(A);
+}
 :CPL  is op0_8=0x2f { A = ~A; $(H_flag) = 1; $(N_flag) = 1; }
 :SCF  is op0_8=0x37 { $(C_flag) = 1; $(H_flag) = 0; $(N_flag) = 0; }
 :CCF  is op0_8=0x3f { $(H_flag) = $(C_flag); $(C_flag) = !$(C_flag); $(N_flag) = 0; }

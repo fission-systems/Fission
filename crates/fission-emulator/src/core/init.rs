@@ -355,20 +355,46 @@ impl Emulator {
         // stack `loader::map_binary_to_state` maps, which is also where the OS
         // images put theirs.
         let sp_base = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
-        // A biased ABI (SPARC V9) keeps its frame at `sp + bias`; leave the
-        // register-window save area there below the top of the stack.
-        let sp_init = emu.arch.fixed_stack_reset().unwrap_or_else(|| {
-            if emu.arch.cc.stack_grows_up() {
-                // The bottom, with a page for the caller's frame below it.
-                return sp_base - crate::loader::DEFAULT_STACK_SIZE + 0x1000;
-            }
+        let narrow = emu
+            .register_location(emu.arch.sp_reg)
+            .ok()
+            .and_then(|(_, _, size)| crate::loader::narrow_stack(size, &emu.binary));
+        let reset = emu.arch.mcu_reset();
+        let sp_init = if let Some(sp) = emu.arch.fixed_stack_reset() {
+            sp
+        } else if let (Some((base, sp)), None) = (narrow, &reset) {
+            emu.state
+                .page_map
+                .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+            sp
+        } else if emu.arch.cc.stack_grows_up() {
+            // The bottom, with a page for the caller's frame below it.
+            sp_base - crate::loader::DEFAULT_STACK_SIZE + 0x1000
+        } else {
+            // A biased ABI (SPARC V9) keeps its frame at `sp + bias`; leave the
+            // register-window save area there below the top of the stack.
             sp_base
                 .saturating_sub(emu.arch.cc.register_window_save_bytes())
                 .saturating_sub(emu.arch.cc.stack_bias())
-        });
+        };
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
-        if let Some(reset) = emu.arch.mcu_reset() {
-            emu.apply_mcu_reset(&reset)?;
+        if let Some(reset) = &reset {
+            emu.apply_mcu_reset(reset)?;
+        }
+
+        // A flat image (raw, Intel HEX, S-record, UF2) on a 16-bit address
+        // space carries only its own bytes, so a part's RAM would be missing
+        // and the first stack push would fault. Without a memory map, the
+        // whole 64 KiB around the image is RAM. The Z380 has 32-bit registers
+        // but resets into Native mode, with that same 64 KiB space. A part with
+        // a reset record has said which memory it has.
+        if reset.is_none()
+            && (emu.arch.pointer_size == 2 || emu.arch.name.starts_with("Z380:"))
+            && crate::os::is_flat_image_format(&emu.binary.inner().format)
+        {
+            emu.state
+                .page_map
+                .map_region(0, 0x1_0000, crate::pcode::page_map::prot::RWX, true);
         }
 
         // Architectural reset values for ordinary x86 floating-point state.
