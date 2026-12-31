@@ -715,4 +715,49 @@ mod tests {
         assert_eq!(ctx.regs[0], 0xA5A5);
         assert_eq!(io.0, 1);
     }
+
+    #[test]
+    fn high_unique_slot_above_64_compiles_and_executes() {
+        if !JitEngine::is_supported_host() {
+            return;
+        }
+        let mut engine = JitEngine::new(64 * 1024, 2, 1, 3).unwrap();
+        let hi_unique = Varnode {
+            space_id: 1,
+            offset: ((crate::context::MAX_JIT_UNIQUES - 1) * 8) as u64,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let ops = vec![
+            PcodeOp {
+                opcode: PcodeOpcode::IntAdd,
+                inputs: vec![reg_vn(0, 8), Varnode::constant(9, 8)],
+                output: Some(hi_unique.clone()),
+                address: 0x5000,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Copy,
+                inputs: vec![hi_unique],
+                output: Some(reg_vn(8, 8)),
+                address: 0x5004,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+        ];
+        assert_eq!(
+            engine.compile_and_install(0x5000, &ops, 0x5008, 2).unwrap(),
+            2
+        );
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = 16;
+        ctx.regs[0] = 33;
+        assert_eq!(
+            engine.run_block(0x5000, &mut ctx).unwrap(),
+            JitExitReason::Branch
+        );
+        assert_eq!(ctx.regs[1], 42);
+    }
 }
