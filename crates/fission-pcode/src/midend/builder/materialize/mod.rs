@@ -1026,10 +1026,7 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    pub(in crate::midend::builder) fn output_is_mapped_global_memory(
-        &self,
-        output: &Varnode,
-    ) -> bool {
+    pub(in crate::midend) fn output_is_mapped_global_memory(&self, output: &Varnode) -> bool {
         !output.is_constant
             && output.space_id == UNIQUE_SPACE_ID
             && self.pcode_uses_runtime_space_numbering()

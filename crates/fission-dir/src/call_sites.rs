@@ -35,6 +35,13 @@ pub struct MachineFlow {
     /// Jumps to a return thunk. Each is the function's `ret`: not a call, and
     /// the thunk's code is not run.
     pub return_jumps: BTreeSet<u64>,
+    /// Calls to a thunk that only loads its own return address into a register
+    /// (i386's `__x86.get_pc_thunk.*`). The decompiler prints each as that
+    /// constant, so none is a call the tree must make. The machine runs the
+    /// thunk itself, whose instructions are part of [`Self::instructions`]: a
+    /// callee that did anything more would leave them, and a wrong constant in
+    /// the tree disagrees with what the thunk loaded.
+    pub return_address_calls: BTreeSet<u64>,
     /// The subset of [`Self::tail_jumps`] that is a *conditional* jump, with the
     /// address it jumps to. Such a site is a tail call only on the runs where
     /// the jump is taken; on the others execution goes on in this function.
@@ -151,7 +158,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     }
     let no_return = fission_static::analysis::noreturn::no_return_functions_for(binary);
     let noreturn_sites: BTreeSet<u64> = memory_context.noreturn_callsites.iter().copied().collect();
-    let instructions: BTreeSet<u64> = decoded
+    let mut instructions: BTreeSet<u64> = decoded
         .instructions
         .iter()
         .map(|insn| insn.address)
@@ -166,6 +173,9 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     // A jump to a return thunk is the function's `ret`, as the decompiler reads
     // it: the machine runs the thunk and returns, with no call to stub.
     let thunks = fission_decompiler::pipeline::rust_sleigh::return_thunk_targets(binary);
+    let folded =
+        fission_decompiler::pipeline::rust_sleigh::return_address_calls(binary, &decoded.function);
+    let mut return_address_calls = BTreeSet::new();
     let is_return_thunk = |target: u64| {
         binary.function_at_exact(target).is_some_and(|function| {
             let name = function.name.trim_start_matches('_');
@@ -205,6 +215,14 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                         insn.address
                     );
                 };
+                if continuation.is_some()
+                    && folded
+                        .as_ref()
+                        .is_some_and(|folded| folded.calls.contains_key(&insn.address))
+                {
+                    return_address_calls.insert(insn.address);
+                    continue;
+                }
                 calls.insert(insn.address, continuation);
                 if insn.deferred_call_prefix {
                     prefix_calls.insert(insn.address);
@@ -250,13 +268,24 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
             fallthrough_exits.insert(next, insn.address);
         }
     }
+    if let Some(folded) = &folded {
+        for site in &return_address_calls {
+            instructions.extend(&folded.calls[site]);
+        }
+    }
+    // Unlike a call, a thunk that only loads its return address leaves the
+    // FP registers as they were.
+    let body = folded
+        .as_ref()
+        .map_or(&decoded.function, |folded| &folded.function);
     let fp_boundary_site =
-        fp_abi_registers(binary)?.and_then(|abi| fp_boundary_operation(&decoded.function, &abi));
+        fp_abi_registers(binary)?.and_then(|abi| fp_boundary_operation(body, &abi));
     Ok(MachineFlow {
         calls,
         prefix_calls,
         tail_jumps,
         return_jumps,
+        return_address_calls,
         conditional_exits,
         fallthrough_exits,
         instructions,

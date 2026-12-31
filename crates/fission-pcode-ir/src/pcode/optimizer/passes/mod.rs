@@ -1,5 +1,6 @@
 //! Individual P-code optimization passes.
 
+pub mod base_address;
 pub mod cond_const;
 mod copy_propagation;
 mod cse;
@@ -127,6 +128,7 @@ pub(super) fn apply_temp_rewrites(
     modified
 }
 
+pub use base_address::{CallRegisters, resolve_base_addresses};
 pub use cond_const::{
     AnalysisOutcome, BranchFact, ByteOrder, ConditionalConstConfig, ConditionalConstFacts,
     ConditionalConstStats, ConditionalConstantAnalysis, StraightRun,
