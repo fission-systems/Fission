@@ -220,7 +220,15 @@ impl BlockCompiler {
         let mut terminated = false;
 
         for (idx, op) in ops.iter().enumerate() {
+            let op_start = self.emitter.position();
+            let chains_start = chain_slots.len();
+            let epilogue_start = epilogue_jumps.len();
             if !self.lower_op(op, idx, &mut chain_slots, &mut epilogue_jumps) {
+                // Rewind any partially emitted instructions so unpatched jumps
+                // can never survive in the slab on Fallback.
+                self.emitter.truncate(op_start);
+                chain_slots.truncate(chains_start);
+                epilogue_jumps.truncate(epilogue_start);
                 // Flush dirty cached slots before handing control back to the interpreter.
                 self.flush_and_clear_cache();
                 self.emit_exit_imm(entry_pc, JitExitReason::Fallback, idx as u32);
@@ -1085,7 +1093,11 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if !space.is_constant || space.constant_val as u64 != self.ram_space {
+                if !space.is_constant
+                    || space.constant_val as u64 != self.ram_space
+                    || !matches!(out.size, 1 | 2 | 4 | 8)
+                    || self.slot_offset(out).is_none()
+                {
                     return false;
                 }
                 if !self.emit_load_vn(ptr_vn, Gpr::R8) {
@@ -1169,7 +1181,10 @@ impl BlockCompiler {
                 else {
                     return false;
                 };
-                if !space.is_constant || space.constant_val as u64 != self.ram_space {
+                if !space.is_constant
+                    || space.constant_val as u64 != self.ram_space
+                    || !matches!(val_vn.size, 1 | 2 | 4 | 8)
+                {
                     return false;
                 }
                 if !self.emit_load_vn(ptr_vn, Gpr::R8) || !self.emit_load_vn(val_vn, Gpr::R11) {

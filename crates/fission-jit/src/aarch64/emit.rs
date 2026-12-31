@@ -67,6 +67,10 @@ impl A64Emitter {
         self.buf.clear();
     }
 
+    pub fn truncate(&mut self, len: usize) {
+        self.buf.truncate(len);
+    }
+
     pub fn position(&self) -> usize {
         self.buf.len()
     }

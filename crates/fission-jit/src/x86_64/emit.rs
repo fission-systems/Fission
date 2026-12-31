@@ -81,6 +81,10 @@ impl X64Emitter {
         self.buf.clear();
     }
 
+    pub fn truncate(&mut self, len: usize) {
+        self.buf.truncate(len);
+    }
+
     pub fn len(&self) -> usize {
         self.buf.len()
     }
