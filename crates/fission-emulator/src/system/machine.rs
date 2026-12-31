@@ -29,6 +29,9 @@ pub struct PcMachine {
     /// Live architectural `RFLAGS` mirrored from the vCPU before each step
     /// (used for `CR4.SMAP` + `RFLAGS.AC` checks inside `SystemBusRamAdapter`).
     pub current_rflags: u64,
+    /// Cumulative simulated CPU cycles ticked across platform devices (`PIT`/`HPET`/`LAPIC`),
+    /// shared with `RDTSC`/`RDTSCP`/`IA32_TIME_STAMP_COUNTER` so timer calibration stays coherent.
+    pub tsc_cycles: u64,
     pub acpi_layout: Option<AcpiLayout>,
     pub com1: DeviceId,
     pub pic: DeviceId,
@@ -126,6 +129,7 @@ impl PcMachine {
             smp: SmpCluster::new(1),
             last_page_fault: None,
             current_rflags: crate::system::x86::rflags::RESERVED1,
+            tsc_cycles: 0,
             acpi_layout,
             com1,
             pic,
@@ -707,6 +711,7 @@ impl PcMachine {
 
     /// Advance all attached devices by `cycles` and route resulting IRQs.
     pub fn tick_and_route(&mut self, cycles: u64) {
+        self.tsc_cycles = self.tsc_cycles.wrapping_add(cycles);
         self.bus.tick(cycles);
         self.route_irqs();
     }
