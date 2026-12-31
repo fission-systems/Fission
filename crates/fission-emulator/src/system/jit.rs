@@ -647,6 +647,41 @@ impl JitSession {
         })
     }
 
+    fn ensure_complete_block(
+        &mut self,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_cost: i32,
+    ) -> Result<bool, JitEngineError> {
+        if self.engine.has_block(entry_pc) {
+            return Ok(true);
+        }
+        let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+        let cost = cycle_cost.max(1);
+        if self
+            .engine
+            .compile_and_install_complete(entry_pc, &remapped, fallthrough_pc, cost)?
+            .is_none()
+        {
+            self.fallback_exits += 1;
+            self.fallback_pcs.insert(entry_pc);
+            return Ok(false);
+        }
+        self.unique_maps.insert(entry_pc, reverse);
+        Ok(true)
+    }
+
+    fn handle_fallback_exit(&mut self, bus: &mut SystemBus, mmio_written: bool, exit_pc: u64) {
+        if !mmio_written {
+            Self::rollback_undo_log(bus, &mut self.undo_log);
+        } else {
+            self.undo_log.clear();
+        }
+        self.fallback_exits += 1;
+        self.fallback_pcs.insert(exit_pc);
+    }
+
     /// Compile and execute one TB against a **paged** (`CR0.PG=1`) guest via
     /// `X86Mmu` -> `SystemBus` with physical SMC detection and exact `#PF`
     /// RAM rollback.
@@ -665,19 +700,8 @@ impl JitSession {
         cycle_cost: i32,
         cycle_budget: i64,
     ) -> Result<PagedJitOutcome, JitEngineError> {
-        if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
-            let cost = cycle_cost.max(1);
-            if self
-                .engine
-                .compile_and_install_complete(entry_pc, &remapped, fallthrough_pc, cost)?
-                .is_none()
-            {
-                self.fallback_exits += 1;
-                self.fallback_pcs.insert(entry_pc);
-                return Ok(PagedJitOutcome::Fallback);
-            }
-            self.unique_maps.insert(entry_pc, reverse);
+        if !self.ensure_complete_block(entry_pc, ops, fallthrough_pc, cycle_cost)? {
+            return Ok(PagedJitOutcome::Fallback);
         }
         let mut ctx = JitContext::new();
         ctx.remaining_cycles = cycle_budget;
@@ -722,13 +746,7 @@ impl JitSession {
         if reason == JitExitReason::Fallback {
             // Never commit partial registers or RAM writes before single-step
             // interpreter replay — doing so double-executes the block prefix.
-            if !mmio_written {
-                Self::rollback_undo_log(bus, &mut self.undo_log);
-            } else {
-                self.undo_log.clear();
-            }
-            self.fallback_exits += 1;
-            self.fallback_pcs.insert(ctx.exit_pc);
+            self.handle_fallback_exit(bus, mmio_written, ctx.exit_pc);
             return Ok(PagedJitOutcome::Fallback);
         }
         self.undo_log.clear();
@@ -828,19 +846,8 @@ impl JitSession {
         cycle_cost: i32,
         cycle_budget: i64,
     ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
-        if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
-            let cost = cycle_cost.max(1);
-            if self
-                .engine
-                .compile_and_install_complete(entry_pc, &remapped, fallthrough_pc, cost)?
-                .is_none()
-            {
-                self.fallback_exits += 1;
-                self.fallback_pcs.insert(entry_pc);
-                return Ok((JitExitReason::Fallback, entry_pc, 0, 0));
-            }
-            self.unique_maps.insert(entry_pc, reverse);
+        if !self.ensure_complete_block(entry_pc, ops, fallthrough_pc, cycle_cost)? {
+            return Ok((JitExitReason::Fallback, entry_pc, 0, 0));
         }
         let mut ctx = JitContext::new();
         ctx.remaining_cycles = cycle_budget;
@@ -859,13 +866,7 @@ impl JitSession {
         let mmio_written = io.mmio_written;
         if reason == JitExitReason::Fallback {
             // Never commit partial registers or RAM writes before interpreter replay.
-            if !mmio_written {
-                Self::rollback_undo_log(bus, &mut self.undo_log);
-            } else {
-                self.undo_log.clear();
-            }
-            self.fallback_exits += 1;
-            self.fallback_pcs.insert(ctx.exit_pc);
+            self.handle_fallback_exit(bus, mmio_written, ctx.exit_pc);
             return Ok((reason, ctx.exit_pc, ctx.exit_op_index, 0));
         }
         self.undo_log.clear();
