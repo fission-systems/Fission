@@ -532,7 +532,7 @@ impl SystemRunner {
         #[cfg(feature = "jit")]
         let mut replay_interp_pc: Option<u64> = None;
         #[cfg(feature = "jit")]
-        let ctrl_reg_locs: Vec<(u64, u64)> = ["CR0", "CR3", "CR4", "XCR0"]
+        let ctrl_reg_locs: Vec<(u64, u64)> = ["CR0", "CR3", "CR4", "CR8", "XCR0"]
             .into_iter()
             .filter_map(|name| {
                 emu.register_location(name)
@@ -3916,5 +3916,85 @@ mod tests {
         assert_eq!(stats.interrupts_delivered, 1);
         assert_eq!(stats.serial_output, b"IR");
         assert_eq!(shared.lock().unwrap().cpu.cs.selector, 0x0800);
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn jit_breaks_tb_on_cr8_write_so_lapic_tpr_updates_immediately() {
+        use crate::system::devices::{LAPIC_DEFAULT_BASE, LocalApic};
+        use crate::system::jit::JitSession;
+        use crate::system::x86::{X86SystemState, cr0};
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+        use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+        if !fission_jit::JitEngine::is_supported_host() {
+            return;
+        }
+        const CODE_BASE: u64 = 0x10_0000;
+        let mut m = PcMachine::new(0x0040_0000).unwrap();
+        m.cpu = X86SystemState::long_mode_flat(0);
+        m.cpu.cr0 &= !cr0::PG;
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0F0, 0x1FF); // enable LAPIC
+
+        // Loop 4 times raising CR8 to 6 (TPR=0x60) via `mov cr8, rax`, then power off.
+        // Without `"CR8"` in `ctrl_reg_locs`, JIT swallows `mov cr8, rax` into the TB
+        // and leaves `LAPIC.TPR == 0` until the entire burst finishes.
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB9, 0x04, 0x00, 0x00, 0x00, // mov ecx, 4
+            0xB8, 0x06, 0x00, 0x00, 0x00, // mov eax, 6
+            // loop_top (+10):
+            0x44, 0x0F, 0x22, 0xC0,       // mov cr8, rax
+            0xFF, 0xC9,                   // dec ecx
+            0x75, 0xF8,                   // jnz loop_top
+            0x66, 0xBA, 0x04, 0x06,       // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,       // mov ax, 0x2000
+            0x66, 0xEF,                   // out dx, ax
+            0xF4,                         // hlt
+        ];
+        m.bus.write_phys_bytes(CODE_BASE, code).unwrap();
+        let shared = Arc::new(Mutex::new(m));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("cr8j.bin".into(), DataBuffer::Heap(code.to_vec()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: code.len() as u64,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let session = JitSession::from_machine_state(&state, 256 * 1024, 1).unwrap();
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+
+        let jit_arc = Arc::new(Mutex::new(session));
+        let runner = SystemRunner::new(Arc::clone(&shared)).with_jit(Arc::clone(&jit_arc));
+        let stats = runner.run(&mut emu, 64).unwrap();
+        assert!(stats.powered_off, "stats={stats:?}");
+        // `mov cr8, rax` must NOT have been compiled into a cached TB.
+        assert!(!jit_arc.lock().unwrap().engine.has_block(CODE_BASE + 10));
+        let m = shared.lock().unwrap();
+        assert_eq!(m.cpu.cr8, 6);
+        assert_eq!(m.bus.device::<LocalApic>(m.lapic).unwrap().tpr(), 0x60);
     }
 }
