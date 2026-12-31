@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::system::boot::uefi_services::{EFI_GOP_GUID, EFI_NOT_FOUND};
+use crate::system::boot::uefi_services::EFI_NOT_FOUND;
 
 /// Tracks protocols installed on distinct `EFI_HANDLE`s (e.g. handle `1` for
 /// the GPT ESP partition and handle `2` for its parent raw disk) plus the
@@ -33,35 +33,30 @@ impl HandleRegistry {
         &self,
         handle: u64,
         guid: &[u8; 16],
-        global_protocols: &BTreeMap<[u8; 16], u64>,
-        gop_addr: u64,
+        handle1_fallback: Option<u64>,
     ) -> Result<u64, u64> {
         if let Some(&addr) = self.handle_protocols.get(&(handle, *guid)) {
             return Ok(addr);
         }
-        if handle == 1 {
-            if *guid == EFI_GOP_GUID {
-                return Ok(gop_addr);
-            }
-            if let Some(&addr) = global_protocols.get(guid) {
-                return Ok(addr);
-            }
+        if handle == 1
+            && let Some(addr) = handle1_fallback
+        {
+            return Ok(addr);
         }
         Err(EFI_NOT_FOUND)
     }
 
-    pub fn locate_handles(
-        &self,
-        guid: &[u8; 16],
-        global_protocols: &BTreeMap<[u8; 16], u64>,
-    ) -> Vec<u64> {
-        let mut handles: Vec<u64> = self
+    pub fn locate_handles(&self, guid: &[u8; 16], has_global_fallback: bool) -> Vec<u64> {
+        let handles: Vec<u64> = self
             .handle_protocols
             .keys()
             .filter_map(|(h, g)| if g == guid { Some(*h) } else { None })
             .collect();
-        if handles.is_empty() && (*guid == EFI_GOP_GUID || global_protocols.contains_key(guid)) {
-            handles.push(1);
+        if !handles.is_empty() {
+            return handles;
+        }
+        if has_global_fallback {
+            return vec![1];
         }
         handles
     }

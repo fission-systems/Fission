@@ -638,11 +638,12 @@ impl UefiFirmware {
 
     pub(crate) fn open_protocol_on_handle(&self, handle: u64, guid: &[u8; 16]) -> Result<u64, u64> {
         self.handles
-            .open_on_handle(handle, guid, &self.protocols, self.gop_addr)
+            .open_on_handle(handle, guid, self.locate_protocol(guid).ok())
     }
 
     pub(crate) fn locate_handles_by_protocol(&self, guid: &[u8; 16]) -> Vec<u64> {
-        self.handles.locate_handles(guid, &self.protocols)
+        self.handles
+            .locate_handles(guid, self.locate_protocol(guid).is_ok())
     }
 
     pub fn console_output(&self) -> &str {
