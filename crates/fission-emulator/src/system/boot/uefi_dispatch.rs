@@ -416,18 +416,33 @@ pub fn install_uefi_dispatch_env(
         (0x68, UefiServiceId::BsSignalEvent),
         (0x70, UefiServiceId::BsCloseEvent),
         (0x78, UefiServiceId::BsCheckEvent),
+        (0x80, UefiServiceId::BsUnsupported), // InstallProtocolInterface
+        (0x88, UefiServiceId::BsUnsupported), // ReinstallProtocolInterface
+        (0x90, UefiServiceId::BsUnsupported), // UninstallProtocolInterface
         (0x98, UefiServiceId::BsHandleProtocol),
+        // 0xA0 is Reserved per UEFI 2.70 §4.4.
+        (0xA8, UefiServiceId::BsUnsupported), // RegisterProtocolNotify
         (0xB0, UefiServiceId::BsLocateHandle),
-        (0xE0, UefiServiceId::BsGetNextMonotonicCount),
+        (0xB8, UefiServiceId::BsUnsupported), // LocateDevicePath
+        (0xC0, UefiServiceId::BsUnsupported), // InstallConfigurationTable
+        (0xC8, UefiServiceId::BsUnsupported), // LoadImage
+        (0xD0, UefiServiceId::BsUnsupported), // StartImage
+        (0xD8, UefiServiceId::BsUnsupported), // Exit
+        (0xE0, UefiServiceId::BsUnsupported), // UnloadImage
         (0xE8, UefiServiceId::BsExitBootServices),
+        (0xF0, UefiServiceId::BsGetNextMonotonicCount),
         (0xF8, UefiServiceId::BsStall),
         (0x100, UefiServiceId::BsSetWatchdogTimer),
         (0x108, UefiServiceId::BsUnsupported), // ConnectController
         (0x110, UefiServiceId::BsUnsupported), // DisconnectController
         (0x118, UefiServiceId::BsOpenProtocol),
         (0x120, UefiServiceId::BsCloseProtocol),
+        (0x128, UefiServiceId::BsUnsupported), // OpenProtocolInformation
+        (0x130, UefiServiceId::BsUnsupported), // ProtocolsPerHandle
         (0x138, UefiServiceId::BsLocateHandleBuffer),
         (0x140, UefiServiceId::BsLocateProtocol),
+        (0x148, UefiServiceId::BsUnsupported), // InstallMultipleProtocolInterfaces
+        (0x150, UefiServiceId::BsUnsupported), // UninstallMultipleProtocolInterfaces
         (0x158, UefiServiceId::BsCalculateCrc32),
         (0x160, UefiServiceId::BsCopyMem),
         (0x168, UefiServiceId::BsSetMem),
@@ -469,6 +484,8 @@ pub fn install_uefi_dispatch_env(
             .to_le_bytes(),
     );
     rs[0x68..0x70].copy_from_slice(&UefiServiceId::RsResetSystem.trap_addr().to_le_bytes());
+    rs[0x70..0x78].copy_from_slice(&UefiServiceId::RsUnsupported.trap_addr().to_le_bytes()); // UpdateCapsule
+    rs[0x78..0x80].copy_from_slice(&UefiServiceId::RsUnsupported.trap_addr().to_le_bytes()); // QueryCapsuleCapabilities
     rs[0x80..0x88].copy_from_slice(&UefiServiceId::RsQueryVariableInfo.trap_addr().to_le_bytes());
     let rs_crc = efi_crc32(&rs);
     rs[16..20].copy_from_slice(&rs_crc.to_le_bytes());
@@ -3229,24 +3246,60 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         assert_eq!(efi_crc32(&rs), rs_crc);
 
         for (off, expected) in [
-            (0xE0, UefiServiceId::BsGetNextMonotonicCount),
+            (0x80, UefiServiceId::BsUnsupported),
+            (0x88, UefiServiceId::BsUnsupported),
+            (0x90, UefiServiceId::BsUnsupported),
+            (0xA8, UefiServiceId::BsUnsupported),
+            (0xB8, UefiServiceId::BsUnsupported),
+            (0xC0, UefiServiceId::BsUnsupported),
+            (0xC8, UefiServiceId::BsUnsupported),
+            (0xD0, UefiServiceId::BsUnsupported),
+            (0xD8, UefiServiceId::BsUnsupported),
+            (0xE0, UefiServiceId::BsUnsupported), // UnloadImage
+            (0xF0, UefiServiceId::BsGetNextMonotonicCount),
             (0x108, UefiServiceId::BsUnsupported),
             (0x110, UefiServiceId::BsUnsupported),
+            (0x128, UefiServiceId::BsUnsupported),
+            (0x130, UefiServiceId::BsUnsupported),
+            (0x148, UefiServiceId::BsUnsupported),
+            (0x150, UefiServiceId::BsUnsupported),
         ] {
             assert_eq!(
                 UefiServiceId::from_trap_addr(bus.read_phys_u64(env.boot_services + off)),
-                Some(expected)
+                Some(expected),
+                "BS slot 0x{off:X}"
             );
+        }
+        // Reserved slot 0xA0 stays NULL; every other BS slot 0x18..0x178 is non-null.
+        assert_eq!(bus.read_phys_u64(env.boot_services + 0xA0), 0);
+        for off in (0x18..0x178).step_by(8) {
+            if off != 0xA0 {
+                assert_ne!(
+                    bus.read_phys_u64(env.boot_services + off),
+                    0,
+                    "BS slot 0x{off:X} must be non-null"
+                );
+            }
         }
         for (off, expected) in [
             (0x20, UefiServiceId::RsUnsupported),
             (0x28, UefiServiceId::RsUnsupported),
             (0x30, UefiServiceId::RsUnsupported),
             (0x60, UefiServiceId::RsGetNextHighMonotonicCount),
+            (0x70, UefiServiceId::RsUnsupported),
+            (0x78, UefiServiceId::RsUnsupported),
         ] {
             assert_eq!(
                 UefiServiceId::from_trap_addr(bus.read_phys_u64(env.runtime_services + off)),
-                Some(expected)
+                Some(expected),
+                "RS slot 0x{off:X}"
+            );
+        }
+        for off in (0x18..0x88).step_by(8) {
+            assert_ne!(
+                bus.read_phys_u64(env.runtime_services + off),
+                0,
+                "RS slot 0x{off:X} must be non-null"
             );
         }
 
