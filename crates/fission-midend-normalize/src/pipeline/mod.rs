@@ -14,7 +14,8 @@ pub use context::{
     string_literal_alternates,
 };
 pub(crate) use context::{
-    entry_reads_in_loops, storage_calls_change, storage_named_in, with_operand_metatype_names,
+    entry_reads_in_loops, sized_globals, storage_calls_change, storage_named_in,
+    with_operand_metatype_names,
 };
 pub use groups::{build_normalize_pipeline, run_normalize_pipeline};
 #[cfg(test)]

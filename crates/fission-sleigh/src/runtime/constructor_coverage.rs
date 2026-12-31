@@ -91,6 +91,12 @@ impl ConstructorTracer {
     ) -> Result<(Vec<(ConstructorKey, usize)>, usize)> {
         compiled_table::constructor_trace(&self.compiled, &self.index, bytes, address)
     }
+
+    /// The decode of `bytes` at `address` under the default context, with its
+    /// text, bound constructors, address operands and how far it read.
+    pub fn witness(&self, bytes: &[u8], address: u64) -> Result<compiled_table::Witness> {
+        compiled_table::witness(&self.compiled, &self.index, bytes, address)
+    }
 }
 
 /// A search for one encoding per constructor, directed by each

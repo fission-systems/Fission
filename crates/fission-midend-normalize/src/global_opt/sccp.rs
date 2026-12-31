@@ -14,6 +14,8 @@ use crate::{HashMap, HashSet};
 use std::collections::VecDeque;
 
 type ConstEnv = HashMap<String, (i64, NirType)>;
+/// How many `Goto`s target each label.
+type GotoTargets = HashMap<String, usize>;
 
 pub fn apply_sccp_pass(func: &mut PreHirFunction) -> bool {
     let max_rounds = if is_large_hir_function(func) { 2 } else { 8 };
@@ -38,18 +40,18 @@ pub fn apply_sccp_pass(func: &mut PreHirFunction) -> bool {
     any
 }
 
-fn collect_goto_targets(stmts: &[PreHirStmt]) -> HashSet<String> {
-    let mut targets = HashSet::default();
+fn collect_goto_targets(stmts: &[PreHirStmt]) -> GotoTargets {
+    let mut targets = GotoTargets::default();
     for stmt in stmts {
         collect_goto_targets_stmt(stmt, &mut targets);
     }
     targets
 }
 
-fn collect_goto_targets_stmt(stmt: &PreHirStmt, targets: &mut HashSet<String>) {
+fn collect_goto_targets_stmt(stmt: &PreHirStmt, targets: &mut GotoTargets) {
     match stmt {
         PreHirStmt::Goto(label) => {
-            targets.insert(label.clone());
+            *targets.entry(label.clone()).or_default() += 1;
         }
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
@@ -140,10 +142,28 @@ fn stmt_list_has_side_effects(stmts: &[PreHirStmt]) -> bool {
 /// effects visible from here). `goto_targets` is the whole-function
 /// referenced-label set collected once in `apply_sccp_pass`, so this sees
 /// cross-scope references a purely local scan would miss.
-fn branch_defines_goto_target(branch: &[PreHirStmt], goto_targets: &HashSet<String>) -> bool {
+fn branch_defines_goto_target(branch: &[PreHirStmt], goto_targets: &GotoTargets) -> bool {
     super::super::cleanup::utils::collect_defined_labels(branch)
         .iter()
-        .any(|label| goto_targets.contains(label))
+        .any(|label| goto_targets.contains_key(label))
+}
+
+/// The constants known where `body`, the body of a loop, is entered: those of
+/// `env`, which holds ahead of the loop, unless a `Goto` outside of the body
+/// targets a label in it. What ran on the way to that one is not known here.
+fn env_at_loop_entry(env: &ConstEnv, body: &[PreHirStmt], goto_targets: &GotoTargets) -> ConstEnv {
+    let labels = super::super::cleanup::utils::collect_defined_labels(body);
+    let mut inside = None;
+    let is_entered_from_outside = labels.iter().any(|label| {
+        goto_targets.get(label).is_some_and(|&all| {
+            let inside = inside.get_or_insert_with(|| collect_goto_targets(body));
+            all > inside.get(label).copied().unwrap_or(0)
+        })
+    });
+    match is_entered_from_outside {
+        true => ConstEnv::default(),
+        false => env.clone(),
+    }
 }
 
 fn stmt_has_side_effects(stmt: &PreHirStmt) -> bool {
@@ -1071,6 +1091,53 @@ mod tests {
     }
 
     #[test]
+    fn sccp_forgets_what_a_loop_entered_by_a_goto_began_with() {
+        let assign = |name: &str, value: i64| PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs: PreHirExpr::Const(value, int(32)),
+        };
+        // x = 0; do { if (c) goto LEFT_TO; back: y = 1; } while (n); return x; TAIL
+        let returned = |left_to: &str, tail: Vec<PreHirStmt>| {
+            let leave = PreHirStmt::If {
+                origin: Default::default(),
+                cond: var("c"),
+                then_body: vec![PreHirStmt::Goto(left_to.to_string())].into(),
+                else_body: vec![].into(),
+            };
+            let back = PreHirStmt::Label("back".to_string());
+            let mut body = vec![
+                assign("x", 0),
+                PreHirStmt::DoWhile {
+                    origin: Default::default(),
+                    body: vec![leave, back, assign("y", 1)].into(),
+                    cond: var("n"),
+                },
+                PreHirStmt::Return(Some(var("x")), Default::default()),
+            ];
+            body.extend(tail);
+            let mut func = PreHirFunction {
+                name: "test_goto_into_loop".to_string(),
+                body,
+                ..Default::default()
+            };
+            apply_sccp_pass(&mut func);
+            match &func.body[2] {
+                PreHirStmt::Return(Some(value), _) => value.clone(),
+                other => panic!("expected the return after the loop: {other:?}"),
+            }
+        };
+        let far = vec![
+            PreHirStmt::Label("far".to_string()),
+            assign("x", 5),
+            PreHirStmt::Goto("back".to_string()),
+        ];
+        assert_eq!(returned("far", far), var("x"));
+        // One from the loop itself brings nothing the loop does not do.
+        assert_eq!(returned("back", vec![]), PreHirExpr::Const(0, int(32)));
+    }
+
+    #[test]
     fn sccp_does_not_fold_address_of_local_to_its_known_value() {
         // `char *buf = NULL; getline(&buf, &n, f);` -- `buf`'s value (0) must
         // never be substituted into the `&buf` ARGUMENT itself. Reinstating
@@ -1904,7 +1971,7 @@ fn extract_branch_constants(
 fn sccp_transform_stmts(
     stmts: &mut Vec<PreHirStmt>,
     env: &mut ConstEnv,
-    goto_targets: &HashSet<String>,
+    goto_targets: &GotoTargets,
     all_xvars: &HashSet<String>,
     address_aliases: &AddressAliases,
 ) -> bool {
@@ -1920,7 +1987,7 @@ fn sccp_transform_stmts(
 fn sccp_stmt(
     stmt: &mut PreHirStmt,
     env: &mut ConstEnv,
-    goto_targets: &HashSet<String>,
+    goto_targets: &GotoTargets,
     all_xvars: &HashSet<String>,
     address_aliases: &AddressAliases,
 ) -> bool {
@@ -2049,7 +2116,7 @@ fn sccp_stmt(
                 break;
             }
             PreHirStmt::While { cond, body, .. } => {
-                let pre = env.clone();
+                let pre = env_at_loop_entry(env, body, goto_targets);
                 let mut modified = loop_variant_vars(body, all_xvars, address_aliases);
                 collect_call_escaped_vars_in_expr(cond, address_aliases, &mut modified);
                 let loop_entry = env_without_vars(&pre, &modified, address_aliases);
@@ -2068,7 +2135,7 @@ fn sccp_stmt(
                 break;
             }
             PreHirStmt::DoWhile { body, cond, .. } => {
-                let pre = env.clone();
+                let pre = env_at_loop_entry(env, body, goto_targets);
                 let mut modified = loop_variant_vars(body, all_xvars, address_aliases);
                 collect_call_escaped_vars_in_expr(cond, address_aliases, &mut modified);
                 let mut inner = env_without_vars(&pre, &modified, address_aliases);
@@ -2095,7 +2162,7 @@ fn sccp_stmt(
                 if let Some(i) = init.as_mut() {
                     changed |= sccp_stmt(i, env, goto_targets, all_xvars, address_aliases);
                 }
-                let loop_entry = env.clone();
+                let loop_entry = env_at_loop_entry(env, body, goto_targets);
                 let mut modified = loop_variant_vars(body, all_xvars, address_aliases);
                 if let Some(u) = update {
                     loop_variant_stmt(u, &mut modified);
@@ -2196,7 +2263,7 @@ fn sccp_stmt(
                 break;
             }
             PreHirStmt::Label(label) => {
-                if goto_targets.contains(label) {
+                if goto_targets.contains_key(label) {
                     env.clear();
                 }
                 break;

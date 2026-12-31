@@ -46,6 +46,12 @@ pub struct MachineFlow {
     /// address it jumps to. Such a site is a tail call only on the runs where
     /// the jump is taken; on the others execution goes on in this function.
     pub conditional_exits: BTreeMap<u64, u64>,
+    /// The start of each other function the code falls through into, with the
+    /// last instruction before it. That is a tail call without a jump: the
+    /// machine makes it on arriving there, and the tree has it at the
+    /// instruction. Behind a call, a trap or padding the decompiler does not
+    /// take the code to run on, and neither does this list.
+    pub fallthrough_exits: BTreeMap<u64, u64>,
     /// Call sites whose p-code has non-flow work before its `CALL` op
     /// (parallel packet siblings, named flow sections): a stub must let the
     /// instruction run up to the call op instead of stopping before it.
@@ -162,6 +168,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     let mut tail_jumps = BTreeSet::new();
     let mut return_jumps = BTreeSet::new();
     let mut conditional_exits = BTreeMap::new();
+    let mut fallthrough_exits = BTreeMap::new();
     let mut delay_slots = BTreeMap::new();
     // A jump to a return thunk is the function's `ret`, as the decompiler reads
     // it: the machine runs the thunk and returns, with no call to stub.
@@ -175,6 +182,9 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
             thunks.iter().any(|thunk| thunk == name)
         })
     };
+    // Where the decompiler reads a fall-through as a tail call: a block behind
+    // a call may be a literal pool, which no run enters.
+    let known_to_run = decoded.block_ends_reached_without_a_call();
     for insn in &decoded.instructions {
         let flow_len = decoded
             .instruction_lengths
@@ -247,6 +257,16 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
             }
             _ => {}
         }
+        let next = insn.address.wrapping_add(flow_len);
+        if !matches!(
+            insn.flow_kind,
+            DecodedFlowKind::Call | DecodedFlowKind::Jump | DecodedFlowKind::Return
+        ) && known_to_run.contains(&insn.address)
+            && !instructions.contains(&next)
+            && binary.function_at_exact(next).is_some()
+        {
+            fallthrough_exits.insert(next, insn.address);
+        }
     }
     if let Some(folded) = &folded {
         for site in &return_address_calls {
@@ -267,6 +287,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         return_jumps,
         return_address_calls,
         conditional_exits,
+        fallthrough_exits,
         instructions,
         delay_slots,
         fp_boundary_site,

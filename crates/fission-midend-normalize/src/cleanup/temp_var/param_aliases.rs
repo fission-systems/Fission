@@ -9,13 +9,17 @@ use crate::prelude::*;
 /// other assignment of `v` can reach the earlier use: the use would lose that
 /// value, and so would every read after the copy's old position. An assignment
 /// can reach the use when it stands before the copy, at any depth, or when a
-/// loop or a `goto` leads back from it.
+/// loop or a `goto` leads back from it. A `v` that is a parameter itself has
+/// the value the function was called with there, so its copy never moves.
 ///
 /// The copy moves only when the statements it crosses are straight-line for
 /// it: no label among them (a `goto` into that range reaches the copy's old
 /// position without passing its new one, and would lose the definition) and
 /// no write of the parameter (the copy would read the parameter's earlier
 /// value).
+///
+/// A parameter is never such a `v`: a read above its assignment is no use
+/// before the definition, it reads what the caller passed.
 pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) -> bool {
     let mut assignments = HashMap::default();
     count_assignments(stmts, &mut assignments);
@@ -46,7 +50,9 @@ fn hoist_in_list(
                 lhs: PreHirLValue::Var(name),
                 rhs: PreHirExpr::Var(param),
                 ..
-            } if param.starts_with("param_") => (name.clone(), param.clone()),
+            } if param.starts_with("param_") && !name.starts_with("param_") => {
+                (name.clone(), param.clone())
+            }
             _ => {
                 i += 1;
                 continue;
@@ -319,6 +325,28 @@ mod tests {
         assert_eq!(body[0], assign("alias", var("param_1")));
     }
 
+    /// `v = b + 1; b = a; return v;`: `v` is computed from the value `b` was
+    /// passed.
+    #[test]
+    fn an_assignment_of_a_parameter_stays_below_a_read_of_what_was_passed() {
+        let mut stmts = vec![
+            assign(
+                "v",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(var("param_2")),
+                    rhs: Box::new(PreHirExpr::Const(1, int())),
+                    ty: int(),
+                },
+            ),
+            assign("param_2", var("param_1")),
+            ret("v"),
+        ];
+        let before = stmts.clone();
+        assert!(!hoist_param_alias_copies_before_first_use(&mut stmts));
+        assert_eq!(stmts, before);
+    }
+
     /// musl `memchr`: the copy sits at a label a loop jumps to, after the loop
     /// advanced the parameter. Moved above the label, the jump reached the
     /// read of `alias` with no copy on its path and the stale value of the
@@ -355,6 +383,20 @@ mod tests {
             );
             assert_eq!(hoisted, body);
         }
+    }
+
+    /// `x = b; b = a;` on entry to `f(a, b)`: the read is of the argument the
+    /// caller passed, not of a variable nothing has assigned yet.
+    #[test]
+    fn a_copy_into_another_parameter_is_not_moved_above_a_read_of_it() {
+        let body = vec![
+            assign("x", var("param_2")),
+            assign("param_2", var("param_1")),
+            ret("x"),
+        ];
+        let mut hoisted = body.clone();
+        assert!(!hoist_param_alias_copies_before_first_use(&mut hoisted));
+        assert_eq!(hoisted, body);
     }
 
     fn when(then_body: Vec<PreHirStmt>) -> PreHirStmt {

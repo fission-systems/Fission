@@ -298,11 +298,11 @@ Claude Desktop(または MCP バンドルをインストールできる他のク
 
 MCP サーバーは `fission_cli mcp` です。ツールは `info`、`list_functions`、
 `decompile`、`xrefs`、`verify` をはじめ `disassemble`、`strings`、`search`、`call`、
-`sandbox`、`fuzz`、`patch` など 27 個で（`call`、`sandbox`、`fuzz` はゲストコードを
+`sandbox`、`fuzz`、`patch` など 28 個で（`call`、`sandbox`、`fuzz` はゲストコードを
 エミュレータ内だけで実行します）、それぞれ同名のコマンドを
 `--contract v1` で実行してその envelope を返すため、エージェントはコマンドラインと
 同じ答えを受け取ります。`fission_cli mcp --tools static` は静的な検査と
-デコンパイルの 22 ツールだけを提供します。`verify`、`call`、`sandbox`、`fuzz`、
+デコンパイルの 23 ツールだけを提供します。`verify`、`call`、`sandbox`、`fuzz`、
 `patch` を除くため、どのツールもバイナリのコードを（エミュレータ内でも）実行せず、
 ファイルも書きません。サーバーだけを追加するには:
 

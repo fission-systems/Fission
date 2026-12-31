@@ -1209,6 +1209,11 @@ impl EmulatorHarness {
                 .iter()
                 .map(|(&site, &target)| (site.wrapping_add(bias), target.wrapping_add(bias)))
                 .collect(),
+            fallthrough_exits: flow
+                .fallthrough_exits
+                .iter()
+                .map(|(&next, &site)| (next.wrapping_add(bias), site.wrapping_add(bias)))
+                .collect(),
             delay_slots: flow
                 .delay_slots
                 .iter()
@@ -1605,6 +1610,7 @@ impl EmulatorHarness {
             flow.calls.is_empty()
                 && flow.tail_jumps.is_empty()
                 && flow.return_jumps.is_empty()
+                && flow.fallthrough_exits.is_empty()
                 && !flow.instructions.is_empty(),
             "typed memory observation requires a decoded leaf function"
         );
@@ -2140,6 +2146,7 @@ impl EmulatorHarness {
             .keys()
             .chain(&flow.tail_jumps)
             .chain(&flow.return_jumps)
+            .chain(flow.fallthrough_exits.keys())
             .copied()
             .collect();
         let breakpoints_match = self
@@ -2153,6 +2160,11 @@ impl EmulatorHarness {
             }
         }
 
+        let outside = |pc: u64| {
+            !instructions_arc.is_empty()
+                && !instructions_arc.contains(&pc)
+                && !flow.fallthrough_exits.contains_key(&pc)
+        };
         let end = loop {
             // The emulator does not stop at a breakpoint on the PC it starts
             // from -- a debugger has to be able to continue past one -- so a
@@ -2162,7 +2174,7 @@ impl EmulatorHarness {
             if pc == SENTINEL_RET {
                 break StubbedEnd::Returned(self.emu.read_register_u64(return_reg)?);
             }
-            if !instructions_arc.is_empty() && !instructions_arc.contains(&pc) {
+            if outside(pc) {
                 break StubbedEnd::LeftDecodedCode(self.loader_addr(pc));
             }
             if flow.return_jumps.contains(&pc) {
@@ -2170,7 +2182,8 @@ impl EmulatorHarness {
                 continue;
             }
             let is_call = flow.calls.contains_key(&pc);
-            if is_call || flow.tail_jumps.contains(&pc) {
+            let fell_from = flow.fallthrough_exits.get(&pc);
+            if is_call || fell_from.is_some() || flow.tail_jumps.contains(&pc) {
                 // A conditional jump out of the function is a tail call only
                 // on the runs where it is taken. Execute it and see where it
                 // went: untaken, execution goes on in this function.
@@ -2214,7 +2227,7 @@ impl EmulatorHarness {
                 }
                 let writes = (stub.writes)(n, &args);
                 calls.push(ObservedCall {
-                    site: self.loader_addr(pc),
+                    site: self.loader_addr(*fell_from.unwrap_or(&pc)),
                     args,
                 });
                 if is_call && flow.calls[&pc].is_none() {
@@ -2267,11 +2280,12 @@ impl EmulatorHarness {
             // from the same `instructions` set. (A per-block observer check
             // used to repeat the allowlist's test; every block goes through
             // the run loop since the JIT is gone, so it could not fire first.)
-            if !instructions_arc.is_empty()
-                && self.emu.pc != SENTINEL_RET
-                && !instructions_arc.contains(&self.emu.pc)
-            {
+            if self.emu.pc != SENTINEL_RET && outside(self.emu.pc) {
                 break StubbedEnd::LeftDecodedCode(self.loader_addr(self.emu.pc));
+            }
+            // Not in the allowlist either, so the run may have halted there.
+            if flow.fallthrough_exits.contains_key(&self.emu.pc) {
+                continue;
             }
             match outcome {
                 RunOutcome::HitBreakpoint(_) => continue,

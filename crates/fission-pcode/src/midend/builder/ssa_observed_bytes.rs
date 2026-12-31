@@ -42,6 +42,20 @@ pub(super) fn whole_read_mask(size: u32) -> u64 {
     }
 }
 
+/// The bytes of `vn`, each carrying itself.
+fn carried_bytes_of(vn: &Varnode) -> Carriers {
+    (0..vn.size)
+        .map(|byte| {
+            let carried = Carried {
+                from: 1 << byte,
+                offset: vn.offset,
+                size: vn.size,
+            };
+            ((vn.space_id, vn.offset + u64::from(byte)), carried)
+        })
+        .collect()
+}
+
 impl<'a> PreviewBuilder<'a> {
     /// The bytes of the read by the op at `site` that are observed, as a mask
     /// with bit `k` for byte `k` of the varnode `read`.
@@ -58,6 +72,17 @@ impl<'a> PreviewBuilder<'a> {
         read: &Varnode,
     ) -> u64 {
         self.bytes_observed(site, read, false)
+    }
+
+    /// Whether anything observes what `register` holds at the head of `block`.
+    pub(super) fn is_observed_from_block_head(&mut self, block: usize, register: &Varnode) -> bool {
+        let whole = whole_read_mask(register.size);
+        if register.size > 64 {
+            return true;
+        }
+        let abi = self.abi_state();
+        let work = vec![(block, 0, carried_bytes_of(register))];
+        self.bytes_observed_after(&abi, work, 0, whole, true) != 0
     }
 
     fn bytes_observed(
@@ -81,17 +106,7 @@ impl<'a> PreviewBuilder<'a> {
         };
         let abi = self.abi_state();
         // The op that reads it decides where it goes.
-        let mut carriers = Carriers::new();
-        for byte in 0..read.size {
-            carriers.insert(
-                (read.space_id, read.offset + u64::from(byte)),
-                Carried {
-                    from: 1 << byte,
-                    offset: read.offset,
-                    size: read.size,
-                },
-            );
-        }
+        let mut carriers = carried_bytes_of(read);
         let mut observed = 0;
         self.carry_through(
             &abi,
@@ -110,8 +125,22 @@ impl<'a> PreviewBuilder<'a> {
             _ => return observed,
         }
 
+        let work = vec![(block, site.op as usize + 1, carriers)];
+        self.bytes_observed_after(&abi, work, observed, whole, arguments_at_return)
+    }
+
+    /// `observed`, and what is observed of the bytes `work` carries from an op
+    /// of a block on, up to all of `whole`.
+    fn bytes_observed_after(
+        &mut self,
+        abi: &AbiState,
+        mut work: Vec<(usize, usize, Carriers)>,
+        mut observed: u64,
+        whole: u64,
+        arguments_at_return: bool,
+    ) -> u64 {
+        let pcode = self.pcode;
         let mut entered: BTreeMap<usize, Carriers> = BTreeMap::new();
-        let mut work = vec![(block, site.op as usize + 1, carriers)];
         while let Some((block, start, mut carriers)) = work.pop() {
             if observed == whole {
                 break;
@@ -120,7 +149,7 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             self.carry_through_block(
-                &abi,
+                abi,
                 block,
                 start,
                 &mut carriers,
@@ -138,7 +167,7 @@ impl<'a> PreviewBuilder<'a> {
                         .last()
                         .is_some_and(|op| op.opcode == PcodeOpcode::Return)
                 });
-                observed |= self.read_by_the_abi(&abi, &carriers, !returns || arguments_at_return);
+                observed |= self.read_by_the_abi(abi, &carriers, !returns || arguments_at_return);
             }
             for successor in successors {
                 let at_entry = entered.entry(successor).or_default();
@@ -225,6 +254,7 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 is_register_space_id(space_id)
                     && (self.register_namer().is_primary_return_register(&register)
+                        || self.is_in_second_return_half(&register)
                         || (arguments && abi.param_slot_for_varnode(&register).is_some()))
             })
             .fold(0, |mask, (_, carried)| mask | carried.from)

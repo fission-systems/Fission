@@ -150,7 +150,8 @@ pub fn load_multiboot1(
 }
 
 fn zero_phys_range(bus: &mut SystemBus, start: u64, end: u64) -> Result<(), MultibootError> {
-    if end < start {
+    const MAX_ZERO_FILL_BYTES: u64 = 256 * 1024 * 1024;
+    if end < start || (end - start) > MAX_ZERO_FILL_BYTES {
         return Err(MultibootError::InvalidRange);
     }
     let mut cur = start;
@@ -483,5 +484,28 @@ SECTIONS {
             String::from_utf8_lossy(&report.stats.serial_output),
             String::from_utf8_lossy(&qemu_serial)
         );
+    }
+
+    #[test]
+    fn multiboot1_rejects_oversized_bss_zero_fill_without_oom() {
+        let mut img = vec![0u8; 64];
+        let magic = MULTIBOOT1_HEADER_MAGIC;
+        let flags = FLAG_AOUT_KLUDGE;
+        let checksum = 0u32.wrapping_sub(magic.wrapping_add(flags));
+        img[0..4].copy_from_slice(&magic.to_le_bytes());
+        img[4..8].copy_from_slice(&flags.to_le_bytes());
+        img[8..12].copy_from_slice(&checksum.to_le_bytes());
+        img[12..16].copy_from_slice(&0x10_0000u32.to_le_bytes()); // header_addr
+        img[16..20].copy_from_slice(&0x10_0000u32.to_le_bytes()); // load_addr
+        img[20..24].copy_from_slice(&0x10_0040u32.to_le_bytes()); // load_end_addr
+        img[24..28].copy_from_slice(&0xF000_0000u32.to_le_bytes()); // huge bss_end_addr
+        img[28..32].copy_from_slice(&0x10_0000u32.to_le_bytes()); // entry_addr
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x0040_0000).unwrap();
+        assert!(matches!(
+            load_multiboot1(&mut bus, &img, "", 0x0040_0000),
+            Err(MultibootError::InvalidRange)
+        ));
     }
 }

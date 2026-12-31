@@ -1,4 +1,5 @@
 use super::*;
+use crate::midend::builder::entry_float_reads::is_float_operation;
 
 impl<'a> PreviewBuilder<'a> {
     /// Reuse a prior materialization of the same register in this block.
@@ -107,6 +108,189 @@ impl<'a> PreviewBuilder<'a> {
                 self.dominating_register_write_name(block_idx, op_idx, output)
             }
         }
+    }
+
+    /// When this unconditional write to an entry-owned register flows directly
+    /// into a multi-predecessor merge block whose sibling predecessor updates
+    /// the same register via a guarded same-block cmov (bound to its entry
+    /// parameter carrier), reuse that same parameter carrier here so the merge
+    /// block observes this arm's write instead of dropping it.
+    pub(super) fn merge_sibling_cmov_entry_register_binding_name(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<String> {
+        if output.is_constant || !is_register_space_id(output.space_id) {
+            return None;
+        }
+        if !self
+            .register_namer()
+            .register_name_with_param_owned(output.offset, output.size)
+            .is_some_and(|(_, index)| index.is_some())
+        {
+            return None;
+        }
+        let block_idx = self.lowering_block_index(block);
+        let term_idx = self
+            .block_terminator_index(block)
+            .unwrap_or(block.ops.len());
+        if self.last_alias_def_in_block(block, term_idx, output) != Some(op_idx) {
+            return None;
+        }
+        if !matches!(
+            self.register_value_reaching_block_entry(block_idx, output),
+            Some(ReachingRegisterCarrier::Entry)
+        ) {
+            return None;
+        }
+        let succs = self.heritage_successors.get(block_idx)?;
+        if succs.len() != 1 {
+            return None;
+        }
+        let merge_idx = succs[0];
+        let preds = self.predecessors.get(merge_idx)?;
+        if preds.len() < 2 {
+            return None;
+        }
+        let has_cmov_entry_sibling = preds.iter().copied().any(|pred_idx| {
+            if pred_idx == block_idx {
+                return false;
+            }
+            let Some(pred_block) = self.pcode.blocks.get(pred_idx) else {
+                return false;
+            };
+            let pred_term = self
+                .block_terminator_index(pred_block)
+                .unwrap_or(pred_block.ops.len());
+            let Some(def_idx) = self.last_alias_def_in_block(pred_block, pred_term, output) else {
+                return false;
+            };
+            if !self.op_is_inside_same_block_forward_cmov_body(pred_block, def_idx) {
+                return false;
+            }
+            let Some(pred_out) = pred_block.ops[def_idx].output.as_ref() else {
+                return false;
+            };
+            if pred_out.offset != output.offset || pred_out.size != output.size {
+                return false;
+            }
+            // No earlier write to `output` in the sibling: its cmov carrier
+            // is the same entry parameter.
+            !pred_block.ops[..def_idx].iter().any(|prior_op| {
+                prior_op
+                    .output
+                    .as_ref()
+                    .is_some_and(|prior_out| self.varnode_aliases_value(prior_out, output))
+            }) && matches!(
+                self.register_value_reaching_block_entry(pred_idx, output),
+                Some(ReachingRegisterCarrier::Entry)
+            )
+        });
+        if !has_cmov_entry_sibling {
+            return None;
+        }
+        self.register_param_for_write(output)
+    }
+
+    /// The parameter variable the write at `def_idx` shares with a guarded
+    /// write in a sibling of its block
+    /// (`merge_sibling_cmov_entry_register_binding_name`), for a read at their
+    /// merge. The statement has updated the parameter by then, so the read is
+    /// the variable; expanding the write again would apply `c -= a` twice.
+    ///
+    /// The merge can be lowered before the write. The write is then given the
+    /// name here, which its statement takes.
+    pub(in crate::midend::builder) fn entry_carrier_shared_at_merge(
+        &mut self,
+        block_idx: usize,
+        def_idx: usize,
+    ) -> Option<String> {
+        let pcode = self.pcode;
+        let block = pcode.blocks.get(block_idx)?;
+        let op = block.ops.get(def_idx)?;
+        let output = op.output.as_ref()?;
+        // Only a write some read takes through the merge is sure to keep its
+        // statement.
+        if !self.output_is_read_by_phi(Some(block_idx), def_idx)
+            || self.ssa_emitted_definition(block_idx, def_idx).is_some()
+        {
+            return None;
+        }
+        let carrier =
+            self.merge_sibling_cmov_entry_register_binding_name(block, def_idx, output)?;
+        let key = MaterializedVarnodeKey::new(output, op);
+        if let Some(name) = self.materialized_vns.get(&key) {
+            return (*name == carrier).then_some(carrier);
+        }
+        if self
+            .merged_read_name_claims
+            .get(&key)
+            .is_some_and(|claimed| *claimed != carrier)
+            || self
+                .cover_proves_existing_name_claim_interferes(block_idx, def_idx, output, &carrier)
+        {
+            return None;
+        }
+        self.bind_materialized_output_to_existing_name(op, output, &carrier, true);
+        self.early_named_definitions.insert(key);
+        Some(carrier)
+    }
+
+    /// The variables `expr` reads.
+    pub(in crate::midend::builder) fn variables_read_by(expr: &PreHirExpr) -> HashSet<String> {
+        let mut read = HashSet::default();
+        Self::collect_var_names_in_expr(expr, &mut read);
+        read
+    }
+
+    /// Those of `variables` that are parameters. Guarded writes and the arms
+    /// beside them update a parameter in place, so its variable still holds the
+    /// register at the merge; no other variable is known to.
+    pub(in crate::midend::builder) fn parameters_among(
+        &self,
+        mut variables: HashSet<String>,
+    ) -> HashSet<String> {
+        variables.retain(|name| self.params.values().any(|param| param.name == *name));
+        variables
+    }
+
+    /// Whether a write in `span` of the block assigns one of `variables`. A
+    /// write not lowered yet counts when it is known to update a parameter in
+    /// place: under a guard, or as the other arm of one
+    /// (`entry_carrier_shared_at_merge`).
+    pub(in crate::midend::builder) fn assigns_one_of(
+        &mut self,
+        block_idx: usize,
+        span: std::ops::Range<usize>,
+        variables: &HashSet<String>,
+    ) -> bool {
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(block_idx) else {
+            return false;
+        };
+        (span.start..span.end.min(block.ops.len())).any(|op_idx| {
+            let op = &block.ops[op_idx];
+            let Some(output) = op.output.as_ref() else {
+                return false;
+            };
+            if let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(output, op))
+            {
+                return variables.contains(name);
+            }
+            let updates_parameter = self
+                .register_namer()
+                .register_name_with_param_owned(output.offset, output.size)
+                .is_some_and(|(name, index)| index.is_some() && variables.contains(&name))
+                && is_register_space_id(output.space_id);
+            updates_parameter
+                && (self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+                    || self
+                        .entry_carrier_shared_at_merge(block_idx, op_idx)
+                        .is_some_and(|carrier| variables.contains(&carrier)))
+        })
     }
 
     /// The materialized name of the nearest write of `output` that dominates
@@ -721,6 +905,7 @@ impl<'a> PreviewBuilder<'a> {
                             block,
                             op_idx,
                             output,
+                            output.offset,
                             prior_width,
                         )
                     {
@@ -740,23 +925,152 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
+    /// Where the guarded write at `op_idx` lies in the wider variable `name` it
+    /// joins, as `(bytes of the variable, bits below the write)`, when the
+    /// variable's other bytes have to survive the write: `cmovg dx, ax` keeps
+    /// bits 16..63 of `rdx`.
+    ///
+    /// Splicing the write in takes integer masks and casts, so `None` when the
+    /// variable, the written value or the register may hold a floating-point
+    /// number (`vmovgt.f32 s2, s0` over a `d1`): there the masks do not type
+    /// and a cast converts the value instead of moving its bits. `None` also
+    /// when nothing reads the bytes the write leaves alone.
+    pub(super) fn guarded_write_lane_of_wider_variable(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        name: &str,
+        rhs: &PreHirExpr,
+    ) -> Option<(u32, u32)> {
+        if !is_register_varnode(output)
+            || !matches!(output.size, 1 | 2 | 4)
+            || !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+        {
+            return None;
+        }
+        // The nearest write that covers more than this one. Another guarded
+        // write of the same lane (a chain of cmovs) leaves the variable as
+        // wide as it was; any other write of the register ends the search.
+        let mut wide = None;
+        for (prior_idx, prior_op) in block.ops[..op_idx].iter().enumerate().rev() {
+            let Some(prior_out) = prior_op.output.as_ref() else {
+                if self.call_clobbers_register_varnode(output, prior_op) {
+                    return None;
+                }
+                continue;
+            };
+            if prior_out.space_id != output.space_id
+                || prior_out.offset >= output.offset + u64::from(output.size)
+                || output.offset >= prior_out.offset + u64::from(prior_out.size)
+            {
+                continue;
+            }
+            if prior_out.size > output.size && Self::varnode_covers(prior_out, output) {
+                wide = Some((prior_op, prior_out));
+                break;
+            }
+            if VarnodeKey::from(prior_out) != VarnodeKey::from(output)
+                || !self.op_is_inside_same_block_forward_cmov_body(block, prior_idx)
+            {
+                return None;
+            }
+        }
+        let (wide_op, wide_out) = wide?;
+        if self.register_key_zero_extends(&VarnodeKey::from(output), &VarnodeKey::from(wide_out))
+            || self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(wide_out, wide_op))
+                .is_none_or(|bound| bound != name)
+        {
+            return None;
+        }
+        let wide_bytes = match self.lookup_expr_source_type(&PreHirExpr::Var(name.to_string())) {
+            NirType::Int { bits, .. } => bits / 8,
+            _ => return None,
+        };
+        let below = u32::try_from(output.offset - wide_out.offset).ok()?;
+        let shift = self.ssa_piece_shift(wide_out.size, below, output.size);
+        if !matches!(wide_bytes, 2 | 4 | 8)
+            || output.size >= wide_bytes
+            || shift + output.size * 8 > wide_bytes * 8
+            || !matches!(
+                self.lookup_expr_source_type(rhs),
+                NirType::Int { .. } | NirType::Bool | NirType::Ptr(_)
+            )
+            || self.guarded_write_observed_only_at_its_own_width(
+                block,
+                op_idx,
+                output,
+                wide_out.offset,
+                wide_out.size,
+            )
+            || self.register_may_hold_float(wide_out)
+        {
+            return None;
+        }
+        Some((wide_bytes, shift))
+    }
+
+    /// Whether `register` belongs to the floating-point file, or any operation
+    /// of the function uses part of it as a floating-point number. A register's
+    /// variable can still be typed as an integer when its writes are lowered
+    /// (a load, a vector operation), so its type alone does not tell.
+    fn register_may_hold_float(&self, register: &Varnode) -> bool {
+        let overlaps = |vn: &Varnode| {
+            !vn.is_constant
+                && vn.space_id == register.space_id
+                && vn.offset < register.offset + u64::from(register.size)
+                && register.offset < vn.offset + u64::from(vn.size)
+        };
+        let namer = self.register_namer();
+        self.sla_hw_name(register.offset, register.size)
+            .is_some_and(|name| self.float_bank_abi().is_float_register(&name))
+            || (namer.float_return_registers().iter().any(overlaps)
+                && !namer.primary_return_registers().iter().any(overlaps))
+            || self
+                .pcode
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .any(|op| {
+                    let (reads_float, writes_float) = match op.opcode {
+                        PcodeOpcode::FloatInt2Float => (false, true),
+                        PcodeOpcode::FloatEqual
+                        | PcodeOpcode::FloatNotEqual
+                        | PcodeOpcode::FloatLess
+                        | PcodeOpcode::FloatLessEqual
+                        | PcodeOpcode::FloatNan
+                        | PcodeOpcode::FloatTrunc => (true, false),
+                        opcode => {
+                            let float = is_float_operation(opcode);
+                            (float, float)
+                        }
+                    };
+                    (reads_float && op.inputs.iter().any(overlaps))
+                        || (writes_float && op.output.as_ref().is_some_and(overlaps))
+                })
+    }
+
     /// Every read of the register after the guarded write at `op_idx` and
-    /// before an unconditional redefinition of the full prior width reads no
-    /// more than the `output.size` bytes the write covers, so the bytes above
-    /// them are never observed. A call, return or branch (an implicit reader),
-    /// or the end of the block without such a redefinition, answers `false`.
+    /// before an unconditional redefinition of the wider storage the write is
+    /// part of (`wide_offset`, `wide_size`) reads no more than the
+    /// `output.size` bytes the write covers, so the bytes around them are never
+    /// observed. A call, return or branch (an implicit reader), or the end of
+    /// the block without such a redefinition, answers `false`.
     fn guarded_write_observed_only_at_its_own_width(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
         output: &Varnode,
-        prior_size: u32,
+        wide_offset: u64,
+        wide_size: u32,
     ) -> bool {
         let overlaps = |vn: &Varnode| {
             !vn.is_constant
                 && vn.space_id == output.space_id
-                && vn.offset < output.offset + u64::from(prior_size)
-                && output.offset < vn.offset + u64::from(vn.size)
+                && vn.offset < wide_offset + u64::from(wide_size)
+                && wide_offset < vn.offset + u64::from(vn.size)
         };
         for (idx, op) in block.ops.iter().enumerate().skip(op_idx + 1) {
             if matches!(
@@ -776,8 +1090,8 @@ impl<'a> PreviewBuilder<'a> {
             }
             if let Some(written) = op.output.as_ref()
                 && overlaps(written)
-                && written.offset == output.offset
-                && written.size >= prior_size
+                && written.offset == wide_offset
+                && written.size >= wide_size
                 && !self.op_is_inside_same_block_forward_cmov_body(block, idx)
             {
                 return true;

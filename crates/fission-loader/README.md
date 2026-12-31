@@ -20,10 +20,16 @@ binds a native tool. Program-wide typed facts belong to `fission-analysis-db`
   isolation. The guarantee applies to cloning, not initial loading or
   mutation of shared data.
 - `loader::pipeline::LoaderPipeline` owns detection and routing:
-  `detect`, `route` (an executable format, a container, or a known
-  unsupported family) and `load_with_options` (`LoadOptions`: an
+  `detect`, `route` (an executable format, a container, a known unsupported
+  family, or a model file) and `load_with_options` (`LoadOptions`: an
   `ExplicitLanguage` for formats whose bytes name no processor, and library
   directories for PE ordinal imports).
+- Model files are never loaded as programs. `fission-model` owns their formats;
+  `route` asks it before any other check and gives way only to a program format
+  with a verified magic or record syntax (or a COFF object that starts like a
+  safetensors header). A load fails with `FissionError::InputIsModel`;
+  `model_format_of_file` and `reject_model_file` give the same answer for a
+  path without reading the whole file.
 - Format loaders under `loader/`: `pe/`, `elf/`, `macho/`, `coff/`, and
   `formats/` (TE, MZ/NE, Intel HEX and Motorola S-record, a.out, OMF, DEX,
   Java class, WebAssembly, UF2 and raw images). `containers/` lists and extracts

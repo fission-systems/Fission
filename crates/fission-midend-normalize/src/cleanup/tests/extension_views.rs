@@ -228,6 +228,47 @@ fn extensions_in_conditions_calls_and_stores_are_canonicalized() {
     );
 }
 
+/// `wide = (dst)G0` through the pass, with `G0` a four-byte symbol when
+/// `sized`, and one the symbol table gives no size for otherwise.
+fn extension_of_a_global(dst: NirType, sized: bool) -> PreHirFunction {
+    use crate::pipeline::{GlobalSymbolContext, NormalizeContext, NormalizeContextGuard};
+    let sizes = sized.then_some((0x4000_u64, 4_u64));
+    let context = NormalizeContext::new(
+        GlobalSymbolContext {
+            names: [(0x4000_u64, "G0".to_string())].into_iter().collect(),
+            sizes: sizes.into_iter().collect(),
+            ..Default::default()
+        },
+        [],
+    );
+    let _guard = NormalizeContextGuard::install(&context);
+    let mut func = assign_wide(vec![], cast(dst, var("G0")));
+    canonicalize_extension_binding_casts(&mut func);
+    func
+}
+
+#[test]
+fn sign_extension_of_a_global_gets_a_signed_view() {
+    // The printer declares `uint G0`, so C would zero-extend `(long long)G0`.
+    assert_eq!(
+        assigned_rhs(&extension_of_a_global(ty(64, true), true)),
+        &cast(ty(64, true), cast(ty(32, true), var("G0")))
+    );
+}
+
+#[test]
+fn zero_extension_or_an_unsized_global_gets_no_view() {
+    assert_eq!(
+        assigned_rhs(&extension_of_a_global(ty(64, false), true)),
+        &cast(ty(64, false), var("G0"))
+    );
+    // Without a size nothing says how wide the extended value is.
+    assert_eq!(
+        assigned_rhs(&extension_of_a_global(ty(64, true), false)),
+        &cast(ty(64, true), var("G0"))
+    );
+}
+
 #[test]
 fn the_normalize_pipeline_keeps_a_sign_extension_of_an_unsigned_parameter() {
     // The whole pipeline, not the pass alone: the extension has to survive

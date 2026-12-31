@@ -28,6 +28,12 @@ pub trait ArgSource {
     /// The next argument-sized slot. Eight bytes on a 64-bit guest; a
     /// narrower type was promoted into one by the caller.
     fn next_word(&mut self, emu: &mut Emulator) -> u64;
+
+    /// The next argument when it is eight bytes wide on every guest: a
+    /// `long long` or a `double`.
+    fn next_wide(&mut self, emu: &mut Emulator) -> u64 {
+        self.next_word(emu)
+    }
 }
 
 /// Arguments passed in the calling convention: `printf(fmt, ...)`.
@@ -69,8 +75,19 @@ impl VaList {
 
 impl ArgSource for VaList {
     fn next_word(&mut self, emu: &mut Emulator) -> u64 {
+        self.next(emu, self.step)
+    }
+
+    /// On a 32-bit guest, two slots. x86 puts no padding before them.
+    fn next_wide(&mut self, emu: &mut Emulator) -> u64 {
+        self.next(emu, 8)
+    }
+}
+
+impl VaList {
+    fn next(&mut self, emu: &mut Emulator, width: u64) -> u64 {
         let space = emu.state.ram_space();
-        let size = self.step as usize;
+        let size = width as usize;
         let value = match emu.state.read_space(space, self.cursor, size) {
             Ok(bytes) if bytes.len() >= size => {
                 let mut word = [0u8; 8];
@@ -79,7 +96,7 @@ impl ArgSource for VaList {
             }
             _ => 0,
         };
-        self.cursor = self.cursor.wrapping_add(self.step);
+        self.cursor = self.cursor.wrapping_add(width);
         value
     }
 }
@@ -125,9 +142,9 @@ pub fn read_wide_c_string(emu: &mut Emulator, address: u64, limit: usize) -> Str
     String::from_utf16_lossy(&units)
 }
 
-/// How wide the integer conversions are.
+/// The length modifier of a conversion.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Length {
+pub(super) enum Length {
     Char,
     Short,
     Int,
@@ -137,6 +154,52 @@ enum Length {
 }
 
 impl Length {
+    /// The modifier at `*at`, which is moved past it. Includes the Microsoft
+    /// spellings a mingw program's format strings are full of.
+    pub(super) fn parse(fmt: &[u8], at: &mut usize) -> Self {
+        for (spelling, length) in [(b"I64", Length::LongLong), (b"I32", Length::Int)] {
+            if fmt[*at..].starts_with(spelling) {
+                *at += spelling.len();
+                return length;
+            }
+        }
+        let mut length = Length::Int;
+        while let Some(&c) = fmt.get(*at) {
+            length = match (c, length) {
+                (b'h', Length::Short) => Length::Char,
+                (b'h', _) => Length::Short,
+                (b'l', Length::Long) => Length::LongLong,
+                (b'l' | b'w', _) => Length::Long,
+                (b'L' | b'q' | b'j', _) => Length::LongLong,
+                (b'z' | b't' | b'I', _) => Length::Size,
+                _ => break,
+            };
+            *at += 1;
+        }
+        length
+    }
+
+    /// The size of the integer this modifier names on the guest.
+    pub(super) fn integer_bytes(self, emu: &Emulator) -> usize {
+        match self {
+            Length::Char => 1,
+            Length::Short => 2,
+            Length::Int => 4,
+            Length::Long if long_is_64bit(emu) => 8,
+            Length::Long => 4,
+            Length::LongLong => 8,
+            Length::Size => usize::from(emu.arch.pointer_size),
+        }
+    }
+
+    /// The next argument of this length, before it is narrowed.
+    fn next(self, emu: &mut Emulator, args: &mut dyn ArgSource) -> u64 {
+        match self {
+            Length::LongLong => args.next_wide(emu),
+            _ => args.next_word(emu),
+        }
+    }
+
     /// A slot narrowed to the declared type, sign-extended where signed.
     /// `long_is_64bit` is the data model, not the pointer size: LP64 (Linux,
     /// macOS) has a 64-bit `long`, LLP64 (Windows) keeps it at 32 bits even
@@ -162,6 +225,16 @@ impl Length {
     }
 }
 
+/// Whether the guest's `long` is 64 bits wide.
+///
+/// Windows is LLP64: `long` stays 32 bits on a 64-bit guest. Reading it as
+/// 64 printed Lua's `math.floor(-2.5)` -- a C89-configured Lua keeps its
+/// integers in a `long` -- as 4294967293. The formatter's own tests run on
+/// an ELF, where `long` really is 64 bits, which is how it went unseen.
+fn long_is_64bit(emu: &Emulator) -> bool {
+    emu.arch.pointer_size == 8 && emu.binary.format != "PE"
+}
+
 struct Spec {
     left: bool,
     plus: bool,
@@ -179,12 +252,7 @@ struct Spec {
 /// that has to answer "how many characters would this have been" gets it from
 /// the whole string, before any truncation it does itself.
 pub fn format_c(emu: &mut Emulator, fmt: &str, args: &mut dyn ArgSource) -> Result<String> {
-    let is_64bit = emu.arch.pointer_size == 8;
-    // Windows is LLP64: `long` stays 32 bits on a 64-bit guest. Reading it as
-    // 64 printed Lua's `math.floor(-2.5)` -- a C89-configured Lua keeps its
-    // integers in a `long` -- as 4294967293. The formatter's own tests run on
-    // an ELF, where `long` really is 64 bits, which is how it went unseen.
-    let long_is_64bit = is_64bit && emu.binary.format != "PE";
+    let long_is_64bit = long_is_64bit(emu);
     let bytes = fmt.as_bytes();
     let mut out = String::new();
     let mut i = 0;
@@ -262,29 +330,7 @@ pub fn format_c(emu: &mut Emulator, fmt: &str, args: &mut dyn ArgSource) -> Resu
             }
         }
 
-        // Length, including the Microsoft spellings a mingw program's format
-        // strings are full of.
-        if bytes[i..].starts_with(b"I64") {
-            spec.length = Length::LongLong;
-            i += 3;
-        } else if bytes[i..].starts_with(b"I32") {
-            spec.length = Length::Int;
-            i += 3;
-        } else {
-            loop {
-                let Some(&c) = bytes.get(i) else { break };
-                spec.length = match (c, spec.length) {
-                    (b'h', Length::Short) => Length::Char,
-                    (b'h', _) => Length::Short,
-                    (b'l', Length::Long) => Length::LongLong,
-                    (b'l' | b'w', _) => Length::Long,
-                    (b'L' | b'q' | b'j', _) => Length::LongLong,
-                    (b'z' | b't' | b'I', _) => Length::Size,
-                    _ => break,
-                };
-                i += 1;
-            }
-        }
+        spec.length = Length::parse(bytes, &mut i);
 
         let Some(&conversion) = bytes.get(i) else {
             out.push_str(&fmt[start..]);
@@ -298,15 +344,21 @@ pub fn format_c(emu: &mut Emulator, fmt: &str, args: &mut dyn ArgSource) -> Resu
                 continue;
             }
             b'd' | b'i' => {
-                let value = spec.length.signed(args.next_word(emu), long_is_64bit);
+                let value = spec
+                    .length
+                    .signed(spec.length.next(emu, args), long_is_64bit);
                 signed_digits(value, &spec)
             }
             b'u' => {
-                let value = spec.length.unsigned(args.next_word(emu), long_is_64bit);
+                let value = spec
+                    .length
+                    .unsigned(spec.length.next(emu, args), long_is_64bit);
                 pad_digits(&value.to_string(), &spec)
             }
             b'o' => {
-                let value = spec.length.unsigned(args.next_word(emu), long_is_64bit);
+                let value = spec
+                    .length
+                    .unsigned(spec.length.next(emu, args), long_is_64bit);
                 let digits = pad_digits(&format!("{value:o}"), &spec);
                 if spec.alt && !digits.starts_with('0') {
                     format!("0{digits}")
@@ -315,7 +367,9 @@ pub fn format_c(emu: &mut Emulator, fmt: &str, args: &mut dyn ArgSource) -> Resu
                 }
             }
             b'x' | b'X' => {
-                let value = spec.length.unsigned(args.next_word(emu), long_is_64bit);
+                let value = spec
+                    .length
+                    .unsigned(spec.length.next(emu, args), long_is_64bit);
                 let digits = if conversion == b'x' {
                     format!("{value:x}")
                 } else {
@@ -361,7 +415,7 @@ pub fn format_c(emu: &mut Emulator, fmt: &str, args: &mut dyn ArgSource) -> Resu
                 }
             }
             b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => {
-                let value = f64::from_bits(args.next_word(emu));
+                let value = f64::from_bits(args.next_wide(emu));
                 floating(value, conversion, &spec)
             }
             b'n' => {

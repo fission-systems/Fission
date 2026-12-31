@@ -212,6 +212,7 @@ pub(crate) struct PreviewBuilder<'a> {
     /// other writes, to be emitted under one variable. See
     /// [`CallArgumentMergePlan`].
     pub(crate) call_argument_merges: CallArgumentMergePlan,
+    pub(crate) pair_returns: PairReturns,
     pub(crate) call_result_bindings: HashMap<LoweringSite, String>,
     /// ABI type selected for each output-less call. Raw p-code models calls as
     /// control transfers, so the result type is carried beside the binding
@@ -469,7 +470,24 @@ pub(crate) struct DispatchState {
     /// Dispatch blocks whose predecessors' terminators are being lowered to
     /// bound the selector; a re-entry for the same block gets no bound.
     pub(crate) bound_probes: HashSet<usize>,
+    /// Predecessors that are no conditional branch and that a guard probe has
+    /// already lowered. Lives as long as `terminator_cache`.
+    pub(crate) lowered_guards: HashSet<usize>,
     pub(crate) active_switch_targets: HashSet<usize>,
+}
+
+/// Whether this function returns in two registers, all of its `return`s
+/// carrying both halves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PairReturns {
+    /// Not looked at yet.
+    #[default]
+    Undecided,
+    Yes,
+    /// The registers say so, but the value of one `return` could not be put
+    /// together: the body mixes both kinds and has to be lowered again.
+    Incomplete,
+    No,
 }
 
 /// The writes of an argument register that meet at an exact call, grouped

@@ -1094,7 +1094,7 @@ impl<'a> LlvmEmitter<'a> {
                     }
                 }
             }
-            HirExpr::Binary { op, lhs, rhs, .. } => self.binary(*op, lhs, rhs),
+            HirExpr::Binary { op, lhs, rhs, ty } => self.binary(*op, lhs, rhs, ty),
             HirExpr::Select {
                 cond,
                 then_expr,
@@ -1171,13 +1171,13 @@ impl<'a> LlvmEmitter<'a> {
         }
     }
 
-    fn binary(&mut self, op: HirBinaryOp, lhs: &HirExpr, rhs: &HirExpr) -> Value {
+    fn binary(&mut self, op: HirBinaryOp, lhs: &HirExpr, rhs: &HirExpr, node: &NirType) -> Value {
         if matches!(op, HirBinaryOp::LogicalAnd | HirBinaryOp::LogicalOr) {
             return self.short_circuit(op == HirBinaryOp::LogicalAnd, lhs, rhs);
         }
         let left = self.expr(lhs);
         let right = self.expr(rhs);
-        match arith(op, left.ty, right.ty) {
+        match arith(op, left.ty, right.ty, node) {
             Arith::Logical => unreachable!("logical handled above"),
             Arith::Compare(ty) => {
                 let left = self.conv(left, ty);
@@ -1243,14 +1243,15 @@ impl<'a> LlvmEmitter<'a> {
                 }
                 self.bool_from_i1(&cond)
             }
-            Arith::PtrStep { ptr, ptr_on_left } => {
+            Arith::PtrStep {
+                ptr,
+                stride,
+                ptr_on_left,
+            } => {
                 let (pointer, count) = if ptr_on_left {
                     (left, right)
                 } else {
                     (right, left)
-                };
-                let Scalar::Ptr { stride } = ptr else {
-                    unreachable!("a pointer step steps a pointer")
                 };
                 self.check_stride(stride);
                 let pointer = self.conv(pointer, ptr);
