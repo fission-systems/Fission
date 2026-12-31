@@ -267,10 +267,13 @@ impl NvmeController {
                 CSTS_CFS
             };
         }
-        // Commands complete in order and nothing is cached, so a shutdown is
-        // done as soon as it is requested.
+        // Commands complete in order, so a shutdown is done as soon as the disk
+        // has written what it holds back.
         self.state.csts &= !CSTS_SHST_COMPLETE;
         if value & CC_SHN != 0 {
+            if self.disk.flush().is_err() {
+                self.fatal();
+            }
             self.state.csts |= CSTS_SHST_COMPLETE;
         }
     }

@@ -1,8 +1,12 @@
 //! ATA PIO, AHCI and NVMe disks.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::{init_pic, machine, pattern, take_irq};
+use fission_emulator::system::bus::IoDevice;
 use fission_emulator::system::devices::{
-    AHCI_DEFAULT_BASE, AtaController, MemoryDisk, NVME_DEFAULT_BASE,
+    AHCI_DEFAULT_BASE, AtaController, BlockBackend, MemoryDisk, NVME_DEFAULT_BASE, NvmeController,
 };
 use fission_emulator::system::machine::PcMachine;
 
@@ -582,6 +586,57 @@ fn nvme_shutdown_and_fatal_status_are_reported() {
     nvme.m.bus.write_phys_u32(NVME + 0x14, 0);
     nvme.m.bus.write_phys_u32(NVME + 0x14, 0x0046_0081);
     assert_eq!(nvme.m.bus.read_phys_u32(CSTS), 0b10);
+}
+
+/// Counts how often the controller asks for its data to be made durable.
+struct CountsFlushes(MemoryDisk, Arc<AtomicUsize>);
+
+impl BlockBackend for CountsFlushes {
+    fn sector_count(&self) -> u64 {
+        self.0.sector_count()
+    }
+
+    fn read_sectors(&self, lba: u64, buf: &mut [u8]) -> Result<(), &'static str> {
+        self.0.read_sectors(lba, buf)
+    }
+
+    fn write_sectors(&mut self, lba: u64, data: &[u8]) -> Result<(), &'static str> {
+        self.0.write_sectors(lba, data)
+    }
+
+    fn flush(&mut self) -> Result<(), &'static str> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[test]
+fn nvme_cc_shn_flushes_and_sets_csts_shst_complete() {
+    const CC: u64 = 0x14;
+    const STATUS: u64 = 0x1C;
+    let flushes = Arc::new(AtomicUsize::new(0));
+    let disk = CountsFlushes(MemoryDisk::new(32), flushes.clone());
+    let mut nvme = NvmeController::new(Box::new(disk), 11);
+    nvme.mmio_write(0x24, 4, 0x0007_0007);
+    nvme.mmio_write(CC, 4, 1);
+    assert_eq!(nvme.mmio_read(STATUS, 4), 1);
+    assert_eq!(flushes.load(Ordering::Relaxed), 0);
+
+    // Normal shutdown notification (SHN = 0b01).
+    nvme.mmio_write(CC, 4, 1 | (1 << 14));
+    assert_eq!((nvme.mmio_read(STATUS, 4) >> 2) & 0x03, 0x02);
+    assert_eq!(flushes.load(Ordering::Relaxed), 1);
+
+    // Disabling and then enabling again clears SHST.
+    nvme.mmio_write(CC, 4, 0);
+    assert_eq!(nvme.mmio_read(STATUS, 4), 0);
+    nvme.mmio_write(CC, 4, 1);
+    assert_eq!(nvme.mmio_read(STATUS, 4), 1);
+
+    // Abrupt shutdown notification (SHN = 0b10) also completes.
+    nvme.mmio_write(CC, 4, 1 | (2 << 14));
+    assert_eq!((nvme.mmio_read(STATUS, 4) >> 2) & 0x03, 0x02);
+    assert_eq!(flushes.load(Ordering::Relaxed), 2);
 }
 
 #[test]

@@ -1695,3 +1695,93 @@ fn merge_select_reuses_materialized_self_update_binding_instead_of_reapplying() 
         "merge select must not reapply already-materialized self-update `-1`: {rendered}"
     );
 }
+
+/// Two arms that write `r0` and a join that reads it with `reads`, after an
+/// entry block that reads the low half of it, which cuts it in two for SSA.
+fn join_of_two_writes(arms: [PcodeOp; 2], reads: Vec<Varnode>) -> PcodeFunction {
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntZExt,
+                Some(register(0x18, 8)),
+                vec![register(0x0, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::CBranch,
+                None,
+                vec![constant(0x1020), register(0x20, 1)],
+            ),
+        ],
+    );
+    entry.successors = vec![1, 2];
+    let [first, second] = arms;
+    let mut taken = block_at(
+        0x1010,
+        1,
+        vec![
+            first,
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+        ],
+    );
+    taken.successors = vec![3];
+    let mut other = block_at(0x1020, 2, vec![second]);
+    other.successors = vec![3];
+    let mut ops = Vec::new();
+    for (index, read) in (5..).zip(reads) {
+        let output = register(0x100 + 8 * u64::from(index), 8);
+        ops.push(op(index, PcodeOpcode::IntZExt, Some(output), vec![read]));
+    }
+    ops.push(op(9, PcodeOpcode::Return, None, vec![register(0x128, 8)]));
+    let join = block_at(0x1030, 3, ops);
+    pcode_function(vec![entry, taken, other, join])
+}
+
+/// The width of the variable that each phi of `r0` at the join gets, low half
+/// first.
+fn merged_widths(pcode: &PcodeFunction) -> Vec<Option<u32>> {
+    let options = test_options();
+    let builder = PreviewBuilder::new(pcode, &options, None);
+    let mut phis = builder.scalar_ssa.phis.get(&3).cloned().unwrap_or_default();
+    phis.retain(|phi| phi.storage.offset < 8);
+    phis.sort_by_key(|phi| phi.storage.offset);
+    phis.iter()
+        .map(|phi| {
+            builder
+                .varnode_merged_for_reads_in_block(3, phi)
+                .filter(|merged| {
+                    let mut arms = phi.operands.iter();
+                    arms.all(|arm| builder.definition_ends_low_with(arm.value, merged))
+                })
+                .map(|merged| merged.size)
+        })
+        .collect()
+}
+
+fn write(seq: u32, output: Varnode, value: i64) -> PcodeOp {
+    let value = Varnode::constant(value, output.size);
+    op(seq, PcodeOpcode::Copy, Some(output), vec![value])
+}
+
+#[test]
+fn a_merge_holds_all_that_the_join_reads_of_a_register() {
+    let whole = register(0x0, 8);
+    let low = register(0x0, 4);
+    let whole_writes = || [write(2, whole.clone(), -9), write(4, whole.clone(), 7)];
+
+    let wide = join_of_two_writes(whole_writes(), vec![whole.clone()]);
+    assert_eq!(merged_widths(&wide), [Some(8), Some(8)]);
+    let both = join_of_two_writes(whole_writes(), vec![low.clone(), whole.clone()]);
+    assert_eq!(merged_widths(&both), [Some(8), Some(8)]);
+    // The high half reaches the join and nothing in it reads that.
+    let narrow = join_of_two_writes(whole_writes(), vec![low.clone()]);
+    assert_eq!(merged_widths(&narrow), [Some(4), None]);
+    // One arm leaves the high half as it was, so no select of the two writes
+    // is the register, and neither is the low half zero-extended.
+    let partial = [write(2, whole.clone(), -9), write(4, low, 7)];
+    let mixed = join_of_two_writes(partial, vec![whole]);
+    assert_eq!(merged_widths(&mixed), [None, None]);
+}

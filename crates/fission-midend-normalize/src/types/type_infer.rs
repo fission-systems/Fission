@@ -1469,6 +1469,30 @@ mod tests {
         ));
     }
 
+    /// `struct { long a; long b; } f() { return {x, 0}; }`: the fold of its zero
+    /// half left a widened `x`, which made the type one of `rax` alone.
+    #[test]
+    fn a_return_in_two_registers_keeps_its_zero_half() {
+        let int = |bits, signed| NirType::Int { bits, signed };
+        let cast = |ty, expr| PreHirExpr::Cast {
+            ty,
+            expr: Box::new(expr),
+        };
+        let value = cast(int(64, false), PreHirExpr::Var("param_1".to_owned()));
+        let pair = PreHirStmt::Return(Some(cast(int(128, false), value)), Default::default());
+        let mut func = PreHirFunction {
+            name: "test".to_owned(),
+            params: vec![make_param("param_1", int(64, true))],
+            return_type: int(128, false),
+            body: vec![pair.clone()],
+            ..Default::default()
+        };
+
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, int(128, false));
+        assert_eq!(func.body, vec![pair]);
+    }
+
     #[test]
     fn strips_zero_extended_return_cast_when_return_width_is_already_narrow() {
         let u32_ty = NirType::Int {
