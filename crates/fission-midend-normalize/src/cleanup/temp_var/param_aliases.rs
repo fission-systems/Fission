@@ -17,6 +17,9 @@ use crate::prelude::*;
 /// position without passing its new one, and would lose the definition) and
 /// no write of the parameter (the copy would read the parameter's earlier
 /// value).
+///
+/// A parameter is never such a `v`: a read above its assignment is no use
+/// before the definition, it reads what the caller passed.
 pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) -> bool {
     let mut assignments = HashMap::default();
     count_assignments(stmts, &mut assignments);
@@ -320,6 +323,28 @@ mod tests {
         ];
         assert!(hoist_param_alias_copies_before_first_use(&mut body));
         assert_eq!(body[0], assign("alias", var("param_1")));
+    }
+
+    /// `v = b + 1; b = a; return v;`: `v` is computed from the value `b` was
+    /// passed.
+    #[test]
+    fn an_assignment_of_a_parameter_stays_below_a_read_of_what_was_passed() {
+        let mut stmts = vec![
+            assign(
+                "v",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(var("param_2")),
+                    rhs: Box::new(PreHirExpr::Const(1, int())),
+                    ty: int(),
+                },
+            ),
+            assign("param_2", var("param_1")),
+            ret("v"),
+        ];
+        let before = stmts.clone();
+        assert!(!hoist_param_alias_copies_before_first_use(&mut stmts));
+        assert_eq!(stmts, before);
     }
 
     /// musl `memchr`: the copy sits at a label a loop jumps to, after the loop

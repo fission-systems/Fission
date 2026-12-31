@@ -1785,3 +1785,113 @@ fn a_merge_holds_all_that_the_join_reads_of_a_register() {
     let mixed = join_of_two_writes(partial, vec![whole]);
     assert_eq!(merged_widths(&mixed), [None, None]);
 }
+
+/// `if (c) r0 = r1 + 1; else r0 = <second>;`, the two arms being blocks 1 and 2.
+fn diamond_writing_r0(second: Varnode) -> PcodeFunction {
+    let r0 = register(0x0, 8);
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x1020), register(0x20, 1)],
+        )],
+    );
+    b0.successors = vec![1, 2];
+    let mut b1 = block_at(
+        0x1010,
+        1,
+        vec![
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(r0.clone()),
+                vec![register(0x8, 8), constant(1)],
+            ),
+            op(2, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+        ],
+    );
+    b1.successors = vec![3];
+    let mut b2 = block_at(
+        0x1020,
+        2,
+        vec![op(3, PcodeOpcode::Copy, Some(r0.clone()), vec![second])],
+    );
+    b2.successors = vec![3];
+    let b3 = block_at(0x1030, 3, vec![op(4, PcodeOpcode::Return, None, vec![r0])]);
+    pcode_function(vec![b0, b1, b2, b3])
+}
+
+/// Arms share a variable once their last writes of the merged register are
+/// known to go to one, and share none once one of them is lowered without.
+#[test]
+fn arms_share_the_variable_both_of_them_assign() {
+    let r0 = register(0x0, 8);
+    let arms = [1, 2];
+    let options = test_options();
+    let pcode = diamond_writing_r0(register(0x10, 8));
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let write = |arm: usize| MaterializedVarnodeKey::new(&r0, &pcode.blocks[arm].ops[0]);
+    assert_eq!(
+        builder.arms_share_a_variable(&r0, arms),
+        None,
+        "an arm that is not lowered yet takes the name of the merge"
+    );
+    builder
+        .materialized_vns
+        .insert(write(1), "first".to_string());
+    assert_eq!(builder.arms_share_a_variable(&r0, arms), None);
+    builder
+        .materialized_vns
+        .insert(write(2), "first".to_string());
+    assert_eq!(builder.arms_share_a_variable(&r0, arms), Some(true));
+    builder
+        .materialized_vns
+        .insert(write(2), "second".to_string());
+    assert_eq!(builder.arms_share_a_variable(&r0, arms), Some(false));
+    builder.materialized_vns.remove(&write(2));
+    builder
+        .lowered_block_stmts_cache
+        .insert(2, std::rc::Rc::new(Vec::new()));
+    assert_eq!(builder.arms_share_a_variable(&r0, arms), Some(false));
+}
+
+/// A read of the merge makes a zero of one arm the initial value of the
+/// variable the other arm assigns.
+#[test]
+fn an_arm_that_leaves_a_zero_needs_no_variable_of_its_own() {
+    let r0 = register(0x0, 8);
+    let options = test_options();
+    let pcode = diamond_writing_r0(constant(0));
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&r0, &pcode.blocks[1].ops[0]),
+        "first".to_string(),
+    );
+    builder
+        .lowered_block_stmts_cache
+        .insert(2, std::rc::Rc::new(Vec::new()));
+    assert_eq!(builder.arms_share_a_variable(&r0, [1, 2]), None);
+}
+
+/// What a merge leaves in a register is observed where it reaches the caller,
+/// not where another register only takes a copy nothing reads.
+#[test]
+fn a_merged_value_that_is_only_copied_on_is_not_observed() {
+    let r0 = register(0x0, 8);
+    let options = test_options();
+    let mut pcode = diamond_writing_r0(register(0x10, 8));
+    let flag = register(0x62, 1);
+    let copy = op(
+        5,
+        PcodeOpcode::Copy,
+        Some(register(0x68, 1)),
+        vec![flag.clone()],
+    );
+    pcode.blocks[3].ops.insert(0, copy);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(builder.is_observed_from_block_head(3, &r0));
+    assert!(!builder.is_observed_from_block_head(3, &flag));
+}

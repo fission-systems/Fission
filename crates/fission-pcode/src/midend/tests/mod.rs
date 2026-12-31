@@ -71,6 +71,7 @@ mod type_overlay;
 mod typed_output;
 mod unique_x86_regs;
 mod unrolled_remainder_loop;
+mod updated_parameter_at_merge;
 mod userop_classes;
 mod value_userop_loop;
 mod work_budget;
