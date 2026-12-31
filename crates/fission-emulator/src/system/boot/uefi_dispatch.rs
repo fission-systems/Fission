@@ -1176,8 +1176,9 @@ pub fn install_simple_fs_protocol(
     Ok(())
 }
 
-/// Install an `EFI_LOADED_IMAGE_PROTOCOL` struct (80B) in guest RAM and register
-/// it under `EFI_LOADED_IMAGE_GUID` so `HandleProtocol(ImageHandle, ...)` succeeds.
+/// Install an `EFI_LOADED_IMAGE_PROTOCOL` struct (80B) plus an End-of-Hardware
+/// `EFI_DEVICE_PATH_PROTOCOL` node (`[0x7F, 0xFF, 0x04, 0x00]`) at `table_addr + 0x60`,
+/// wiring `DeviceHandle = 1` and `FilePath = dp_addr` per UEFI 2.70 §9.1.
 pub fn install_loaded_image_protocol(
     fw: &mut UefiFirmware,
     bus: &mut SystemBus,
@@ -1186,9 +1187,19 @@ pub fn install_loaded_image_protocol(
     image_base: u64,
     image_size: u64,
 ) -> Result<u64, BusError> {
+    let dp_addr = table_addr + 0x60;
+    // End of Hardware Device Path (Type 0x7F, SubType 0xFF, Length 4).
+    bus.load_phys_bytes(dp_addr, &[0x7F, 0xFF, 0x04, 0x00])?;
+    fw.register_protocol(
+        crate::system::boot::uefi_services::EFI_DEVICE_PATH_GUID,
+        dp_addr,
+    );
+
     let mut li = [0u8; 80];
     li[0x00..0x04].copy_from_slice(&0x1000u32.to_le_bytes()); // EFI_LOADED_IMAGE_PROTOCOL_REVISION
     li[0x10..0x18].copy_from_slice(&system_table.to_le_bytes());
+    li[0x18..0x20].copy_from_slice(&1u64.to_le_bytes()); // DeviceHandle
+    li[0x20..0x28].copy_from_slice(&dp_addr.to_le_bytes()); // FilePath
     li[0x40..0x48].copy_from_slice(&image_base.to_le_bytes());
     li[0x48..0x50].copy_from_slice(&image_size.to_le_bytes());
     bus.load_phys_bytes(table_addr, &li)?;
@@ -1377,8 +1388,37 @@ mod tests {
             EFI_SUCCESS
         );
         assert_eq!(bus.read_phys_u64(out_ptr), li_addr);
+        assert_eq!(bus.read_phys_u64(li_addr + 0x18), 1);
+        let fp_addr = bus.read_phys_u64(li_addr + 0x20);
+        assert_eq!(fp_addr, li_addr + 0x60);
         assert_eq!(bus.read_phys_u64(li_addr + 0x40), 0x10_0000);
         assert_eq!(bus.read_phys_u64(li_addr + 0x48), 0x5000);
+
+        // HandleProtocol resolves EFI_DEVICE_PATH_PROTOCOL_GUID on DeviceHandle=1.
+        let dp_guid_addr = 0x12_0120;
+        bus.write_phys_bytes(
+            dp_guid_addr,
+            &crate::system::boot::uefi_services::EFI_DEVICE_PATH_GUID,
+        )
+        .unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(hp_fn).unwrap(),
+                1,
+                dp_guid_addr,
+                out_ptr,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let dp_ptr = bus.read_phys_u64(out_ptr);
+        assert_eq!(dp_ptr, fp_addr);
+        let mut node = [0u8; 4];
+        bus.read_phys_bytes(dp_ptr, &mut node).unwrap();
+        assert_eq!(node, [0x7F, 0xFF, 0x04, 0x00]);
 
         // SetMem + overlapping CopyMem.
         let set_fn = bus.read_phys_u64(env.boot_services + 0x168);
