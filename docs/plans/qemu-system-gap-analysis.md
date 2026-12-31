@@ -53,7 +53,7 @@ Done by hand on 2026-12-31 on commit 29237ec0f, after those pull requests were m
 - Compiled code against the interpreter on random programs: no difference in 33,794 on Linux x86-64, 40,069 on macOS AArch64 and 29,336 on Windows x86-64.
 - Three test guests against `qemu-system-x86_64`: a UEFI application of about 225 checks (with OVMF), a kernel in a bzImage of about 160, and a Multiboot kernel. The differences are repaired or in this document.
 - Corrupted images, about 290,000 over all formats, and 21.7 million random programs with many prefixes: no panic and no hang.
-- Memtest86+ 7.20, from the bzImage loader, drew its interface on the serial console. As a UEFI application it stopped because the graphics protocol had no `QueryMode`, which it has now; that has not been run again. The kernels of Alpine Linux (6.12) and Tiny Core Linux printed nothing in 590 seconds.
+- Memtest86+ 7.20, from the bzImage loader, drew its interface on the serial console. As a UEFI application it gave up with "No suitable screen resolution found", because the graphics protocol had no `QueryMode`; with the repair it reports no error and, after 14 calls of the firmware, runs on without another one until the limit of 150 million instructions. What it draws was not looked at. The kernels of Alpine Linux (6.12) and Tiny Core Linux printed nothing in 590 seconds.
 
 Never done: a boot to user space; a run of a firmware image; a coverage-guided fuzzing campaign.
 
