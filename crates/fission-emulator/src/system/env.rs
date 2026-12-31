@@ -110,6 +110,36 @@ fn write_rdtscp_regs(emu: &mut Emulator, tsc: u64, tsc_aux: u64) {
     }
 }
 
+fn load_task_register(m: &mut PcMachine, sel: u16) {
+    let is_64 = m.cpu.mode() == crate::system::x86::X86Mode::Long64;
+    let desc_len = if is_64 { 16usize } else { 8usize };
+    let idx = u64::from(sel & !7);
+    let gdt_base = m.cpu.gdtr.base;
+    let rf = m.current_rflags;
+    if idx + (desc_len as u64 - 1) <= u64::from(m.cpu.gdtr.limit)
+        && let Some(entry_addr) = gdt_base.checked_add(idx)
+    {
+        let prev_pf = m.last_page_fault;
+        let mut raw = [0u8; 16];
+        let ok = m
+            .read_virt_bytes(entry_addr, &mut raw[..desc_len], rf)
+            .is_ok();
+        // Peeking the TSS descriptor must never clobber an unrelated `#PF`.
+        m.last_page_fault = prev_pf;
+        if ok {
+            let lo = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+            let mut seg = crate::system::x86::SegmentDescriptor::parse_entry(lo).into_cache(sel);
+            if is_64 {
+                let hi = u64::from_le_bytes(raw[8..16].try_into().unwrap());
+                seg.base |= hi << 32;
+            }
+            m.cpu.tr = seg;
+            return;
+        }
+    }
+    m.cpu.tr.selector = sel;
+}
+
 fn encode_descriptor_table(
     dt: crate::system::x86::DescriptorTableReg,
     is_64: bool,
@@ -711,27 +741,7 @@ impl OsEnvironment for SystemEnv {
                 if input_vals.is_empty() {
                     emu.callother_result = u64::from(m.cpu.tr.selector);
                 } else {
-                    let sel = arg(0) as u16;
-                    let idx = u64::from(sel & !7);
-                    let gdt_base = m.cpu.gdtr.base;
-                    let rf = m.current_rflags;
-                    if idx + 15 <= u64::from(m.cpu.gdtr.limit)
-                        && let Some(entry_addr) = gdt_base.checked_add(idx)
-                    {
-                        let mut raw = [0u8; 16];
-                        if m.read_virt_bytes(entry_addr, &mut raw, rf).is_ok() {
-                            let lo = u64::from_le_bytes(raw[0..8].try_into().unwrap());
-                            let hi = u64::from_le_bytes(raw[8..16].try_into().unwrap());
-                            let mut seg = crate::system::x86::SegmentDescriptor::parse_entry(lo)
-                                .into_cache(sel);
-                            seg.base |= hi << 32;
-                            m.cpu.tr = seg;
-                        } else {
-                            m.cpu.tr.selector = sel;
-                        }
-                    } else {
-                        m.cpu.tr.selector = sel;
-                    }
+                    load_task_register(&mut m, arg(0) as u16);
                 }
                 Ok(HleResult::Continue)
             }
@@ -1389,5 +1399,54 @@ mod tests {
         assert_eq!(t2 >> 32, 0, "RDTSCP must zero RAX[63:32]");
         assert_eq!(hi, 0, "RDTSCP must zero EDX/RDX");
         assert_eq!(aux, 0x1234, "RDTSCP must write zero-extended IA32_TSC_AUX");
+    }
+
+    #[test]
+    fn prot32_ltr_loads_eight_byte_tss_without_reading_next_descriptor() {
+        let mut m = PcMachine::new(0x0040_0000).unwrap();
+        m.cpu.cr0 = cr0::PE | cr0::ET;
+        m.cpu.msrs.efer = 0;
+        m.cpu.cs = crate::system::x86::SegmentCache {
+            selector: 0x08,
+            base: 0,
+            limit: 0xFFFF_FFFF,
+            access: 0xC09A,
+        };
+        let gdt = 0x5000u64;
+        let tss_base = 0x0012_3456u64;
+        // 8-byte 32-bit available TSS descriptor (type 0x89, limit 0x67).
+        let tss_lo = 0x0067u64
+            | ((tss_base & 0x00FF_FFFF) << 16)
+            | (0x89u64 << 40)
+            | (((tss_base >> 24) & 0xFF) << 56);
+        m.bus.write_phys_u64(gdt + 0x10, tss_lo);
+        // Poison following GDT slot with non-zero bytes (must be ignored in 32-bit mode).
+        m.bus.write_phys_u64(gdt + 0x18, 0x0000_0000_DEAD_BEEF);
+
+        // Case 1: TSS is the last entry in GDT (limit = 0x17).
+        m.cpu.gdtr = crate::system::x86::DescriptorTableReg {
+            base: gdt,
+            limit: 0x17,
+        };
+        load_task_register(&mut m, 0x10);
+        assert_eq!(m.cpu.tr.selector, 0x10);
+        assert_eq!(m.cpu.tr.base, tss_base);
+        assert_eq!(m.cpu.tr.limit, 0x67);
+
+        // Case 2: TSS has a following entry in GDT (limit = 0x1F) — base must stay 32-bit.
+        m.cpu.gdtr.limit = 0x1F;
+        m.cpu.tr.base = 0;
+        load_task_register(&mut m, 0x10);
+        assert_eq!(m.cpu.tr.base, tss_base);
+
+        // Case 3: In 64-bit Long Mode, 16-byte TSS descriptor incorporates upper 32 bits.
+        m.cpu = crate::system::x86::X86SystemState::long_mode_flat(0);
+        m.cpu.cr0 &= !cr0::PG;
+        m.cpu.gdtr = crate::system::x86::DescriptorTableReg {
+            base: gdt,
+            limit: 0x1F,
+        };
+        load_task_register(&mut m, 0x10);
+        assert_eq!(m.cpu.tr.base, 0xDEAD_BEEF_0012_3456);
     }
 }
