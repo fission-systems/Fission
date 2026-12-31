@@ -8,12 +8,13 @@ use fission_compiler::{
     ArtifactKind, Compiler, DEFAULT_STEP_BUDGET, ExecOutcome, InterpreterBackend, NativeBackend,
     ScalarType, SemanticContract, compile_c_to_ir, execute_pcode, find_clang,
 };
+use fission_sleigh::runtime::RuntimeSleighFrontend;
 
-use crate::common::{CONTROL_CASES, CONTROL_CORPUS};
+use crate::common::{CONTROL_CASES, CONTROL_CORPUS, large_frame_program};
 use crate::image::{Image, Isa, Machine, u32_at};
 use crate::property::Rng;
 
-fn object(source: &str, isa: Isa) -> Vec<u8> {
+pub(crate) fn object(source: &str, isa: Isa) -> Vec<u8> {
     Compiler::new()
         .emit(ArtifactKind::ObjectFile)
         .target(isa.target())
@@ -251,21 +252,7 @@ fn native_multiply_and_divide_match_rust_at_boundary_operands() {
 /// arguments read across a large frame.
 #[test]
 fn native_code_handles_large_frames_long_branches_and_stack_arguments() {
-    let mut source = String::from(
-        "int64_t big(int64_t a, int b, int c, int d, int e, int f, int g, int h, int i, int64_t j, int8_t k, uint16_t l) {\n\
-         int64_t pad[5000]; pad[0] = a; pad[4999] = j; int64_t acc = 0;\n\
-         if (b != 0) {\n",
-    );
-    let mut expected: i64 = 0;
-    for n in 0..1200 {
-        source.push_str(&format!("acc += pad[0] * {n};\n"));
-        expected += 3 * n;
-    }
-    source.push_str(
-        "}\nreturn acc + pad[4999] * 1000 + k * 100000 + l + c + d + e + f + g + h + i;\n}\n\
-         int64_t outer(int64_t a) { return big(a, 1, 2, 3, 4, 5, 6, 7, 8, 9, -2, 65535); }\n",
-    );
-    expected += 9 * 1000 - 200_000 + 65_535 + (2..=8).sum::<i64>();
+    let (source, expected) = large_frame_program(1200);
     for isa in Isa::ALL {
         let mut machine = machine(&source, isa);
         let got = machine.call("outer", &[3]).map_err(|s| s.detail);
@@ -434,4 +421,97 @@ fn find_lld() -> Option<std::path::PathBuf> {
                 .output()
                 .is_ok_and(|out| out.status.success())
         })
+}
+
+fn find_llvm_objdump() -> Option<std::path::PathBuf> {
+    ["llvm-objdump", "/opt/homebrew/opt/llvm/bin/llvm-objdump"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|path| {
+            Command::new(path)
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        })
+}
+
+/// `(address, mnemonic)` of each instruction `llvm-objdump` reads in `.text`.
+fn objdump(tool: &std::path::Path, object: &std::path::Path, isa: Isa) -> Vec<(u64, String)> {
+    let mut command = Command::new(tool);
+    command.args(["-d", "--no-show-raw-insn"]);
+    if isa == Isa::Riscv64 {
+        command.args(["-M", "no-aliases"]);
+    }
+    let out = command.arg(object).output().expect("run llvm-objdump");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .expect("utf-8")
+        .lines()
+        .filter_map(|line| {
+            let (address, rest) = line.trim_start().split_once(':')?;
+            let address = u64::from_str_radix(address, 16).ok()?;
+            Some((address, rest.split_whitespace().next()?.to_string()))
+        })
+        .collect()
+}
+
+/// Names SLEIGH gives an encoding that `llvm-objdump` prints under another.
+const OTHER_NAMES: [(&str, &str); 9] = [
+    // RISC-V pseudo-instructions, which `no-aliases` prints as the base form.
+    ("nop", "addi"),
+    ("mv", "addi"),
+    ("li", "addi"),
+    ("j", "jal"),
+    ("jr", "jalr"),
+    ("ret", "jalr"),
+    ("not", "xori"),
+    ("neg", "sub"),
+    ("sext.w", "addiw"),
+];
+
+/// A second decoder reads every word the backends emit as the instruction
+/// SLEIGH reads it as.
+#[test]
+fn llvm_objdump_reads_every_emitted_instruction() {
+    let Some(tool) = find_llvm_objdump() else {
+        eprintln!("skipping the objdump differential: llvm-objdump not found");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("fission-native-objdump-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    for isa in Isa::ALL {
+        let language = match isa {
+            Isa::Riscv64 => "RISCV:LE:64:default",
+            Isa::Aarch64 => "AARCH64:LE:64:v8A",
+        };
+        let sleigh = RuntimeSleighFrontend::new_for_language(language).expect("frontend");
+        let bytes = object(CONTROL_CORPUS, isa);
+        let path = dir.join(format!("{}.o", isa.target()));
+        std::fs::write(&path, &bytes).expect("write object");
+        let theirs = objdump(&tool, &path, isa);
+        let text = Image::text_of_object(&bytes);
+        assert_eq!(theirs.len(), text.len() / 4, "{}", isa.target());
+
+        let mut differ = std::collections::BTreeMap::new();
+        for (address, theirs) in theirs {
+            let offset = address as usize;
+            let ours = sleigh
+                .decode_single_no_pcode(&text[offset..offset + 4], address, None)
+                .unwrap_or_else(|e| panic!("{} at {address:#x}: {e}", isa.target()))
+                .mnemonic;
+            if ours != theirs && !OTHER_NAMES.contains(&(ours.as_str(), theirs.as_str())) {
+                differ.entry((ours, theirs)).or_insert(address);
+            }
+        }
+        assert!(
+            differ.is_empty(),
+            "{}: (SLEIGH, objdump) names and where first: {differ:x?}",
+            isa.target()
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

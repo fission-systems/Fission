@@ -100,6 +100,15 @@ DECODE_DIFF = (
     "crates/fission-sleigh/", ".github/actions/setup-decode-oracles/",
     ".github/workflows/decode-differential.yml",
 )
+# What the instruction-template proof reads: the SLEIGH decoder, the encoder's
+# search and the specs, the compiler that builds the specs, the native
+# backend's forms and tables, the pinned assembler they are compared with and
+# the proof's own definition.
+TEMPLATE_PROOF = (
+    "crates/fission-sleigh/", "crates/fission-slacomp/",
+    "crates/fission-compiler/src/backend/native/", ".github/actions/setup-decode-oracles/",
+    ".config/nextest.toml", ".github/workflows/ci.yml",
+)
 # What the QEMU differential checks: the SLEIGH lift and the p-code interpreter,
 # like the native differential, on ISAs no runner executes.
 QEMU_DIFF = NATIVE_DIFF[:-2] + (
@@ -340,6 +349,7 @@ def classify_facts(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "native_diff_match": any(path.startswith(NATIVE_DIFF) for path in paths),
         "decode_diff_match": any(path.startswith(DECODE_DIFF) for path in paths),
         "qemu_diff_match": any(path.startswith(QEMU_DIFF) for path in paths),
+        "template_proof_match": any(path.startswith(TEMPLATE_PROOF) for path in paths),
         "loader_fixtures": loader_fixtures,
         "decomp_corpus": decomp_corpus,
         "verify_gate": verify_gate,

@@ -30,7 +30,9 @@ mod root_bindings;
 pub(crate) use constructor_trace::{constructor_trace, leaf_patterns, ConstructorIndex};
 mod context;
 mod display;
+pub(crate) mod encode;
 mod feature_audit;
+mod forced;
 mod handles;
 mod runtime_index;
 mod selection;
@@ -55,12 +57,16 @@ pub(crate) fn precompute_walk_facts(compiled: &CompiledFrontend) {
     }
 }
 mod walker;
+mod witness;
 
 pub use feature_audit::{audit_sla_template_features, SlaTemplateFeatureAudit};
 pub use template_eval::{FlowEmitOptions, RuntimeFlowOverride};
+pub(crate) use witness::witness;
+pub use witness::{Base, Witness};
 
 use context::*;
 use display::*;
+use forced::*;
 use handles::*;
 use runtime_index::*;
 use selection::*;

@@ -6,9 +6,16 @@
 
 mod aarch64;
 mod asm;
+mod declared;
 mod elf;
+#[cfg(test)]
+mod forms;
 mod lower;
 mod riscv64;
+mod tables;
+mod target;
+#[cfg(test)]
+mod template_gates;
 
 use crate::diagnostic::{CompilerError, Diagnostic, Span};
 use crate::semantic_ir::SemanticModule;
@@ -42,8 +49,8 @@ pub fn emit_native_object(
     target: NativeTarget,
 ) -> Result<Vec<u8>, CompilerError> {
     let object = match target {
-        NativeTarget::Riscv64 => lower::assemble(module, riscv64::Riscv64::default()),
-        NativeTarget::Aarch64 => lower::assemble(module, aarch64::Aarch64::default()),
+        NativeTarget::Riscv64 => lower::assemble(module, riscv64::Riscv64::new()),
+        NativeTarget::Aarch64 => lower::assemble(module, aarch64::Aarch64::new()),
     }?;
     Ok(object.write())
 }
