@@ -23,7 +23,8 @@
 //!   run, and a timer on such an event, or on one in a group, is refused;
 //! - writing, deleting and describing files (`GetInfo`), and directories other
 //!   than the root; authenticated variables;
-//! - console and graphics modes: there is one of each and it cannot be set.
+//! - console modes, and `Blt` of the graphics protocol. There is one graphics
+//!   mode, which can be described and set.
 //!
 //! There is one handle, [`EFI_HANDLE`], no device paths and no watchdog. After
 //! `ExitBootServices` only the runtime services answer. A call that has no

@@ -15,6 +15,7 @@ use crate::system::boot::memory_map::{
 use crate::system::boot::uefi_events::{
     EFI_EVENT_GROUP_EXIT_BOOT_SERVICES, EventError, Events, TPL_APPLICATION,
 };
+use crate::system::boot::uefi_tables::GopMode;
 use crate::system::boot::uefi_virtual_map::VirtualMap;
 use crate::system::devices::BlockBackend;
 use crate::system::devices::ata::SECTOR_SIZE;
@@ -67,6 +68,7 @@ pub mod variable_attribute {
     pub const BOOTSERVICE_ACCESS: u32 = 0x02;
     pub const RUNTIME_ACCESS: u32 = 0x04;
     pub const APPEND_WRITE: u32 = 0x40;
+    pub(super) const ACCESS: u32 = BOOTSERVICE_ACCESS | RUNTIME_ACCESS;
 }
 
 /// What `QueryVariableInfo` reports and `SetVariable` enforces, in bytes. A
@@ -113,6 +115,8 @@ pub struct UefiFirmware {
     /// Physical addresses of the tables a runtime caller uses.
     pub(super) system_table: u64,
     pub(super) runtime_services: u64,
+    /// The one mode of the graphics output protocol.
+    pub(super) graphics: Option<GopMode>,
     monotonic_count: u64,
     tpl: u64,
     protocols: BTreeMap<[u8; 16], u64>,
@@ -133,6 +137,7 @@ impl UefiFirmware {
             virtual_map: None,
             system_table: 0,
             runtime_services: 0,
+            graphics: None,
             monotonic_count: 0,
             tpl: TPL_APPLICATION,
             protocols: BTreeMap::new(),
@@ -483,6 +488,26 @@ impl UefiFirmware {
             .sum()
     }
 
+    /// `QueryVariableInfo`: whether variables can have `attributes`.
+    pub(super) fn check_variable_attributes(&self, attributes: u32) -> Result<(), u64> {
+        use variable_attribute::*;
+        if attributes & !(NON_VOLATILE | ACCESS | APPEND_WRITE) != 0 {
+            return Err(EFI_UNSUPPORTED);
+        }
+        // Runtime access includes boot access, and at runtime nothing else is
+        // left.
+        let accessible = match attributes & ACCESS {
+            ACCESS => true,
+            BOOTSERVICE_ACCESS => self.boot_services_active,
+            _ => false,
+        };
+        if accessible {
+            Ok(())
+        } else {
+            Err(EFI_INVALID_PARAMETER)
+        }
+    }
+
     /// `SetVariable` (UEFI 2.70 §8.2). Authenticated variables and hardware
     /// error records are not supported.
     pub fn set_variable(
@@ -492,8 +517,7 @@ impl UefiFirmware {
         attributes: u32,
         data: &[u8],
     ) -> Result<(), u64> {
-        use variable_attribute::{APPEND_WRITE, BOOTSERVICE_ACCESS, NON_VOLATILE, RUNTIME_ACCESS};
-        const ACCESS: u32 = BOOTSERVICE_ACCESS | RUNTIME_ACCESS;
+        use variable_attribute::*;
         if name.is_empty() {
             return Err(EFI_INVALID_PARAMETER);
         }

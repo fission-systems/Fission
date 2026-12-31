@@ -11,12 +11,13 @@ use crate::system::boot::uefi_events::{
     EFI_EVENT_GROUP_VIRTUAL_ADDRESS_CHANGE, EventError, MAX_EVENTS, NewEvent,
 };
 use crate::system::boot::uefi_services::{
-    EFI_BUFFER_TOO_SMALL, EFI_HANDLE, EFI_INVALID_PARAMETER, EFI_NOT_FOUND, EFI_NOT_READY,
-    EFI_OUT_OF_RESOURCES, EFI_SUCCESS, EFI_UNSUPPORTED, MAX_VARIABLE_SIZE, MAX_VARIABLE_STORAGE,
-    UefiFirmware,
+    EFI_BUFFER_TOO_SMALL, EFI_DEVICE_ERROR, EFI_HANDLE, EFI_INVALID_PARAMETER, EFI_NOT_FOUND,
+    EFI_NOT_READY, EFI_OUT_OF_RESOURCES, EFI_SUCCESS, EFI_UNSUPPORTED, MAX_VARIABLE_SIZE,
+    MAX_VARIABLE_STORAGE, UefiFirmware,
 };
 use crate::system::boot::uefi_tables::{convert_runtime_tables, write_file_protocol};
 use crate::system::boot::uefi_virtual_map::VirtualMap;
+use crate::system::boot::zero;
 use crate::system::machine::PcMachine;
 use crate::system::x86::{AccessType, X86Mode};
 
@@ -70,6 +71,8 @@ pub enum UefiServiceId {
     BlockIoReadBlocks,
     BlockIoWriteBlocks,
     BlockIoFlushBlocks,
+    GopQueryMode,
+    GopSetMode,
     // Runtime services: they also answer after ExitBootServices.
     RsGetTime,
     RsGetVariable,
@@ -84,7 +87,7 @@ pub enum UefiServiceId {
 
 impl UefiServiceId {
     /// Every service, in slot order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 53] = [
         Self::Unsupported,
         Self::ConInReset,
         Self::ConInReadKeyStroke,
@@ -127,6 +130,8 @@ impl UefiServiceId {
         Self::BlockIoReadBlocks,
         Self::BlockIoWriteBlocks,
         Self::BlockIoFlushBlocks,
+        Self::GopQueryMode,
+        Self::GopSetMode,
         Self::RsGetTime,
         Self::RsGetVariable,
         Self::RsGetNextVariableName,
@@ -678,6 +683,38 @@ fn call_with_status(
         }
         UefiServiceId::BlockIoFlushBlocks => fw.block_flush()?,
 
+        // ---- graphics output: mode 0 is the only one
+        UefiServiceId::GopQueryMode => {
+            let info = fw.graphics.ok_or(EFI_UNSUPPORTED)?.info();
+            if b as u32 != 0 {
+                return Err(EFI_INVALID_PARAMETER);
+            }
+            // The caller frees the buffer.
+            let buffer = fw.allocate_pool(memory_type::BOOT_SERVICES_DATA, info.len() as u64)?;
+            let reported = mem
+                .write(c, &(info.len() as u64).to_le_bytes())
+                .and_then(|()| mem.write(d, &buffer.to_le_bytes()));
+            if let Err(fault) = reported {
+                fw.free_pool(buffer)?;
+                return Err(fault.into());
+            }
+            let loaded = mem.machine.bus.load_phys_bytes(buffer, &info);
+            loaded.map_err(|_| EFI_DEVICE_ERROR)?;
+        }
+        UefiServiceId::GopSetMode => {
+            let mode = fw.graphics.ok_or(EFI_UNSUPPORTED)?;
+            if b as u32 != 0 {
+                return Err(EFI_UNSUPPORTED);
+            }
+            // It also clears the screen to black.
+            zero(
+                &mut mem.machine.bus,
+                mode.frame_buffer_base,
+                mode.frame_buffer_size,
+            )
+            .map_err(|_| EFI_DEVICE_ERROR)?;
+        }
+
         // ---- runtime services
         UefiServiceId::RsGetTime => {
             // EFI_TIME: the fixed date the RTC starts from, in no time zone.
@@ -734,6 +771,7 @@ fn call_with_status(
             fw.set_variable(vendor, &name, c as u32, &value)?;
         }
         UefiServiceId::RsQueryVariableInfo => {
+            fw.check_variable_attributes(a as u32)?;
             let remaining = MAX_VARIABLE_STORAGE - fw.variable_storage();
             for (pointer, value) in [
                 (b, MAX_VARIABLE_STORAGE),
@@ -1011,6 +1049,45 @@ mod tests {
         let last_row = 0xE000_0000 + 1024 * 767 * 4;
         assert_eq!(guest.call(S::BsCopyMem, &[last_row, DATA, 64]), EFI_SUCCESS);
         assert_eq!(guest.bytes(last_row, 64), [0x5A; 64]);
+    }
+
+    #[test]
+    fn gop_answers_for_its_one_mode() {
+        let mut guest = Guest::new();
+        let gop = guest.env.gop_protocol;
+        let (query, set, blt) = (gop, gop + 0x08, gop + 0x10);
+        let (size, info) = (DATA, DATA + 8);
+        assert_eq!(guest.call_slot(query, &[gop, 0, size, info]), EFI_SUCCESS);
+        // What the protocol's own `Mode->Info` says, in a buffer of the caller.
+        let mode = guest.u64(gop + 0x18);
+        let (current, buffer) = (guest.u64(mode + 8), guest.u64(info));
+        assert_eq!(guest.u64(size), 36);
+        assert_ne!(buffer, current);
+        assert_eq!(guest.bytes(buffer, 36), guest.bytes(current, 36));
+        assert_eq!(guest.u64(buffer + 4), 768 << 32 | 1024);
+        assert_eq!(guest.call(S::BsFreePool, &[buffer]), EFI_SUCCESS);
+
+        assert_eq!(
+            guest.call_slot(query, &[gop, 1, size, info]),
+            EFI_INVALID_PARAMETER
+        );
+        let map = guest.memory_map();
+        for pointers in [[0, info], [size, 0]] {
+            let args = [gop, 0, pointers[0], pointers[1]];
+            assert_eq!(guest.call_slot(query, &args), EFI_INVALID_PARAMETER);
+        }
+        assert_eq!(guest.memory_map(), map, "the buffer has to be given back");
+
+        // SetMode clears the screen.
+        let (first, last) = (0xE000_0000, 0xE000_0000 + 1024 * 768 * 4 - 8);
+        for pixel in [first, last] {
+            guest.put(pixel, &[0x55; 8]);
+        }
+        assert_eq!(guest.call_slot(set, &[gop, 1]), EFI_UNSUPPORTED);
+        assert_ne!(guest.u64(first), 0);
+        assert_eq!(guest.call_slot(set, &[gop, 0]), EFI_SUCCESS);
+        assert_eq!((guest.u64(first), guest.u64(last)), (0, 0));
+        assert_eq!(guest.call_slot(blt, &[gop, 0, 0, 0]), EFI_UNSUPPORTED);
     }
 
     #[test]
@@ -1646,37 +1723,120 @@ mod tests {
         }
     }
 
+    /// The functions of UEFI 2.70 §4.4 and §4.5 in the order of the tables,
+    /// each with the service behind it. A program finds them by position only:
+    /// `GetNextMonotonicCount` used to be where `UnloadImage` belongs.
     #[test]
-    fn uefi_monotonic_count_and_non_null_unsupported_table_slots() {
+    fn every_service_is_in_its_slot_of_the_specification() {
+        const NONE: S = S::Unsupported;
+        #[rustfmt::skip]
+        let boot = [
+            ("RaiseTPL", S::BsRaiseTpl),
+            ("RestoreTPL", S::BsRestoreTpl),
+            ("AllocatePages", S::BsAllocatePages),
+            ("FreePages", S::BsFreePages),
+            ("GetMemoryMap", S::BsGetMemoryMap),
+            ("AllocatePool", S::BsAllocatePool),
+            ("FreePool", S::BsFreePool),
+            ("CreateEvent", S::BsCreateEvent),
+            ("SetTimer", S::BsSetTimer),
+            ("WaitForEvent", S::BsWaitForEvent),
+            ("SignalEvent", S::BsSignalEvent),
+            ("CloseEvent", S::BsCloseEvent),
+            ("CheckEvent", S::BsCheckEvent),
+            ("InstallProtocolInterface", NONE),
+            ("ReinstallProtocolInterface", NONE),
+            ("UninstallProtocolInterface", NONE),
+            ("HandleProtocol", S::BsHandleProtocol),
+            ("Reserved", NONE), // checked below
+            ("RegisterProtocolNotify", NONE),
+            ("LocateHandle", S::BsLocateHandle),
+            ("LocateDevicePath", NONE),
+            ("InstallConfigurationTable", NONE),
+            ("LoadImage", NONE),
+            ("StartImage", NONE),
+            ("Exit", NONE),
+            ("UnloadImage", NONE),
+            ("ExitBootServices", S::BsExitBootServices),
+            ("GetNextMonotonicCount", S::BsGetNextMonotonicCount),
+            ("Stall", S::BsStall),
+            ("SetWatchdogTimer", S::BsSetWatchdogTimer),
+            ("ConnectController", NONE),
+            ("DisconnectController", NONE),
+            ("OpenProtocol", S::BsOpenProtocol),
+            ("CloseProtocol", S::BsCloseProtocol),
+            ("OpenProtocolInformation", NONE),
+            ("ProtocolsPerHandle", NONE),
+            ("LocateHandleBuffer", S::BsLocateHandleBuffer),
+            ("LocateProtocol", S::BsLocateProtocol),
+            ("InstallMultipleProtocolInterfaces", NONE),
+            ("UninstallMultipleProtocolInterfaces", NONE),
+            ("CalculateCrc32", S::BsCalculateCrc32),
+            ("CopyMem", S::BsCopyMem),
+            ("SetMem", S::BsSetMem),
+            ("CreateEventEx", S::BsCreateEventEx),
+        ];
+        #[rustfmt::skip]
+        let runtime = [
+            ("GetTime", S::RsGetTime),
+            ("SetTime", NONE),
+            ("GetWakeupTime", NONE),
+            ("SetWakeupTime", NONE),
+            ("SetVirtualAddressMap", S::RsSetVirtualAddressMap),
+            ("ConvertPointer", S::RsConvertPointer),
+            ("GetVariable", S::RsGetVariable),
+            ("GetNextVariableName", S::RsGetNextVariableName),
+            ("SetVariable", S::RsSetVariable),
+            ("GetNextHighMonotonicCount", S::RsGetNextHighMonotonicCount),
+            ("ResetSystem", S::RsResetSystem),
+            ("UpdateCapsule", NONE),
+            ("QueryCapsuleCapabilities", NONE),
+            ("QueryVariableInfo", S::RsQueryVariableInfo),
+        ];
+        let mut guest = Guest::new();
+        let env = guest.env;
+        for (table, size, functions) in [
+            (env.boot_services, BOOT_SERVICES_SIZE, &boot[..]),
+            (env.runtime_services, RUNTIME_SERVICES_SIZE, &runtime[..]),
+        ] {
+            // Behind the 24 bytes of `EFI_TABLE_HEADER`.
+            assert_eq!(size, 24 + functions.len() * 8);
+            for (slot, &(name, service)) in (table + 24..).step_by(8).zip(functions) {
+                let target = guest.u64(slot);
+                if name == "Reserved" {
+                    assert_eq!(target, 0);
+                } else {
+                    assert_eq!(S::from_trap_addr(target), Some(service), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uefi_monotonic_count() {
         let mut guest = Guest::new();
         let (boot, runtime) = (guest.env.boot_services, guest.env.runtime_services);
-        for (slot, service) in [
-            (boot + 0xE0, S::BsGetNextMonotonicCount),
-            (boot + 0x108, S::Unsupported),
-            (boot + 0x110, S::Unsupported),
-            (runtime + 0x20, S::Unsupported),
-            (runtime + 0x28, S::Unsupported),
-            (runtime + 0x30, S::Unsupported),
-            (runtime + 0x60, S::RsGetNextHighMonotonicCount),
-        ] {
-            let target = guest.u64(slot);
-            assert_eq!(S::from_trap_addr(target), Some(service));
+        let (next, next_high) = (boot + 0xF0, runtime + 0x60);
+        for slot in [next, next_high] {
+            assert_eq!(guest.call_slot(slot, &[0]), EFI_INVALID_PARAMETER);
         }
-        for service in [S::BsGetNextMonotonicCount, S::RsGetNextHighMonotonicCount] {
-            assert_eq!(guest.call(service, &[0]), EFI_INVALID_PARAMETER);
-        }
-        let next = |guest: &mut Guest, service| {
+        // UnloadImage leaves the memory of its handle alone.
+        guest.put(DATA, &0x1111u64.to_le_bytes());
+        assert_eq!(guest.call_slot(boot + 0xE0, &[DATA]), EFI_UNSUPPORTED);
+        assert_eq!(guest.u64(DATA), 0x1111);
+
+        let count = |guest: &mut Guest, slot| {
             guest.put(DATA, &[0; 8]);
-            assert_eq!(guest.call(service, &[DATA]), EFI_SUCCESS);
+            assert_eq!(guest.call_slot(slot, &[DATA]), EFI_SUCCESS);
             guest.u64(DATA)
         };
-        assert_eq!(next(&mut guest, S::BsGetNextMonotonicCount), 1);
-        assert_eq!(next(&mut guest, S::BsGetNextMonotonicCount), 2);
+        assert_eq!(count(&mut guest, next), 1);
+        assert_eq!(count(&mut guest, next), 2);
         // The count goes up by 2^32, and what follows is above all before.
-        assert_eq!(next(&mut guest, S::RsGetNextHighMonotonicCount), 1);
-        assert_eq!(next(&mut guest, S::BsGetNextMonotonicCount), (1 << 32) + 1);
+        assert_eq!(count(&mut guest, next_high), 1);
+        assert_eq!(count(&mut guest, next), (1 << 32) + 1);
         guest.exit_boot_services();
-        assert_eq!(next(&mut guest, S::RsGetNextHighMonotonicCount), 2);
+        assert_eq!(count(&mut guest, next_high), 2);
     }
 
     // ---- variables -----------------------------------------------------
@@ -1723,6 +1883,21 @@ mod tests {
         assert_eq!(guest.call(S::RsQueryVariableInfo, &info), EFI_SUCCESS);
         let limits = [0, 8, 16].map(|at| guest.u64(value + at));
         assert_eq!(limits, [64 * 1024, 64 * 1024 - 20, 16 * 1024]);
+
+        // No access at all, runtime access without boot access, and an
+        // authenticated variable.
+        let query = |guest: &mut Guest, attributes| {
+            let info = [attributes, value, value + 8, value + 16];
+            guest.call(S::RsQueryVariableInfo, &info)
+        };
+        for attributes in [0, 1, 4] {
+            assert_eq!(query(&mut guest, attributes), EFI_INVALID_PARAMETER);
+        }
+        assert_eq!(query(&mut guest, 0x27), EFI_UNSUPPORTED);
+        assert_eq!(query(&mut guest, 3), EFI_SUCCESS);
+        guest.exit_boot_services();
+        assert_eq!(query(&mut guest, 3), EFI_INVALID_PARAMETER);
+        assert_eq!(query(&mut guest, RUNTIME_VARIABLE), EFI_SUCCESS);
     }
 
     /// The sizes below were allocated before they were looked at, and the
@@ -2083,7 +2258,7 @@ typedef struct {
     EFI_STATUS (*FreePool)(void*);
     uint64_t _pad1[19];
     EFI_STATUS (*ExitBootServices)(EFI_HANDLE, uint64_t);
-    uint64_t _pad2;
+    EFI_STATUS (*GetNextMonotonicCount)(uint64_t*);
     EFI_STATUS (*Stall)(uint64_t);
     EFI_STATUS (*SetWatchdogTimer)(uint64_t, uint64_t, uint64_t, uint16_t*);
 } EFI_BOOT_SERVICES;
@@ -2115,6 +2290,9 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         if (*(uint32_t*)(map + o) == 6) seen_rt = 1;
     }
     if (!seen_rt) return 4;
+    uint64_t first = 0, second = 0;
+    if (st->BS->GetNextMonotonicCount(&first) != 0) return 6;
+    if (st->BS->GetNextMonotonicCount(&second) != 0 || second != first + 1) return 7;
     st->BS->RestoreTPL(tpl);
     if (st->BS->ExitBootServices(img, mkey) != 0) return 5;
     st->RT->ResetSystem(2, 0, 0, 0);

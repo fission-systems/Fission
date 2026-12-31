@@ -36,6 +36,9 @@ pub const ACPI_20_TABLE_GUID: [u8; 16] = [
 /// Protocol revision 1.0 of Block I/O, simple file system and file protocols.
 const PROTOCOL_REVISION_1: u64 = 0x0001_0000;
 
+/// Size of `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION`.
+const GOP_INFO_SIZE: usize = 36;
+
 /// Linear 32-bpp BGRA framebuffer of the Graphics Output Protocol (GOP).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GopMode {
@@ -57,32 +60,41 @@ impl GopMode {
         }
     }
 
-    /// Write `EFI_GRAPHICS_OUTPUT_PROTOCOL` with its one mode at `gop`.
-    fn install(&self, bus: &mut SystemBus, gop: u64) -> Result<(), BusError> {
-        const INFO_SIZE: usize = 36;
-        let mode = gop + 0x40;
-        let info = gop + 0x80;
-
-        // EFI_GRAPHICS_OUTPUT_MODE_INFORMATION; version 0.
-        let mut table = [0u8; INFO_SIZE];
+    /// `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION`; version 0.
+    pub(super) fn info(&self) -> [u8; GOP_INFO_SIZE] {
+        let mut table = [0u8; GOP_INFO_SIZE];
         put(&mut table, 4, &self.width.to_le_bytes());
         put(&mut table, 8, &self.height.to_le_bytes());
         put(&mut table, 12, &1u32.to_le_bytes()); // PixelBlueGreenRedReserved8BitPerColor
         put(&mut table, 32, &self.pixels_per_scan_line.to_le_bytes());
-        bus.load_phys_bytes(info, &table)?;
+        table
+    }
+
+    /// Write `EFI_GRAPHICS_OUTPUT_PROTOCOL` with its one mode at `gop`.
+    fn install(&self, bus: &mut SystemBus, gop: u64) -> Result<(), BusError> {
+        let mode = gop + 0x40;
+        let info = gop + 0x80;
+        bus.load_phys_bytes(info, &self.info())?;
 
         // EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE; current mode 0.
         let mut table = [0u8; 40];
         put(&mut table, 0, &1u32.to_le_bytes()); // MaxMode
         put(&mut table, 8, &info.to_le_bytes());
-        put(&mut table, 16, &(INFO_SIZE as u64).to_le_bytes());
+        put(&mut table, 16, &(GOP_INFO_SIZE as u64).to_le_bytes());
         put(&mut table, 24, &self.frame_buffer_base.to_le_bytes());
         put(&mut table, 32, &self.frame_buffer_size.to_le_bytes());
         bus.load_phys_bytes(mode, &table)?;
 
-        // QueryMode, SetMode and Blt are not implemented.
+        // Blt, at 0x10, is not implemented.
         let mut table = [0u8; 32];
-        put_services(&mut table, 0..0x18, &[]);
+        put_services(
+            &mut table,
+            0..0x18,
+            &[
+                (0x00, UefiServiceId::GopQueryMode),
+                (0x08, UefiServiceId::GopSetMode),
+            ],
+        );
         put(&mut table, 0x18, &mode.to_le_bytes());
         bus.load_phys_bytes(gop, &table)
     }
@@ -151,8 +163,8 @@ fn boot_services() -> [u8; BOOT_SERVICES_SIZE] {
             (0x78, S::BsCheckEvent),
             (0x98, S::BsHandleProtocol),
             (0xB0, S::BsLocateHandle),
-            (0xE0, S::BsGetNextMonotonicCount),
             (0xE8, S::BsExitBootServices),
+            (0xF0, S::BsGetNextMonotonicCount),
             (0xF8, S::BsStall),
             (0x100, S::BsSetWatchdogTimer),
             (0x118, S::BsOpenProtocol),
@@ -368,6 +380,7 @@ pub fn install_uefi_dispatch_env(
     bus.load_phys_bytes(system_table, &table)?;
 
     let mut firmware = UefiFirmware::new(memory);
+    firmware.graphics = Some(gop);
     firmware.system_table = system_table;
     firmware.runtime_services = runtime_services_addr;
     firmware.register_protocol(EFI_GOP_GUID, gop_protocol);
