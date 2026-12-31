@@ -2509,12 +2509,38 @@ carried; `patch` does not recompute either.
 
 It currently exposes:
 
+- `program-metadata`
 - `function-facts`
 - `preview-candidates`
 
 ### Why inventory is separate
 
 `inventory` exists to keep these batch-only and reporting-oriented controls out of the normal `decomp` surface. If a flag exists only for batch emitters, it belongs here.
+
+### Reconstruction evidence
+
+```bash
+fission_cli inventory program-metadata app.exe --reconstruction --output reconstruction.json
+```
+
+The optional `reconstruction` object adds direct calls without exact entries,
+decoded indirect call sites, aligned data pointers into executable sections,
+and addresses and lengths of gaps in the file-backed executable sweep. Each
+target is classified against the same entry set used by `list`. A swept data
+pointer is an address-shaped value and may name an interior block or be a
+coincidental match. An empty indirect candidate list means the bounded
+value-set analysis did not recover a target. Check `indirect_analysis` for
+its coverage limits and omissions.
+
+Function evidence includes the address, known extent, original bytes and
+disassembly, plus independently sourced DWARF, PDB or user signature evidence
+when available. Signature claims remain separate, including conflicting
+claims. Each function records `unverified` and an unknown per-function
+calling convention. The enclosing snapshot carries the selected program
+compiler specification. The byte and disassembly export is bounded to 64 KiB
+and 4,096 instructions per known extent, with an explicit completeness flag.
+Unknown extents show at most the decoded entry instruction. The SHA-256 covers
+the loaded image bytes. Use `verify` for behavioral checks at an address.
 
 ---
 

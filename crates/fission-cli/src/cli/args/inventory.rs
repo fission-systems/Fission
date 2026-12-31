@@ -36,6 +36,10 @@ pub struct InventoryProgramMetadataArgs {
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
 
+    /// Include address-based reconstruction evidence and coverage gaps
+    #[arg(long)]
+    pub reconstruction: bool,
+
     /// The snapshot is always JSON; accepted so the command runs under
     /// `--contract v1`, which needs every command's own `--json`
     #[arg(short, long)]

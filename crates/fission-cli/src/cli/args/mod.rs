@@ -2529,6 +2529,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     InventoryCommand::ProgramMetadata(metadata) => {
                         let mut args = OneShotArgs::with_binary(metadata.binary);
                         args.emit_program_metadata = true;
+                        args.reconstruction = metadata.reconstruction;
                         args.output = metadata.output;
                         args.json = true;
                         args

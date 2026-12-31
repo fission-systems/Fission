@@ -518,6 +518,32 @@
         "additionalProperties": true
       }
     },
+    "reconstruction": {
+      "description": "Address-based coverage observed with --reconstruction.",
+      "type": "object",
+      "required": [
+        "loaded_bytes_sha256",
+        "direct_call_gaps",
+        "indirect_calls",
+        "data_pointers_into_code",
+        "undecoded_ranges",
+        "indirect_analysis",
+        "pointer_sections_scanned",
+        "pointer_sections_omitted",
+        "functions"
+      ],
+      "properties": {
+        "loaded_bytes_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "direct_call_gaps": { "type": "array" },
+        "indirect_calls": { "type": "array" },
+        "data_pointers_into_code": { "type": "array" },
+        "undecoded_ranges": { "type": "array" },
+        "indirect_analysis": { "type": "object" },
+        "pointer_sections_scanned": { "type": "integer", "minimum": 0 },
+        "pointer_sections_omitted": { "type": "integer", "minimum": 0 },
+        "functions": { "type": "array" }
+      }
+    },
     "schema": {
       "const": "fission-program-snapshot-v1"
     },

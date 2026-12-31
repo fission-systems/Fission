@@ -4,8 +4,46 @@ use fission_loader::LoadedBinary;
 use fission_sleigh::runtime::{DecodedFlowKind, PackedContextOverride, RuntimeSleighFrontend};
 
 use super::coverage_decode::DecodeCache;
+use super::instruction_boundaries::is_plausible_function_boundary;
 use super::targets::normalize_target;
 use super::thumb::decode_context_for_address;
+
+/// A direct call can establish a short entry when the sweep independently
+/// agrees with its boundaries. Accept a return, optionally preceded by one
+/// straight-line instruction, with a separate padding instruction after it.
+pub(super) fn is_padded_leaf(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    address: u64,
+    references: &HashSet<u64>,
+    decodes: &DecodeCache,
+) -> bool {
+    let context = decode_context_for_address(binary, frontend, address, None);
+    let swept_at = |ip| decodes.get(ip, binary.view_bytes(ip, 15)?, context);
+    let mut ip = address;
+    for _ in 0..2 {
+        let Some(inst) = swept_at(ip) else {
+            return false;
+        };
+        let next = ip + u64::from(inst.length);
+        if inst.mnemonic_rejected
+            || inst.trap
+            || inst.filler
+            || (ip + 1..next).any(|offcut| references.contains(&offcut))
+        {
+            return false;
+        }
+        match inst.flow_kind {
+            DecodedFlowKind::Return => {
+                return swept_at(next).is_some_and(|padding| padding.filler || padding.trap)
+                    && is_plausible_function_boundary(binary, Some((frontend, decodes)), address);
+            }
+            DecodedFlowKind::None => ip = next,
+            _ => return false,
+        }
+    }
+    false
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CandidateValidation {

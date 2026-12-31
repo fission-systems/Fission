@@ -16,6 +16,7 @@ use super::thumb::image_decode_context;
 pub(super) struct ControlFlowReferences {
     pub(super) decoded_instruction_count: usize,
     pub(super) call_targets: Vec<u64>,
+    pub(super) direct_call_targets: Vec<u64>,
     pub(super) jump_targets: Vec<u64>,
     pub(super) jump_edges: Vec<(u64, u64)>,
     pub(super) decodes: DecodeCache,
@@ -44,6 +45,7 @@ const _: () = assert!(DISCOVERY_CHUNK_SIZE <= MAX_RUN_BYTES);
 /// flow targets.
 #[derive(Default)]
 pub(super) struct SweptDataFacts {
+    direct_call_targets: Vec<u64>,
     /// Executable-section addresses an instruction reads as data through a
     /// PC-relative operand: literal-pool slots.
     pub(super) literal_slots: Vec<u64>,
@@ -58,6 +60,8 @@ pub(super) struct SweptDataFacts {
 
 impl SweptDataFacts {
     fn append(&mut self, other: &mut Self) {
+        self.direct_call_targets
+            .append(&mut other.direct_call_targets);
         self.literal_slots.append(&mut other.literal_slots);
         self.literal_words.append(&mut other.literal_words);
         self.conditional_branches
@@ -101,6 +105,12 @@ impl SweptDataFacts {
     ) {
         let fall_through = instruction.address.wrapping_add(instruction.length as u64);
         match (instruction.flow_kind, instruction.direct_target) {
+            (DecodedFlowKind::Call, Some(target)) => {
+                let target = normalize_target(binary, target);
+                if is_in_executable_ranges(target, executable_ranges) {
+                    self.direct_call_targets.push(target);
+                }
+            }
             (DecodedFlowKind::ConditionalJump, Some(target)) if target != fall_through => {
                 self.conditional_branches
                     .push((normalize_target(binary, target), instruction.address));
@@ -199,7 +209,7 @@ pub(super) fn scan_executable_sections(
 
     // Every later pass decodes these instructions again; keep them, within a
     // bound spread across the chunks by size.
-    let (total_decoded, issued, call_targets, jump_targets, jump_edges, runs, facts) = chunks
+    let (total_decoded, issued, call_targets, jump_targets, jump_edges, runs, mut facts) = chunks
         .into_par_iter()
         .map(|chunk| {
             let mut local_calls = Vec::with_capacity(4096);
@@ -316,9 +326,12 @@ pub(super) fn scan_executable_sections(
         );
     }
 
+    facts.direct_call_targets.sort_unstable();
+    facts.direct_call_targets.dedup();
     ControlFlowReferences {
         decoded_instruction_count: total_decoded,
         call_targets,
+        direct_call_targets: facts.direct_call_targets,
         jump_targets,
         jump_edges,
         decodes,

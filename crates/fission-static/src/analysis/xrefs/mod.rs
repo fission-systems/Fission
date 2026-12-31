@@ -58,8 +58,8 @@ pub mod pointer_sweep;
 pub(in crate::analysis) mod shared_sweep_tests;
 
 pub(super) use code::{
-    CollectedReferences, visit_code_flow_xrefs, visit_code_flow_xrefs_collecting,
-    visit_code_flow_xrefs_reusing,
+    CollectedReferences, scan_executable_code_with_gaps, visit_code_flow_xrefs,
+    visit_code_flow_xrefs_collecting, visit_code_flow_xrefs_reusing,
 };
 
 use code::{CodeScanCoverage, IndexScope, scan_executable_code_reusing};
