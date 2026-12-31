@@ -13,10 +13,12 @@
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
+use fission_emulator::arch::vector::{UpperBitsPolicy, VectorIsa, apply_vector_write};
 use fission_emulator::core::Emulator;
 use fission_emulator::os::BareMetalEnv;
 use fission_emulator::pcode::page_map::prot;
 use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+use fission_pcode_ir::ir::Varnode;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 const CODE: u64 = 0x1000;
@@ -56,16 +58,8 @@ fn halted(isa: &Isa, code: &str) -> (Vec<u8>, u64) {
     (code, end)
 }
 
-/// Run `code` from `entry` (`CODE`, with the low bit selecting a compressed
-/// ISA) until `end`, then read `outputs`.
-fn run(
-    isa: &Isa,
-    code: &[u8],
-    entry: u64,
-    end: u64,
-    inputs: &[(&str, u64)],
-    outputs: &[&str],
-) -> Result<Vec<u64>, String> {
+/// A bare-metal machine with `code` mapped at [`CODE`] and a data page at [`DATA`].
+fn machine(isa: &Isa, code: &[u8]) -> Result<Emulator, String> {
     let binary = LoadedBinaryBuilder::new("raw.bin".into(), DataBuffer::Heap(code.to_vec()))
         .format("raw")
         .image_base(CODE)
@@ -103,6 +97,20 @@ fn run(
     emu.state.page_map.map_region(CODE, 0x1000, prot::RWX, true);
     emu.state.page_map.map_region(DATA, 0x1000, prot::RW, true);
     emu.state.write_space(ram, CODE, code).unwrap();
+    Ok(emu)
+}
+
+/// Run `code` from `entry` (`CODE`, with the low bit selecting a compressed
+/// ISA) until `end`, then read `outputs`.
+fn run(
+    isa: &Isa,
+    code: &[u8],
+    entry: u64,
+    end: u64,
+    inputs: &[(&str, u64)],
+    outputs: &[&str],
+) -> Result<Vec<u64>, String> {
+    let mut emu = machine(isa, code)?;
     for &(name, value) in inputs {
         emu.write_register_u64(name, value)
             .map_err(|e| format!("write {name}: {e:#}"))?;
@@ -270,6 +278,36 @@ fn aarch64_big_endian_answers_neon_userops() {
     assert_eq!(
         got,
         Ok(vec![0x4370_2030_4050_6070, 0, 0x0403_0201_0807_0605, 0])
+    );
+}
+
+/// A D-register write clears the rest of its Q register, which precedes the value in big-endian
+/// storage, and leaves the next register alone.
+#[test]
+fn aarch64_big_endian_vector_write_stays_in_its_register() {
+    let isa = Isa {
+        language: "AARCH64:BE:64:v8A",
+        arch: "AARCH64:BE:64:v8A",
+        halt: "00000014",
+    };
+    let mut emu = machine(&isa, &bytes(isa.halt)).expect("machine");
+    let find = |name: &str| *emu.register_map.get(name).expect("register");
+    let ((space_id, q1, _), (_, d1, size)) = (find("q1"), find("d1"));
+    assert_eq!((d1, size), (q1 + 8, 8));
+    emu.state.write_space(space_id, q1, &[0xaa; 24]).unwrap();
+    let out = Varnode {
+        space_id,
+        offset: d1,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let policy = UpperBitsPolicy::ZeroUpperTo { full_reg_bytes: 16 };
+    let lanes = [1, 2, 3, 4, 5, 6, 7, 8];
+    apply_vector_write(&mut emu, &out, &lanes, VectorIsa::AArch64, policy).expect("write");
+    assert_eq!(
+        emu.state.read_space(space_id, q1, 24).unwrap(),
+        [[0; 8], [8, 7, 6, 5, 4, 3, 2, 1], [0xaa; 8]].concat()
     );
 }
 
