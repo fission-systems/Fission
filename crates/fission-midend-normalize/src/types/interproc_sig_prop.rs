@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use std::sync::Arc;
 
 use super::{
-    callsite_type_prop::{api_signature, is_known_api_signature, win_type_name_to_nir},
+    callsite_type_prop::{CDataModel, api_signature, is_known_api_signature, win_type_name_to_nir},
     summarize_wrapper_hir_function, summary_soundness_for_wrapper,
 };
 use fission_midend_core::wave_stats::{
@@ -119,7 +119,11 @@ fn merge_summary(map: &mut IndexMap<String, CallSummary>, callee: &str, arity: u
         });
 }
 
-fn apply_import_signature_seed(summary: &mut CallSummary, callee: &str) -> usize {
+fn apply_import_signature_seed(
+    summary: &mut CallSummary,
+    callee: &str,
+    data_model: CDataModel,
+) -> usize {
     if summary.prototype.variadic_fixed_arity.is_some() {
         return 0;
     }
@@ -148,7 +152,14 @@ fn apply_import_signature_seed(summary: &mut CallSummary, callee: &str) -> usize
             .resize(exact_arity, None);
     }
     for (idx, param) in sig.params.iter().enumerate() {
-        let Some(param_ty) = win_type_name_to_nir(&param.type_name) else {
+        // `int` and `long` in a GDT table are what it writes for a type it
+        // could not resolve (a `FILE *` as often as an `int`), so they are no
+        // fact about the parameter.
+        let Some(param_ty) = sig
+            .type_name_is_informative(&param.type_name)
+            .then(|| win_type_name_to_nir(&param.type_name, data_model))
+            .flatten()
+        else {
             continue;
         };
         if summary.prototype.param_lattices[idx] == NirType::Unknown && param_ty != NirType::Unknown
@@ -164,7 +175,8 @@ fn apply_import_signature_seed(summary: &mut CallSummary, callee: &str) -> usize
         }
     }
     if summary.prototype.return_lattice == NirType::Unknown
-        && let Some(ret_ty) = win_type_name_to_nir(&sig.return_type)
+        && sig.type_name_is_informative(&sig.return_type)
+        && let Some(ret_ty) = win_type_name_to_nir(&sig.return_type, data_model)
     {
         summary.prototype.return_lattice = ret_ty;
         refinements += 1;
@@ -282,6 +294,7 @@ fn scan_stmts(
 }
 
 pub fn apply_interproc_callsite_arity_pass(func: &mut PreHirFunction) -> bool {
+    let data_model = CDataModel::of(func);
     let mut fresh = IndexMap::new();
     let mut summaries = IndexMap::new();
     scan_stmts(&func.body, &mut fresh, &mut summaries);
@@ -394,12 +407,14 @@ pub fn apply_interproc_callsite_arity_pass(func: &mut PreHirFunction) -> bool {
                     wrapper_refinements += 1;
                 }
                 let target_symbol = existing.target.symbol.clone();
-                prototype_refinements += apply_import_signature_seed(existing, &target_symbol);
+                prototype_refinements +=
+                    apply_import_signature_seed(existing, &target_symbol, data_model);
             })
             .or_insert_with(|| {
                 let mut summary = summary;
                 let target_symbol = summary.target.symbol.clone();
-                prototype_refinements += apply_import_signature_seed(&mut summary, &target_symbol);
+                prototype_refinements +=
+                    apply_import_signature_seed(&mut summary, &target_symbol, data_model);
                 if let Some(procedure_summary) = wrapper_shape.as_ref() {
                     let proof = procedure_summary
                         .wrapper_contraction
@@ -444,6 +459,32 @@ mod tests {
             origin: None,
             initializer: None,
         }
+    }
+
+    /// `AsyncIAdviseSink2_Finish_OnLinkSrcChange_Stub|int|This:int` is a table
+    /// row whose types were never recovered: its `int` is no fact, while the C
+    /// header's `close(int)` is one.
+    #[test]
+    fn unresolved_table_placeholders_do_not_type_a_summary() {
+        let seeded = |callee: &str| {
+            let mut map = indexmap::IndexMap::new();
+            merge_summary(&mut map, callee, 1);
+            let mut summary = map.swap_remove(callee).expect("just merged");
+            let model = CDataModel::from_pointer_bits(64);
+            apply_import_signature_seed(&mut summary, callee, model);
+            summary.prototype
+        };
+        let int = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let close = seeded("close");
+        assert_eq!(close.param_lattices, vec![int.clone()]);
+        assert_eq!(close.return_lattice, int);
+        let unresolved = seeded("AsyncIAdviseSink2_Finish_OnLinkSrcChange_Stub");
+        assert_eq!(unresolved.locked_exact_arity, Some(1));
+        assert_eq!(unresolved.param_lattices, vec![NirType::Unknown]);
+        assert_eq!(unresolved.return_lattice, NirType::Unknown);
     }
 
     #[test]

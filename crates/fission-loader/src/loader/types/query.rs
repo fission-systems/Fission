@@ -274,6 +274,20 @@ impl LoadedBinary {
         view
     }
 
+    /// Whether the import `name` is glibc's `error` or `error_at_line`, which
+    /// exits with its first argument, an `int`, unless that status is zero.
+    ///
+    /// The name does not say so: any library may export an `error` that
+    /// returns. An ELF import bound to glibc carries the `GLIBC_*` version it
+    /// was linked against; one without it is another library's, or unknown.
+    pub fn import_exits_on_nonzero_status(&self, name: &str) -> bool {
+        matches!(name, "error" | "error_at_line")
+            && self
+                .symbol_version_names
+                .get(name)
+                .is_some_and(|version| version.starts_with("GLIBC_"))
+    }
+
     /// Find function at exact address using O(1) HashMap lookup
     pub fn function_at(&self, address: u64) -> Option<&FunctionInfo> {
         if let Some(&idx) = self.function_addr_index.get(&address) {

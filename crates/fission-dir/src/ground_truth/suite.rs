@@ -222,12 +222,6 @@ pub(super) fn run_ground_truth_suite(
 
     let empty_flow = MachineFlow::default();
     let flow = grounding.flow.as_ref().unwrap_or(&empty_flow);
-    let no_return_sites: BTreeSet<u64> = flow
-        .calls
-        .iter()
-        .filter(|(_, next)| next.is_none())
-        .map(|(site, _)| *site)
-        .collect();
     let no_placed: HashMap<u64, u8> = HashMap::new();
     let norm = |v: i64| normalize(mask_to_width(v as u64, return_bits), &hir.return_type);
 
@@ -558,7 +552,7 @@ pub(super) fn run_ground_truth_suite(
                             globals: Some(&grounding.globals),
                             global_types: Some(&grounding.global_types),
                             call_return: call_return_ref,
-                            no_return_sites: Some(&no_return_sites),
+                            flow: Some(flow),
                             local_addresses: Some(locals),
                             call_writes: call_writes_ref,
                             undefined_frame: Some(&below_entry),
@@ -581,7 +575,7 @@ pub(super) fn run_ground_truth_suite(
                         globals: Some(&grounding.globals),
                         global_types: Some(&grounding.global_types),
                         call_return: call_return_ref,
-                        no_return_sites: Some(&no_return_sites),
+                        flow: Some(flow),
                         local_addresses: Some(&hir_locals),
                         call_writes: call_writes_ref,
                         undefined_frame: Some(&below_entry),

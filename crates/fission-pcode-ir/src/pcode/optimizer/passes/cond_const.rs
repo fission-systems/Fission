@@ -87,8 +87,7 @@ use std::collections::{BTreeMap, VecDeque};
 use super::function_unique_space_id;
 use crate::block_cfg::{
     block_terminator_op, build_address_to_index_map, build_layout_fallthrough_map,
-    build_successor_index_map, duplicate_block_start_count, is_instruction_local_branch,
-    resolve_branch_target_index,
+    build_successor_index_map, is_instruction_local_branch, resolve_branch_target_index,
 };
 use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use crate::space::{
@@ -121,6 +120,10 @@ pub struct ConditionalConstConfig {
     pub byte_order: ByteOrder,
     /// Maximum number of block transfer evaluations before the analysis gives up.
     pub max_block_visits: usize,
+    /// Register byte ranges `(space_id, offset, size)` preserved across
+    /// `Call` and `CallInd` by the active calling convention (callee-saved).
+    /// Empty (the default) clears the entire environment on every call.
+    pub callee_saved_ranges: Vec<(u64, u64, u32)>,
 }
 
 impl Default for ConditionalConstConfig {
@@ -128,6 +131,7 @@ impl Default for ConditionalConstConfig {
         Self {
             byte_order: ByteOrder::Little,
             max_block_visits: 20_000,
+            callee_saved_ranges: Vec::new(),
         }
     }
 }
@@ -333,12 +337,6 @@ impl ConditionalConstantAnalysis {
                 AnalysisOutcome::Unsupported("structurally invalid p-code"),
             );
         }
-        if duplicate_block_start_count(func) != 0 {
-            return ConditionalConstFacts::conservative(
-                n,
-                AnalysisOutcome::Unsupported("duplicate block start addresses"),
-            );
-        }
         let Some(unique_space) = function_unique_space_id(func) else {
             return ConditionalConstFacts::conservative(
                 n,
@@ -346,6 +344,20 @@ impl ConditionalConstantAnalysis {
             );
         };
         let tracked = TrackedSpaces::for_unique_space(unique_space);
+
+        // Blocks sharing a `start_address` (e.g. intra-instruction `rep` loops)
+        // have unambiguous explicit `successors`, but any branch resolving by
+        // address into a duplicate start could pick the wrong sibling, so those
+        // blocks stay conservatively opaque rather than aborting the entire
+        // function's analysis.
+        let mut start_counts: BTreeMap<u64, usize> = BTreeMap::new();
+        for block in &func.blocks {
+            *start_counts.entry(block.start_address).or_default() += 1;
+        }
+        let duplicate_starts: std::collections::BTreeSet<u64> = start_counts
+            .into_iter()
+            .filter_map(|(addr, count)| (count > 1).then_some(addr))
+            .collect();
 
         let address_to_index = build_address_to_index_map(func);
         let layout = build_layout_fallthrough_map(func);
@@ -364,6 +376,7 @@ impl ConditionalConstantAnalysis {
                     &address_to_index,
                     &layout,
                     &successor_map[idx],
+                    &duplicate_starts,
                     &mut reachability_complete,
                 )
             })
@@ -503,8 +516,22 @@ impl ConditionalConstantAnalysis {
     fn transfer(&self, env: &mut Env, op: &PcodeOp, tracked: &TrackedSpaces) {
         let order = self.config.byte_order;
         match op.opcode {
-            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther => {
-                // The callee or user op may write any tracked storage.
+            PcodeOpcode::Call | PcodeOpcode::CallInd => {
+                if self.config.callee_saved_ranges.is_empty() {
+                    env.0.clear();
+                } else {
+                    env.0.retain(|&(space, offset), _| {
+                        self.config.callee_saved_ranges.iter().any(|&(s, off, sz)| {
+                            space == s
+                                && offset >= off
+                                && offset < off.saturating_add(u64::from(sz))
+                        })
+                    });
+                }
+                return;
+            }
+            PcodeOpcode::CallOther => {
+                // User ops may write any tracked storage.
                 env.0.clear();
                 return;
             }
@@ -590,6 +617,7 @@ fn block_shape(
     address_to_index: &rustc_hash::FxHashMap<u64, usize>,
     layout: &[Option<usize>],
     successors: &[usize],
+    duplicate_starts: &std::collections::BTreeSet<u64>,
     reachability_complete: &mut bool,
 ) -> BlockShape {
     let terminator = block_terminator_op(block);
@@ -601,7 +629,20 @@ fn block_shape(
             && is_instruction_local_branch(block, op_idx, op)
     });
     let terminator_is_last = terminator_idx.is_none_or(|t| t + 1 == block.ops.len());
-    let opaque = has_local_branch || !terminator_is_last;
+    let targets_duplicate_start = !duplicate_starts.is_empty()
+        && terminator.is_some_and(|term| {
+            matches!(term.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                && term
+                    .inputs
+                    .first()
+                    .and_then(|input| {
+                        resolve_branch_target_index(func, address_to_index, idx, term, input)
+                    })
+                    .is_some_and(|target_idx| {
+                        duplicate_starts.contains(&func.blocks[target_idx].start_address)
+                    })
+        });
+    let opaque = has_local_branch || !terminator_is_last || targets_duplicate_start;
 
     let mut conditional = None;
     if let Some(term) = terminator {

@@ -534,7 +534,9 @@ impl<'a> PrintCtx<'a> {
         }
         match expr {
             HirExpr::Var(name) => {
-                self.pointer_decl_names.contains(name.as_str()) || self.expr_is_pointer(expr)
+                self.pointer_decl_names.contains(name.as_str())
+                    || self.expr_is_pointer(expr)
+                    || self.global_is_declared_pointer(name)
             }
             // Pointer arithmetic yields a pointer, so the result is an operand
             // of the next operator up. `local_8 - 1 + rax` is pointer plus
@@ -564,6 +566,24 @@ impl<'a> PrintCtx<'a> {
             HirExpr::PtrOffset { .. } => true,
             _ => self.expr_is_pointer(expr),
         }
+    }
+
+    /// The integer type as wide as a pointer. gcc sign-extends a pointer it
+    /// converts to a wider one.
+    fn pointer_integer_type(&self) -> &'static str {
+        match self.target.pointer_bits {
+            Some(bits) if bits <= 32 => "unsigned int",
+            _ => "unsigned long long",
+        }
+    }
+
+    /// Whether `name` is a file-scope object the unit declares as a pointer.
+    fn global_is_declared_pointer(&self, name: &str) -> bool {
+        !self.var_types.contains_key(name)
+            && self
+                .global_decl_text
+                .get(name)
+                .is_some_and(|text| text.trim_end().ends_with('*'))
     }
 
     fn expr_has_pointer_like_result(&self, expr: &HirExpr) -> bool {
@@ -655,6 +675,10 @@ impl<'a> PrintCtx<'a> {
     fn direct_var_has_scalar_access_width_mismatch(&self, name: &str, access_ty: &NirType) -> bool {
         if !self.pointer_decl_names.contains(name) {
             return false;
+        }
+        // `p[i]` has no element to read when `p` is a `void *`.
+        if self.declared_pointee_is_void(name) {
+            return true;
         }
         let Some(declared_size) = self
             .decl_type_text

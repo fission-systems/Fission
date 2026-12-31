@@ -1504,12 +1504,19 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
-        let loop_carried_lhs_name = self
-            .loop_carried_output_binding_name(block, op_idx, op, output)
-            .or_else(|| {
-                self.loop_carried_passthrough_output_binding_name(block, op_idx, op, output)
-            })
-            .or_else(|| self.loop_head_phi_latch_binding_name(block, op_idx, output));
+        // It shares no name with the register's other values: none of them
+        // reaches a read of it, and one of them may index the table.
+        let computes_dispatch_target =
+            self.output_only_computes_dispatch_target(block, op_idx, terminator_index, output);
+        let loop_carried_lhs_name = if computes_dispatch_target {
+            None
+        } else {
+            self.loop_carried_output_binding_name(block, op_idx, op, output)
+                .or_else(|| {
+                    self.loop_carried_passthrough_output_binding_name(block, op_idx, op, output)
+                })
+                .or_else(|| self.loop_head_phi_latch_binding_name(block, op_idx, output))
+        };
         if loop_carried_lhs_name.is_none()
             && merged_read_claim.is_none()
             && !snapshot_required
@@ -1758,7 +1765,9 @@ impl<'a> PreviewBuilder<'a> {
             .and_then(|block_idx| self.register_web_variable(block_idx, op_idx, output));
         let mut lhs_name_is_proven_loop_carried = false;
         let mut guarded_join_widen_to: Option<u32> = None;
-        let mut lhs_name = if let Some(name) = self
+        let mut lhs_name = if computes_dispatch_target {
+            self.bind_materialized_output_to_fresh_temp(op, output, expr_type(&rhs), false)
+        } else if let Some(name) = self
             .materialized_vns
             .get(&MaterializedVarnodeKey::new(output, op))
             .filter(|_| {

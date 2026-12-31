@@ -312,6 +312,20 @@ fn a_returned_global_read_is_not_dropped() {
 }
 
 #[test]
+fn a_global_read_overwritten_by_self_xor_is_not_kept_as_a_read() {
+    let bodies = vec![
+        // mov eax, [rip + g]; xor eax, eax; ret
+        Asm::new(0)
+            .relative(&[0x8b, 0x05], DATA + 0x10)
+            .raw(&[0x31, 0xc0])
+            .ret(),
+        Asm::new(1).call(0).return_zero(),
+    ];
+    let binary = image(EM_X86_64, &bodies, &[0; 32]);
+    assert!(internal_function_result_unobserved(&binary, at(0)));
+}
+
+#[test]
 fn a_tail_jump_can_leave_a_result_in_any_return_register() {
     let bodies = vec![
         // f0: store the argument, then jmp f3

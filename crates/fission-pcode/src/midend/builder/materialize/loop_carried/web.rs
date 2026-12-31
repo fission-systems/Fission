@@ -331,7 +331,11 @@ impl<'a> PreviewBuilder<'a> {
     /// computes it again from the names of the operands: `cmp ecx, esi; mov
     /// ecx, edx; je`, then `jl` in the next block. With the loop variable's
     /// name on the write, that block would compare the next value.
-    fn previous_value_computed_again_after(&self, site: LoweringSite, output: &Varnode) -> bool {
+    pub(in crate::midend::builder::materialize) fn previous_value_computed_again_after(
+        &self,
+        site: LoweringSite,
+        output: &Varnode,
+    ) -> bool {
         let write = (site.block_idx, site.op_idx);
         let place = |at: SsaOpSite| (at.block as usize, at.op as usize);
         let recomputed = self.phi_flow().recomputed.iter();

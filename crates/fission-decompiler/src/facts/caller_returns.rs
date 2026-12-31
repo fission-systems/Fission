@@ -656,7 +656,26 @@ impl Origins {
             namer.is_stack_pointer_varnode(vn)
                 || (is_storage(vn) && bytes_of(vn).all(|b| self.stack.contains(&b)))
         };
+        let same_varnode = |a: &Varnode, b: &Varnode| {
+            !a.is_constant
+                && !b.is_constant
+                && a.space_id == b.space_id
+                && a.offset == b.offset
+                && a.size == b.size
+        };
+        let is_zero_const = |v: &Varnode| v.is_constant && v.constant_val == 0;
+        // `x ^ x`, `x - x`, `x & 0`, `x * 0` evaluate to constant 0 and never
+        // carry a memory read through to their output (e.g. `xor eax, eax`).
+        let folds_to_zero = matches!(
+            op.inputs.as_slice(),
+            [lhs, rhs]
+                if (matches!(op.opcode, PcodeOpcode::IntXor | PcodeOpcode::IntSub)
+                    && same_varnode(lhs, rhs))
+                    || (matches!(op.opcode, PcodeOpcode::IntAnd | PcodeOpcode::IntMult)
+                        && (is_zero_const(lhs) || is_zero_const(rhs)))
+        );
         let (read, stack) = match op.opcode {
+            _ if folds_to_zero => (false, false),
             PcodeOpcode::Call | PcodeOpcode::CallInd => {
                 let replaced = |(space, byte): (u64, u64), written: &[u32]| {
                     numbering.is_register_space(space)
@@ -793,6 +812,121 @@ fn may_return_a_memory_read(
     })
 }
 
+fn is_sysv_variadic_import_call(binary: &LoadedBinary, op: &PcodeOp) -> bool {
+    if op.opcode != PcodeOpcode::Call {
+        return false;
+    }
+    let Some(target) = op.inputs.first().map(|to| {
+        if to.is_constant {
+            to.constant_val as u64
+        } else {
+            to.offset
+        }
+    }) else {
+        return false;
+    };
+    let Some(function) = binary.function_at_exact(target) else {
+        return false;
+    };
+    let thunk_name = function
+        .thunk_target
+        .and_then(|slot| binary.iat_symbols.get(&slot))
+        .map(String::as_str);
+    let is_import = function.is_import
+        || (function.is_thunk_like && !function.is_export && thunk_name.is_some());
+    if !is_import {
+        return false;
+    }
+    let raw_name = thunk_name.unwrap_or(&function.name);
+    let name = raw_name.strip_suffix("@plt").unwrap_or(raw_name);
+    matches!(
+        name,
+        "printf"
+            | "fprintf"
+            | "sprintf"
+            | "snprintf"
+            | "dprintf"
+            | "asprintf"
+            | "scanf"
+            | "fscanf"
+            | "sscanf"
+            | "syslog"
+            | "error"
+            | "error_at_line"
+            | "__printf_chk"
+            | "__fprintf_chk"
+            | "__sprintf_chk"
+            | "__snprintf_chk"
+            | "__dprintf_chk"
+            | "__asprintf_chk"
+            | "__syslog_chk"
+            | "__isoc99_scanf"
+            | "__isoc99_fscanf"
+            | "__isoc99_sscanf"
+            | "__isoc23_scanf"
+            | "__isoc23_fscanf"
+            | "__isoc23_sscanf"
+    )
+}
+
+/// On SysV AMD64, `%al` bounds the number of vector (`XMM`) registers used by
+/// a variadic call. Prove that byte 0 of the primary return register is zero
+/// right before `block.ops[call_idx]`.
+fn sysv_al_is_zero_before_call(
+    block: &fission_pcode::PcodeBasicBlock,
+    call_idx: usize,
+    namer: &RegisterNamer,
+) -> bool {
+    let Some(primary_offset) = namer.primary_return_registers().first().map(|v| v.offset) else {
+        return false;
+    };
+    for op in block.ops[..call_idx].iter().rev() {
+        if op.opcode.is_call() || op.opcode == PcodeOpcode::CallOther {
+            return false;
+        }
+        let Some(output) = op.output.as_ref() else {
+            continue;
+        };
+        if output.is_constant {
+            continue;
+        }
+        let out_end = output.offset.saturating_add(u64::from(output.size));
+        if !(output.offset <= primary_offset && primary_offset < out_end) {
+            continue;
+        }
+        // Look through `RAX = IntZExt(EAX)` / `RAX = Copy(EAX)` emitted by
+        // `movl $0, %eax` or `xorl %eax, %eax`.
+        if matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::Copy)
+            && op.inputs.len() == 1
+            && !op.inputs[0].is_constant
+            && op.inputs[0].offset == primary_offset
+            && op.inputs[0].size >= 1
+        {
+            continue;
+        }
+        if op.opcode == PcodeOpcode::Copy
+            && op.inputs.len() == 1
+            && op.inputs[0].is_constant
+            && output.offset == primary_offset
+        {
+            return (op.inputs[0].constant_val as u8) == 0;
+        }
+        if op.opcode == PcodeOpcode::IntXor
+            && op.inputs.len() == 2
+            && !op.inputs[0].is_constant
+            && op.inputs[0].space_id == op.inputs[1].space_id
+            && op.inputs[0].offset == op.inputs[1].offset
+            && op.inputs[0].size == op.inputs[1].size
+            && output.offset == primary_offset
+        {
+            return true;
+        }
+        return false;
+    }
+    false
+}
+
+#[cfg(test)]
 fn call_result_use_in_caller_pcode(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,
@@ -801,16 +935,36 @@ fn call_result_use_in_caller_pcode(
     overwritten: &Overwritten<'_>,
     userop_classes: &UseropClasses,
 ) -> CallResultUse {
-    let mut found = None;
-    for block in &pcode.blocks {
-        for (op_idx, op) in block.ops.iter().enumerate() {
-            if op.opcode == PcodeOpcode::Call && op.address == call_site {
-                if found.is_some() {
-                    return CallResultUse::Unknown;
-                }
-                found = Some((block.index, op_idx));
-            }
-        }
+    let never = |_: &fission_pcode::PcodeBasicBlock, _: usize, _: &PcodeOp| false;
+    call_result_use_in_caller_pcode_with(
+        pcode,
+        namer,
+        call_site,
+        carriers,
+        overwritten,
+        userop_classes,
+        &never,
+    )
+}
+
+fn call_result_use_in_caller_pcode_with(
+    pcode: &PcodeFunction,
+    namer: &RegisterNamer,
+    call_site: u64,
+    carriers: &[Carrier],
+    overwritten: &Overwritten<'_>,
+    userop_classes: &UseropClasses,
+    no_float_arg_read: &dyn Fn(&fission_pcode::PcodeBasicBlock, usize, &PcodeOp) -> bool,
+) -> CallResultUse {
+    let mut calls = pcode.blocks.iter().flat_map(|block| {
+        block.ops.iter().enumerate().filter_map(move |(idx, op)| {
+            (op.opcode == PcodeOpcode::Call && op.address == call_site)
+                .then_some((block.index, idx))
+        })
+    });
+    let found = calls.next();
+    if calls.next().is_some() {
+        return CallResultUse::Unknown;
     }
     let Some((block_id, op_idx)) = found else {
         return CallResultUse::Unknown;
@@ -835,24 +989,9 @@ fn call_result_use_in_caller_pcode(
         })
         .collect();
 
-    let mut blocks = HashMap::with_capacity(pcode.blocks.len());
-    for block in &pcode.blocks {
-        if blocks.insert(block.index, block).is_some() {
-            return CallResultUse::Unknown;
-        }
-    }
-    let mut successors = HashMap::with_capacity(pcode.blocks.len());
-    for block in &pcode.blocks {
-        if block
-            .successors
-            .iter()
-            .any(|successor| !blocks.contains_key(successor))
-        {
-            return CallResultUse::Unknown;
-        }
-        successors.insert(block.index, block.successors.clone());
-    }
-
+    let Some(blocks) = caller_blocks(pcode) else {
+        return CallResultUse::Unknown;
+    };
     let mut work = vec![(block_id, op_idx + 1, initial)];
     let mut visited = HashSet::new();
     let mut saw_forwarded = false;
@@ -866,112 +1005,29 @@ fn call_result_use_in_caller_pcode(
         let Some(block) = blocks.get(&block_id) else {
             return CallResultUse::Unknown;
         };
-        let mut op_idx = start_op;
-        let mut path_ended = false;
-        let mut follow_successors = false;
-        while op_idx < block.ops.len() {
-            let op = &block.ops[op_idx];
-            let reads_live_carrier = op.inputs.iter().any(|input| {
-                carrier_access(input, namer, carriers)
-                    .iter()
-                    .any(|&(index, mask, _)| mask & live[index] != 0)
-            });
-            if reads_live_carrier {
-                return CallResultUse::Observed;
+        match scan_caller_block(
+            block,
+            start_op,
+            &mut live,
+            namer,
+            carriers,
+            overwritten,
+            userop_classes,
+            no_float_arg_read,
+        ) {
+            Some(CallResultUse::Forwarded) => {
+                saw_forwarded = true;
+                continue;
             }
-            // Something may still be in a register the callee left it in.
-            let result_live = |arg_only: bool| {
-                carriers.iter().zip(&live).any(|(carrier, &bytes)| {
-                    bytes != 0 && carrier.possible && (carrier.is_arg || !arg_only)
-                })
-            };
-            if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
-                // A later call's raw inputs name only the target: its
-                // arguments are implicit. A live carrier that is also an
-                // argument register may be read by that call, so the earlier
-                // result may be consumed.
-                if result_live(true) {
-                    return CallResultUse::Observed;
-                }
-                // The path ends here only if the call writes over whatever
-                // may still hold the result; a preserved register stays live
-                // past it.
-                let written = overwritten(op);
-                if carriers
-                    .iter()
-                    .zip(&live)
-                    .zip(written)
-                    .any(|((carrier, &bytes), written)| carrier.possible && bytes & !written != 0)
-                {
-                    return CallResultUse::Unknown;
-                }
-                path_ended = true;
-                break;
-            }
-            if op.opcode == PcodeOpcode::CallOther && clobbers_call_registers(op, userop_classes) {
-                return CallResultUse::Unknown;
-            }
-            if op.opcode == PcodeOpcode::Return {
-                if result_live(false) {
-                    saw_forwarded = true;
-                }
-                path_ended = true;
-                break;
-            }
-            if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
-                if op_idx + 1 != block.ops.len() {
-                    return CallResultUse::Unknown;
-                }
-                follow_successors = true;
-                break;
-            }
-            if op.opcode == PcodeOpcode::BranchInd {
-                return CallResultUse::Unknown;
-            }
-            if let Some(output) = op.output.as_ref() {
-                let mut wrote_carrier = false;
-                for (index, mask, exact) in carrier_access(output, namer, carriers) {
-                    if exact {
-                        live[index] &= !mask;
-                        wrote_carrier = true;
-                    }
-                }
-                if wrote_carrier && live.iter().all(|&bytes| bytes == 0) {
-                    path_ended = true;
-                    break;
-                }
-            }
-            op_idx += 1;
+            Some(CallResultUse::Unobserved) => continue,
+            Some(verdict) => return verdict,
+            None => {}
         }
-        if path_ended {
-            continue;
-        }
-        if !follow_successors && op_idx >= block.ops.len() {
-            follow_successors = true;
-        }
-        if follow_successors {
-            let Some(next_blocks) = successors.get(&block_id) else {
-                return CallResultUse::Unknown;
-            };
-            if next_blocks.is_empty() {
-                return CallResultUse::Unknown;
-            }
-            // A caller window starts at the call, so a branch back to an
-            // earlier caller block leaves it and the CFG builder silently
-            // drops that edge. Both outcomes of a conditional branch (and the
-            // one target of a jump) must be present, or the path set is
-            // incomplete and no proof can rest on it.
-            let expected = match block.ops.last().map(|op| op.opcode) {
-                Some(PcodeOpcode::CBranch) => Some(2),
-                Some(PcodeOpcode::Branch) => Some(1),
-                _ => None,
-            };
-            if expected.is_some_and(|expected| next_blocks.len() != expected) {
-                return CallResultUse::Unknown;
-            }
-            for &successor in next_blocks {
-                work.push((successor, 0, live.clone()));
-            }
+        let Some(next_blocks) = complete_successors(block) else {
+            return CallResultUse::Unknown;
+        };
+        for &successor in next_blocks {
+            work.push((successor, 0, live.clone()));
         }
     }
     if saw_forwarded {
@@ -985,6 +1041,7 @@ struct CallerReturnResolver<'a> {
     binary: &'a LoadedBinary,
     namer: &'a RegisterNamer,
     carriers: &'a [Carrier],
+    is_sysv_amd64: bool,
     userop_classes: &'a UseropClasses,
 }
 
@@ -1055,13 +1112,20 @@ impl CallerReturnResolver<'_> {
                 can_be_unobserved = false;
                 continue;
             };
-            let use_kind = call_result_use_in_caller_pcode(
+            let no_float_arg_read =
+                |block: &fission_pcode::PcodeBasicBlock, call_idx: usize, op: &PcodeOp| {
+                    self.is_sysv_amd64
+                        && is_sysv_variadic_import_call(self.binary, op)
+                        && sysv_al_is_zero_before_call(block, call_idx, self.namer)
+                };
+            let use_kind = call_result_use_in_caller_pcode_with(
                 &pcode,
                 self.namer,
                 call_site,
                 &carriers,
                 &overwritten,
                 self.userop_classes,
+                &no_float_arg_read,
             );
             match use_kind {
                 CallResultUse::Unobserved => {}
@@ -1106,6 +1170,8 @@ pub(super) fn internal_function_caller_return_status(
                 binary,
                 namer: namer.as_ref(),
                 carriers: &carriers,
+                is_sysv_amd64: options.calling_convention
+                    == fission_core::CallingConvention::SystemVAmd64,
                 userop_classes: &options.userop_classes,
             }
             .function_caller_return_status(target, &mut HashSet::new())
@@ -1788,4 +1854,252 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn sysv_al_zero_before_variadic_call_ignores_live_float_carrier() {
+        let namer = namer();
+        let mut carriers = sysv(true);
+        for c in &mut carriers {
+            c.possible = true;
+        }
+        let make_block = |al_val: Option<i64>| {
+            let mut ops = vec![call_op(0x1000)];
+            // Overwrite RAX and RDX before the second call.
+            if let Some(al) = al_val {
+                ops.push(op(
+                    0x1004,
+                    PcodeOpcode::Copy,
+                    Some(reg(0x00, 4)),
+                    vec![cst(al, 4)],
+                ));
+                ops.push(op(
+                    0x1004,
+                    PcodeOpcode::IntZExt,
+                    Some(reg(0x00, 8)),
+                    vec![reg(0x00, 4)],
+                ));
+            } else {
+                ops.push(op(
+                    0x1004,
+                    PcodeOpcode::Copy,
+                    Some(reg(0x00, 8)),
+                    vec![reg(0x20, 8)],
+                ));
+            }
+            ops.push(op(
+                0x1008,
+                PcodeOpcode::Copy,
+                Some(reg(0x10, 8)),
+                vec![cst(0, 8)],
+            ));
+            ops.push(call_op(0x1010));
+            ops.push(op(0x1015, PcodeOpcode::Return, None, vec![cst(0, 8)]));
+            one_block(ops)
+        };
+        let by_abi = |_: &PcodeOp| every_byte(&carriers);
+        let al_zero = |block: &PcodeBasicBlock, idx: usize, _: &PcodeOp| {
+            sysv_al_is_zero_before_call(block, idx, &namer)
+        };
+
+        assert!({
+            let b = make_block(Some(0));
+            sysv_al_is_zero_before_call(&b.blocks[0], b.blocks[0].ops.len() - 2, &namer)
+        });
+        assert!(!{
+            let b = make_block(Some(1));
+            sysv_al_is_zero_before_call(&b.blocks[0], b.blocks[0].ops.len() - 2, &namer)
+        });
+        assert!(!{
+            let b = make_block(None);
+            sysv_al_is_zero_before_call(&b.blocks[0], b.blocks[0].ops.len() - 2, &namer)
+        });
+
+        let userop_classes = UseropClasses::default();
+        assert_eq!(
+            call_result_use_in_caller_pcode_with(
+                &make_block(Some(0)),
+                &namer,
+                0x1000,
+                &carriers,
+                &by_abi,
+                &userop_classes,
+                &al_zero,
+            ),
+            CallResultUse::Unobserved
+        );
+        assert_eq!(
+            call_result_use_in_caller_pcode_with(
+                &make_block(Some(1)),
+                &namer,
+                0x1000,
+                &carriers,
+                &by_abi,
+                &userop_classes,
+                &al_zero,
+            ),
+            CallResultUse::Observed
+        );
+    }
+}
+
+fn kills_last_carrier(
+    op: &PcodeOp,
+    namer: &RegisterNamer,
+    carriers: &[Carrier],
+    live: &mut [u32],
+) -> bool {
+    let Some(output) = op.output.as_ref() else {
+        return false;
+    };
+    let mut wrote_carrier = false;
+    for (index, mask, exact) in carrier_access(output, namer, carriers) {
+        if exact {
+            live[index] &= !mask;
+            wrote_carrier = true;
+        }
+    }
+    wrote_carrier && live.iter().all(|&bytes| bytes == 0)
+}
+
+fn has_live_result(
+    carriers: &[Carrier],
+    live: &[u32],
+    namer: &RegisterNamer,
+    arg_only: bool,
+    ignore_float_args: bool,
+) -> bool {
+    carriers.iter().zip(live).any(|(carrier, &bytes)| {
+        bytes != 0
+            && carrier.possible
+            && (carrier.is_arg || !arg_only)
+            && !(ignore_float_args
+                && (carrier.float
+                    || namer.float_param_offsets.iter().any(|&param| {
+                        carrier.base <= param && param < carrier.base + u64::from(carrier.width)
+                    })))
+    })
+}
+
+fn caller_blocks(pcode: &PcodeFunction) -> Option<HashMap<u32, &fission_pcode::PcodeBasicBlock>> {
+    let mut blocks = HashMap::with_capacity(pcode.blocks.len());
+    for block in &pcode.blocks {
+        if blocks.insert(block.index, block).is_some() {
+            return None;
+        }
+    }
+
+    for block in &pcode.blocks {
+        if block
+            .successors
+            .iter()
+            .any(|successor| !blocks.contains_key(successor))
+        {
+            return None;
+        }
+    }
+
+    Some(blocks)
+}
+
+fn complete_successors(block: &fission_pcode::PcodeBasicBlock) -> Option<&[u32]> {
+    let next_blocks = &block.successors;
+    if next_blocks.is_empty() {
+        return None;
+    }
+    // A caller window starts at the call, so a branch back to an
+    // earlier caller block leaves it and the CFG builder silently
+    // drops that edge. Both outcomes of a conditional branch (and the
+    // one target of a jump) must be present, or the path set is
+    // incomplete and no proof can rest on it.
+    let expected = match block.ops.last().map(|op| op.opcode) {
+        Some(PcodeOpcode::CBranch) => Some(2),
+        Some(PcodeOpcode::Branch) => Some(1),
+        _ => None,
+    };
+    if expected.is_some_and(|expected| next_blocks.len() != expected) {
+        return None;
+    }
+    Some(next_blocks)
+}
+
+fn reads_live_carrier(
+    op: &PcodeOp,
+    namer: &RegisterNamer,
+    carriers: &[Carrier],
+    live: &[u32],
+) -> bool {
+    op.inputs.iter().any(|input| {
+        carrier_access(input, namer, carriers)
+            .iter()
+            .any(|&(index, mask, _)| mask & live[index] != 0)
+    })
+}
+
+fn scan_caller_block(
+    block: &fission_pcode::PcodeBasicBlock,
+    start_op: usize,
+    live: &mut [u32],
+    namer: &RegisterNamer,
+    carriers: &[Carrier],
+    overwritten: &Overwritten<'_>,
+    userop_classes: &UseropClasses,
+    no_float_arg_read: &dyn Fn(&fission_pcode::PcodeBasicBlock, usize, &PcodeOp) -> bool,
+) -> Option<CallResultUse> {
+    let mut op_idx = start_op;
+
+    while op_idx < block.ops.len() {
+        let op = &block.ops[op_idx];
+        if reads_live_carrier(op, namer, carriers, live) {
+            return Some(CallResultUse::Observed);
+        }
+        // Something may still be in a register the callee left it in.
+        if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+            // A later call's raw inputs name only the target: its
+            // arguments are implicit. A live carrier that is also an
+            // argument register may be read by that call, so the earlier
+            // result may be consumed. Under SysV AMD64, a variadic call
+            // with proven `%al == 0` consumes no vector argument register.
+            let ignore_float = no_float_arg_read(block, op_idx, op);
+            if has_live_result(carriers, live, namer, true, ignore_float) {
+                return Some(CallResultUse::Observed);
+            }
+            // The path ends here only if the call writes over whatever
+            // may still hold the result; a preserved register stays live
+            // past it.
+            let written = overwritten(op);
+            if carriers
+                .iter()
+                .zip(live.iter())
+                .zip(written)
+                .any(|((carrier, &bytes), written)| carrier.possible && bytes & !written != 0)
+            {
+                return Some(CallResultUse::Unknown);
+            }
+            return Some(CallResultUse::Unobserved);
+        }
+        if op.opcode == PcodeOpcode::CallOther && clobbers_call_registers(op, userop_classes) {
+            return Some(CallResultUse::Unknown);
+        }
+        if op.opcode == PcodeOpcode::Return {
+            if has_live_result(carriers, live, namer, false, false) {
+                return Some(CallResultUse::Forwarded);
+            }
+            return Some(CallResultUse::Unobserved);
+        }
+        if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            if op_idx + 1 != block.ops.len() {
+                return Some(CallResultUse::Unknown);
+            }
+
+            break;
+        }
+        if op.opcode == PcodeOpcode::BranchInd {
+            return Some(CallResultUse::Unknown);
+        }
+        if kills_last_carrier(op, namer, carriers, live) {
+            return Some(CallResultUse::Unobserved);
+        }
+        op_idx += 1;
+    }
+    None
 }

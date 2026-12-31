@@ -1895,3 +1895,93 @@ fn a_merged_value_that_is_only_copied_on_is_not_observed() {
     assert!(builder.is_observed_from_block_head(3, &r0));
     assert!(!builder.is_observed_from_block_head(3, &flag));
 }
+
+#[test]
+fn non_loop_register_copy_to_predicate_merge_keeps_hw_name() {
+    // Entry (b0) writes r8 (0x80) = 0 and jumps conditionally to b1 or b2.
+    // b1 writes r8 = rbx (0x18) unconditionally and jumps to b2.
+    // b2 tests r14b and branches to b3 (which reads r8) or b4.
+    let r8 = register(0x80, 8);
+    let rbx = register(0x18, 8);
+    let r14b = register(0xb0, 1);
+    let ret_val = register(0x00, 8);
+
+    let mut b0 = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(r8.clone()), vec![constant(0)]),
+            op(
+                1,
+                PcodeOpcode::CBranch,
+                None,
+                vec![constant(0x1020), r14b.clone()],
+            ),
+        ],
+    );
+    b0.successors = vec![1, 2];
+
+    let mut b1 = block_at(
+        0x1010,
+        1,
+        vec![
+            op(2, PcodeOpcode::Copy, Some(r8.clone()), vec![rbx.clone()]),
+            op(3, PcodeOpcode::Branch, None, vec![constant(0x1020)]),
+        ],
+    );
+    b1.successors = vec![2];
+
+    let mut b2 = block_at(
+        0x1020,
+        2,
+        vec![
+            op(
+                4,
+                PcodeOpcode::IntEqual,
+                Some(register(0x206, 1)),
+                vec![r8.clone(), constant(10)],
+            ),
+            op(
+                5,
+                PcodeOpcode::CBranch,
+                None,
+                vec![constant(0x1030), register(0x206, 1)],
+            ),
+        ],
+    );
+    b2.successors = vec![3, 4];
+
+    let b3 = block_at(
+        0x1030,
+        3,
+        vec![op(6, PcodeOpcode::Return, None, vec![ret_val])],
+    );
+
+    let b4 = block_at(
+        0x1040,
+        4,
+        vec![op(7, PcodeOpcode::Return, None, vec![r8.clone()])],
+    );
+
+    let pcode = pcode_function(vec![b0, b1, b2, b3, b4]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.pointer_size = 8;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.run_incremental_heritage().expect("heritage");
+    let b1 = &pcode.blocks[1];
+    let b1_op = &b1.ops[0];
+    let plan = ReplacementValuePlan::incomplete(
+        ReplacementReadClass::Merge,
+        MaterializationRejectionReason::MissingMergeBinding,
+    );
+    let rhs = PreHirExpr::Var("rbx".to_string());
+    let resolved =
+        builder.live_register_lhs_name_for_safe_missing_merge(b1, 0, b1_op, &r8, &rhs, plan);
+    assert_eq!(
+        resolved,
+        Some(("r8".to_string(), 8)),
+        "expected unconditional non-loop register copy to keep r8, proof={:?}",
+        builder.describe_missing_merge_binding_proof(b1, 0, &r8, &rhs)
+    );
+}

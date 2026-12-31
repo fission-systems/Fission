@@ -184,9 +184,9 @@ pub struct World<'a> {
     /// The bytes the `n`th call writes, given its arguments: the same stub
     /// the machine side runs, so a value cached across a call is caught.
     pub call_writes: Option<&'a dyn Fn(usize, &[u64]) -> Vec<(u64, u8)>>,
-    /// Call sites that do not return. A call made from one ends the run, as
-    /// it ends the machine's.
-    pub no_return_sites: Option<&'a std::collections::BTreeSet<u64>>,
+    /// The machine's calls. A tree call made from the site of one that does
+    /// not return ends the run, as it ends the machine's.
+    pub flow: Option<&'a crate::call_sites::MachineFlow>,
     /// Where each local whose address the body takes lives. Such a local is
     /// memory, not a variable: `&x` passed to a call, or `*(&x + 4)`, reads
     /// the bytes `x` is stored in. A body that takes the address of a local

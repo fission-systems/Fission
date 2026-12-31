@@ -1350,3 +1350,78 @@ fn a_straight_run_agrees_with_the_transfer_function() {
         "{known} known, {unknown} unknown"
     );
 }
+
+#[test]
+fn callee_saved_register_survives_call_while_caller_saved_clears() {
+    let rbp = reg(0x28, 8);
+    let rax = reg(0x00, 8);
+    let callee = Varnode {
+        space_id: RAM,
+        offset: 0x2400,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let f = func(vec![
+        vec![
+            copy(rbp.clone(), c(0x4bd0, 8)),
+            copy(rax.clone(), c(0x99, 8)),
+            op(PcodeOpcode::Call, None, vec![callee]),
+        ],
+        vec![ret()],
+    ]);
+
+    let without_cs =
+        ConditionalConstantAnalysis::new(ConditionalConstConfig::default()).analyze(&f);
+    assert_eq!(without_cs.outcome, AnalysisOutcome::Converged);
+    assert_eq!(
+        without_cs.constant_at_entry(1, &rbp, ByteOrder::Little),
+        None
+    );
+
+    let with_cs = ConditionalConstantAnalysis::new(ConditionalConstConfig {
+        callee_saved_ranges: vec![(RUST_SLEIGH_REGISTER_SPACE_ID, 0x28, 8)],
+        ..ConditionalConstConfig::default()
+    })
+    .analyze(&f);
+    assert_eq!(with_cs.outcome, AnalysisOutcome::Converged);
+    assert_eq!(
+        with_cs.constant_at_entry(1, &rbp, ByteOrder::Little),
+        Some(0x4bd0)
+    );
+    assert_eq!(with_cs.constant_at_entry(1, &rax, ByteOrder::Little), None);
+}
+
+#[test]
+fn duplicate_block_start_does_not_abort_unrelated_block_constants() {
+    let rbp = reg(0x28, 8);
+    let cond = reg(0x206, 1);
+    let mut f = func(vec![
+        vec![copy(rbp.clone(), c(0x4bd0, 8)), cbranch(1, cond.clone())],
+        vec![ret()],
+        vec![cbranch(4, cond)],
+        vec![branch(2)],
+        vec![ret()],
+    ]);
+    // Give blocks 2 and 3 explicit successors and the same start_address
+    // (as an intra-instruction `rep` loop does); block 0 -> block 1 is
+    // unrelated to that duplicate.
+    f.blocks[0].successors = vec![1, 2];
+    f.blocks[2].successors = vec![3, 4];
+    f.blocks[3].successors = vec![2];
+    let dup_addr = f.blocks[2].start_address;
+    f.blocks[3].start_address = dup_addr;
+    for o in &mut f.blocks[3].ops {
+        o.address = dup_addr;
+    }
+
+    let facts = ConditionalConstantAnalysis::new(ConditionalConstConfig::default()).analyze(&f);
+    assert_eq!(facts.outcome, AnalysisOutcome::Converged);
+    assert_eq!(
+        facts.constant_at_entry(1, &rbp, ByteOrder::Little),
+        Some(0x4bd0)
+    );
+    // Block 3 explicitly branches to the duplicated start, so it stays
+    // conservatively opaque and clears exit state into block 2.
+    assert_eq!(facts.constant_at_entry(2, &rbp, ByteOrder::Little), None);
+}

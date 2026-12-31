@@ -290,6 +290,27 @@ fn an_early_exit_on_a_call_result_still_tests_the_result() {
     );
 }
 
+/// Code after `error(1, ...)` runs unless `error` is glibc's
+/// (`fixtures/status_exit_fixture.c`). The unversioned import once lost
+/// everything after the call, although that `error` may return; and the glibc
+/// one, whose tree stops at the call, was compared with a machine that went on.
+#[test]
+fn code_after_an_error_call_is_dropped_only_where_glibc_exits() {
+    for fixture in [
+        "status_exit_fixture.so",
+        "unversioned_status_exit_fixture.so",
+    ] {
+        for name in ["refuse_negative", "warn_negative", "report"] {
+            let report = check_in(fixture, name);
+            assert!(
+                matches!(report.outcome, VerifyOutcome::Equivalent { checked: RUNS }),
+                "{fixture} {name}: {:?}",
+                report.outcome
+            );
+        }
+    }
+}
+
 /// A test that picks one of two tail calls
 /// (`fixtures/conditional_tail_call_fixture.c`): the compiler leaves
 /// `je on_b@plt` with `jmp on_a@plt` after it. Lowered as an unconditional

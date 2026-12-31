@@ -379,6 +379,7 @@ fn main() {
     let analysis = ConditionalConstantAnalysis::new(ConditionalConstConfig {
         byte_order: ByteOrder::Little,
         max_block_visits: 20_000,
+        callee_saved_ranges: Vec::new(),
     });
     let facts = analysis.analyze(&cond_func);
     assert_eq!(facts.proven_branch_count(), 1);

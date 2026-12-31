@@ -545,8 +545,43 @@ impl<'a> PreviewBuilder<'a> {
             } else {
                 ByteOrder::Little
             };
+            let callee_saved_ranges = if self.options.cspec_unaffected_offsets.is_empty() {
+                Vec::new()
+            } else {
+                let mut reg_spaces: Vec<u64> = Vec::new();
+                for op in self.pcode.blocks.iter().flat_map(|b| &b.ops) {
+                    for vn in op.output.iter().chain(&op.inputs) {
+                        if !vn.is_constant
+                            && fission_pcode_ir::space::is_register_space_id(vn.space_id)
+                            && !reg_spaces.contains(&vn.space_id)
+                        {
+                            reg_spaces.push(vn.space_id);
+                        }
+                    }
+                }
+                let word = self.options.pointer_size.max(1);
+                let mut ranges = Vec::new();
+                for &offset in &self.options.cspec_unaffected_offsets {
+                    let size = self
+                        .options
+                        .sla_register_map
+                        .as_ref()
+                        .and_then(|map| {
+                            map.keys()
+                                .filter(|&&(off, _)| off == offset)
+                                .map(|&(_, sz)| sz)
+                                .max()
+                        })
+                        .unwrap_or(word);
+                    for &space_id in &reg_spaces {
+                        ranges.push((space_id, offset, size));
+                    }
+                }
+                ranges
+            };
             let facts = ConditionalConstantAnalysis::new(ConditionalConstConfig {
                 byte_order,
+                callee_saved_ranges,
                 ..ConditionalConstConfig::default()
             })
             .analyze(self.pcode);
@@ -697,7 +732,21 @@ impl<'a> PreviewBuilder<'a> {
             return lower_at_use(self, visiting);
         };
         let def = block.ops[def_idx].clone();
-        // A partial write of the storage read here is not an expression of it.
+        // The register read here may be the low part of a wider one that was
+        // written by extending it: x86-64 `mov eax, [table + idx*4]` writes
+        // `rax`, and the `cdqe` after it reads `eax`. The value is the one
+        // extended.
+        if let Some(extended) = extended_low_part(&def, vn, self.options.is_big_endian) {
+            return self.rebuild_dispatch_value(
+                pcode_idx,
+                def_idx,
+                extended,
+                entry_constants,
+                visiting,
+                depth + 1,
+            );
+        }
+        // Any other partial write of the storage is not an expression of it.
         if def.output.as_ref() != Some(vn) {
             return lower_at_use(self, visiting);
         }
@@ -2281,6 +2330,28 @@ fn combine_and_bounds(lhs: Option<u64>, rhs: Option<u64>, conjunction: bool) -> 
             _ => None,
         }
     }
+}
+
+/// The operand of the extension `def`, when `read` is the part of its output
+/// that holds the operand as it was.
+fn extended_low_part<'op>(
+    def: &'op PcodeOp,
+    read: &Varnode,
+    is_big_endian: bool,
+) -> Option<&'op Varnode> {
+    if !matches!(def.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt) {
+        return None;
+    }
+    let ([operand], Some(output)) = (def.inputs.as_slice(), def.output.as_ref()) else {
+        return None;
+    };
+    let above = u64::from(output.size.checked_sub(read.size)?);
+    let low_part = output.offset + if is_big_endian { above } else { 0 };
+    (above > 0
+        && operand.size == read.size
+        && output.space_id == read.space_id
+        && read.offset == low_part)
+        .then_some(operand)
 }
 
 /// Whether two varnodes share a byte of storage.

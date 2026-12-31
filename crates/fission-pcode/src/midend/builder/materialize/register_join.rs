@@ -1282,7 +1282,29 @@ impl<'a> PreviewBuilder<'a> {
         {
             return self.sla_hw_name(output.offset, 4).map(|name| (name, 4));
         }
-        if live_register_loop_carried {
+        let safe_non_loop_register_copy_join = live_register_join
+            && !live_register_loop_carried
+            && op.opcode == PcodeOpcode::Copy
+            && matches!(rhs, PreHirExpr::Var(_))
+            && output.size == self.options.pointer_size
+            && !self.register_namer().is_primary_return_register(output)
+            && !self
+                .abi_state()
+                .param_slot_for_varnode(output)
+                .is_some_and(|slot| slot < self.named_entry_param_arity())
+            && !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+            && !self.previous_value_computed_again_after(
+                LoweringSite {
+                    block_idx: definition_block_idx,
+                    op_idx,
+                },
+                output,
+            )
+            && !self
+                .dom_tree
+                .dominates(definition_block_idx, merge_block_idx)
+            && !self.block_can_reach(merge_block_idx, definition_block_idx, merge_block_idx);
+        if live_register_loop_carried || safe_non_loop_register_copy_join {
             // A missing loop-header incoming value can be the ABI-owned entry
             // state rather than an unowned scratch register. When entry-use
             // inference has already proved this slot is a formal parameter,
@@ -1291,7 +1313,8 @@ impl<'a> PreviewBuilder<'a> {
             // use their hardware identity below; prior-definition cases are
             // likewise handled by the existing loop-carrier proof before this
             // missing-merge fallback.
-            if let Some(param_index) = self.abi_state().param_slot_for_varnode(output)
+            if live_register_loop_carried
+                && let Some(param_index) = self.abi_state().param_slot_for_varnode(output)
                 && param_index < self.named_entry_param_arity()
             {
                 let name = self.abi_state().param_name(param_index);

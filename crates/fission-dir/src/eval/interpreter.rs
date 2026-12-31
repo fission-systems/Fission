@@ -266,7 +266,7 @@ macro_rules! define_interp {
                 globals: Option<&'w std::collections::HashMap<String, u64>>,
                 global_types: Option<&'w std::collections::HashMap<String, NirType>>,
                 call_return: Option<&'w dyn Fn(usize) -> u64>,
-                no_return_sites: Option<&'w std::collections::BTreeSet<u64>>,
+                flow: Option<&'w crate::call_sites::MachineFlow>,
                 local_addresses: Option<&'w std::collections::HashMap<String, u64>>,
                 /// Calls made so far, in order. Behind a cell because
                 /// evaluating an expression is otherwise read-only.
@@ -669,7 +669,8 @@ macro_rules! define_interp {
                             args,
                             arg_bits,
                         });
-                        if env.no_return_sites.is_some_and(|sites| sites.contains(&site)) {
+                        let first_arg = calls[n].args.first().map(|arg| *arg as u64);
+                        if env.flow.is_some_and(|flow| flow.call_ends_run(site, first_arg)) {
                             return Err(anyhow::Error::new(super::NoReturnStop));
                         }
                         if let Some(call_writes) = env.call_writes {
@@ -1793,7 +1794,7 @@ macro_rules! define_interp {
                     globals: world.globals,
                     global_types: world.global_types,
                     call_return: world.call_return,
-                    no_return_sites: world.no_return_sites,
+                    flow: world.flow,
                     local_addresses: world.local_addresses,
                     calls: RefCell::new(Vec::new()),
                     discard_return: !observe_return,

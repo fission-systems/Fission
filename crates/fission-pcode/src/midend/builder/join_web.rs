@@ -282,6 +282,8 @@ pub(super) struct JoinWebState {
     /// (even one that is dropped) aborts the rebuild it belongs to; the
     /// rebuild gets a cell of its own.
     pub(super) aborted: std::rc::Rc<std::cell::Cell<Option<JoinWebRepairFailure>>>,
+    /// The first rejected placement survives even when its trial fork is discarded.
+    pub(super) rejected_placement: std::rc::Rc<std::cell::Cell<Option<JoinWebPlacement>>>,
     /// Blocks whose branch condition, when it was lowered, read a web value:
     /// a cached condition reused at another site carries those reads.
     pub(super) terminator_web_reads: BTreeSet<usize>,
@@ -890,7 +892,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             if self.join_web.placements.last() != Some(&record) {
                 if self.join_web_placement_declines(&record) {
-                    self.join_web_abort(JoinWebRepairFailure::Reevaluation, &record);
+                    self.reject_web_placement(record);
                 }
                 self.join_web.placements.push(record);
             }
@@ -947,7 +949,7 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 if self.join_web.placements.last() != Some(&record) {
                     if self.join_web_placement_declines(&record) {
-                        self.join_web_abort(JoinWebRepairFailure::Reevaluation, &record);
+                        self.reject_web_placement(record);
                     }
                     self.join_web.placements.push(record);
                 }
@@ -1240,6 +1242,13 @@ impl<'a> PreviewBuilder<'a> {
                     || self.join_web_leaf_between(placed, read, *leaf)
             })
         })
+    }
+
+    fn reject_web_placement(&mut self, record: JoinWebPlacement) {
+        if self.join_web.aborted.get().is_none() {
+            self.join_web.rejected_placement.set(Some(record));
+        }
+        self.join_web_abort(JoinWebRepairFailure::Reevaluation, &record);
     }
 
     /// Stop the rebuild at the first violation no later check can clear: the
@@ -2322,6 +2331,7 @@ impl<'a> PreviewBuilder<'a> {
                 Some(checkpoint) => {
                     let mut fresh = checkpoint.builder;
                     fresh.join_web.aborted = Default::default();
+                    fresh.join_web.rejected_placement = Default::default();
                     fresh.join_web.seed = Some(seed.clone());
                     (fresh, true)
                 }

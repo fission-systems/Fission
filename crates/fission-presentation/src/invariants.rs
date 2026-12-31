@@ -387,7 +387,7 @@ fn is_presentation_pure_intrinsic(target: &str) -> bool {
     )
 }
 
-fn count_real_calls_in_stmts(stmts: &[HirStmt]) -> usize {
+pub(super) fn count_real_calls_in_stmts(stmts: &[HirStmt]) -> usize {
     stmts.iter().map(count_real_calls_in_stmt).sum()
 }
 
@@ -437,7 +437,7 @@ fn count_real_calls_in_stmt(stmt: &HirStmt) -> usize {
     }
 }
 
-fn count_real_calls_in_expr(expr: &HirExpr) -> usize {
+pub(super) fn count_real_calls_in_expr(expr: &HirExpr) -> usize {
     match expr {
         HirExpr::Call { target, args, .. } => {
             let self_count = if is_presentation_pure_intrinsic(target) {
@@ -475,7 +475,7 @@ fn count_real_calls_in_expr(expr: &HirExpr) -> usize {
     }
 }
 
-fn count_loads_in_stmts(stmts: &[HirStmt], globals: &StdHashSet<String>) -> usize {
+pub(super) fn count_loads_in_stmts(stmts: &[HirStmt], globals: &StdHashSet<String>) -> usize {
     stmts.iter().map(|s| count_loads_in_stmt(s, globals)).sum()
 }
 
@@ -527,7 +527,7 @@ fn count_loads_in_stmt(stmt: &HirStmt, globals: &StdHashSet<String>) -> usize {
     }
 }
 
-fn count_loads_in_expr(expr: &HirExpr, globals: &StdHashSet<String>) -> usize {
+pub(super) fn count_loads_in_expr(expr: &HirExpr, globals: &StdHashSet<String>) -> usize {
     match expr {
         HirExpr::Load { ptr, .. } => 1 + count_loads_in_expr(ptr, globals),
         HirExpr::Unary { expr, .. } | HirExpr::Cast { expr, .. } => {

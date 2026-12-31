@@ -1862,6 +1862,27 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
+    /// Whether the operation at `op_idx` only computes a value that nothing
+    /// reads, such as a flag of an `add` before it is set again.
+    pub(in crate::midend::builder) fn op_only_computes_a_dead_value(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+    ) -> bool {
+        let Some(op) = self
+            .pcode
+            .blocks
+            .get(block_idx)
+            .and_then(|block| block.ops.get(op_idx))
+        else {
+            return false;
+        };
+        Self::is_dead_propagating_opcode(op.opcode)
+            && op.output.as_ref().is_some_and(|output| {
+                self.prove_value_is_dead(block_idx, op_idx, output, &mut HashSet::default())
+            })
+    }
+
     fn prove_value_is_dead(
         &self,
         block_idx: usize,

@@ -238,3 +238,118 @@ fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
     assert!(code.contains("default:\n            return 11;"), "{code}");
     assert!(code.contains("return -7;"), "{code}");
 }
+
+/// gcc -O0 reloads the index and sign-extends it in the low half of the
+/// register it reloaded it to (`mov eax, [rbp-4]; cdqe`) before the add that
+/// forms the target. The switch is on the index its guard tests, not on the
+/// target: every label would then be a small number compared with an address.
+#[test]
+fn a_relative_table_indexed_through_a_sign_extension_switches_on_the_index() {
+    // See `x64_gcc_dispatch_index.c`: `switch (a % 11)` over 0..=5.
+    let code = decompile_fixture("x64_gcc_dispatch_index.elf", "0x260");
+    let (selector, cases) = switch_selector_and_cases(&code);
+    assert!(
+        code.contains(&format!("if ({selector} > 5) {{\n        return 7;")),
+        "the switch must be on the value the range check tests:\n{code}"
+    );
+    let cases: Vec<_> = cases
+        .iter()
+        .map(|(label, body)| (label.as_str(), body.as_str()))
+        .collect();
+    assert_eq!(
+        cases,
+        [
+            ("1", "(a2 << 1) + a2"),
+            ("2", "a2 ^ 5"),
+            ("3", "a2 - 9"),
+            ("4", "a1"),
+            ("5", "a2 + a1"),
+        ],
+        "{code}"
+    );
+    assert!(code.contains("default:\n            return a2;"), "{code}");
+}
+
+/// gcc -O2 computes the target in the register that indexes the table
+/// (`movslq rax, [rbx + rax*4]; add rax, rbx; jmp rax`), inside a loop that
+/// carries the register around. The statements that compute the target must
+/// not take the index's name: the switch after them would be on the target.
+#[test]
+fn a_target_computed_in_the_index_register_does_not_replace_the_index() {
+    // See `x64_gcc_dispatch_index.c`: `switch (c)` over 'a'..='g'.
+    let code = decompile_fixture("x64_gcc_dispatch_index.elf", "0x330");
+    let (selector, cases) = switch_selector_and_cases(&code);
+    let assigned: Vec<_> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(&format!("{selector} = ")))
+        .collect();
+    assert!(
+        matches!(assigned[..], [index] if index.ends_with(" - 97;")),
+        "the selector must be the index alone, not the loaded target:\n{code}"
+    );
+    let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
+    // Slot 5 ('f') is not a case of the source; it shares the `default:` arm.
+    assert_eq!(labels, ["0", "1", "2", "3", "4", "6"], "{code}");
+}
+
+/// A case body that starts by clearing the register the target was computed in
+/// (`xor eax, eax` before a variadic call) names that register without needing
+/// what it holds, so the target still has no reader but the jump. Taken for a
+/// reader, it left the target under the index's name where two values of the
+/// index meet, and the switch compared slot numbers with an address.
+#[test]
+fn a_case_that_clears_the_index_register_does_not_keep_the_target_in_it() {
+    // See `x64_gcc_dispatch_index.c`: `switch (c)` over 0..=6, with `c` one of
+    // two calls' results less 97 or 90.
+    let code = decompile_fixture("x64_gcc_dispatch_index.elf", "0x3cf");
+    let (selector, cases) = switch_selector_and_cases(&code);
+    let index = selector.rsplit([' ', ')', '(']).next().unwrap_or_default();
+    let assigned: Vec<_> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(&format!("{index} = ")))
+        .collect();
+    assert!(
+        !assigned.is_empty()
+            && assigned
+                .iter()
+                .all(|line| line.contains(" - 97") || line.contains(" - 90")),
+        "`{selector}` must be the index, not the loaded target; it is assigned {assigned:?}:\n{code}"
+    );
+    let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["1", "2", "3", "4", "5", "6"], "{code}");
+}
+
+/// What follows the jump may name something the dispatch computed without
+/// depending on it: a shift by a constant keeps the old flags for a count of
+/// zero, `sbb eax, eax` takes a register from itself, and a multi-byte `nop`
+/// forms an address it does not use. None of them needs the target, so it must
+/// not take the index's name.
+#[test]
+fn a_case_that_only_names_what_the_dispatch_computed_does_not_keep_the_target() {
+    // See `x64_gcc_dispatch_index.c`. Slot 5 is not a case of the source, and
+    // `skip`'s slot 1 is the body the `default:` arm goes to.
+    for (function, address, slots) in [
+        ("shift", "0x4b0", &["0", "1", "2", "3", "4", "5"][..]),
+        ("mask", "0x580", &["0", "1", "2", "3", "4"][..]),
+        ("skip", "0x640", &["0", "2", "3", "4", "5", "6"][..]),
+    ] {
+        let code = decompile_fixture("x64_gcc_dispatch_index.elf", address);
+        let (selector, cases) = switch_selector_and_cases(&code);
+        let index = selector.rsplit([' ', ')', '(']).next().unwrap_or_default();
+        let assigned: Vec<_> = code
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with(&format!("{index} = ")))
+            .collect();
+        // The table's entries are the only `uint`s these functions load.
+        assert!(
+            !assigned.is_empty() && !assigned.iter().any(|line| line.contains("*(uint *)")),
+            "{function}: `{selector}` must be the index, not the loaded target; \
+             it is assigned {assigned:?}:\n{code}"
+        );
+        let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, slots, "{function}:\n{code}");
+    }
+}

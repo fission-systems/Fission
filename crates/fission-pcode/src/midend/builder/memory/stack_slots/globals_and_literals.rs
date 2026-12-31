@@ -393,7 +393,11 @@ impl<'a> PreviewBuilder<'a> {
         // integer therefore "lands" in whichever comes first: the constant 11
         // (SIGSEGV, to `raise`) read back as `".interp"`, which is the section
         // name sitting at offset 11 of the section-name table.
-        if !section.is_readable || section.is_writable || section.is_executable {
+        if !section.is_readable
+            || section.is_writable
+            || section.is_executable
+            || is_non_data_metadata_section(&section.name)
+        {
             return None;
         }
         let offset_in_section = address.checked_sub(section.virtual_address)?;
@@ -686,4 +690,68 @@ fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<S
         return None;
     }
     String::from_utf16(&units).ok()
+}
+
+/// Reject read-only allocated ELF/linker metadata sections (`.interp`,
+/// `.dynstr`, `.note.*`, `.rela.*`, `.eh_frame*`, etc.) so small struct or
+/// array offsets in PIE binaries are not mistaken for string literals.
+fn is_non_data_metadata_section(name: &str) -> bool {
+    let name = name.trim();
+    matches!(
+        name,
+        ".interp"
+            | ".dynsym"
+            | ".dynstr"
+            | ".symtab"
+            | ".strtab"
+            | ".shstrtab"
+            | ".comment"
+            | ".eh_frame"
+            | ".eh_frame_hdr"
+            | ".gcc_except_table"
+            | ".gnu.hash"
+            | ".gnu.version"
+            | ".gnu.version_r"
+            | ".gnu.version_d"
+            | ".hash"
+    ) || name.starts_with(".note.")
+        || name.starts_with(".rela.")
+        || name.starts_with(".rel.")
+        || name.starts_with(".gnu.")
+}
+
+#[cfg(test)]
+mod string_literal_tests {
+    use super::is_non_data_metadata_section;
+
+    #[test]
+    fn metadata_sections_are_rejected_while_data_sections_stay_eligible() {
+        for name in [
+            ".interp",
+            ".dynstr",
+            ".dynsym",
+            ".strtab",
+            ".shstrtab",
+            ".comment",
+            ".eh_frame",
+            ".eh_frame_hdr",
+            ".note.ABI-tag",
+            ".note.gnu.property",
+            ".rela.dyn",
+            ".rel.plt",
+            ".gnu.hash",
+            ".gnu.version",
+        ] {
+            assert!(
+                is_non_data_metadata_section(name),
+                "expected reject: {name}"
+            );
+        }
+        for name in [".rodata", ".rodata.str1.1", ".rdata", "__cstring", ".data"] {
+            assert!(
+                !is_non_data_metadata_section(name),
+                "expected allow: {name}"
+            );
+        }
+    }
 }

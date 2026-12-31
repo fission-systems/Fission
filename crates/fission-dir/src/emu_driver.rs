@@ -1189,6 +1189,11 @@ impl EmulatorHarness {
                 .iter()
                 .map(|(&site, &ret)| (site.wrapping_add(bias), ret.map(|r| r.wrapping_add(bias))))
                 .collect(),
+            status_exits: flow
+                .status_exits
+                .iter()
+                .map(|&a| a.wrapping_add(bias))
+                .collect(),
             tail_jumps: flow
                 .tail_jumps
                 .iter()
@@ -2226,11 +2231,12 @@ impl EmulatorHarness {
                     *calls_before_unanswered = Some(n);
                 }
                 let writes = (stub.writes)(n, &args);
+                let ends_run = is_call && flow.call_ends_run(pc, args.first().copied());
                 calls.push(ObservedCall {
                     site: self.loader_addr(*fell_from.unwrap_or(&pc)),
                     args,
                 });
-                if is_call && flow.calls[&pc].is_none() {
+                if ends_run {
                     break StubbedEnd::NoReturnCall(self.loader_addr(pc));
                 }
                 // What the callee may do: write the memory the stub says,
