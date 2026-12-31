@@ -12,7 +12,7 @@ use crate::system::devices::{
     VgaDevice, VirtioBlk, VirtioNet, XHCI_DEFAULT_BASE, XHCI_MMIO_SIZE, XhciController,
     install_acpi_tables,
 };
-use crate::system::smp::SmpCluster;
+use crate::system::smp::{SmpCluster, VcpuActivity};
 use crate::system::x86::{CpuidProfile, X86Mmu, X86SystemState};
 
 /// Assembled PC machine with standard x86 memory map, devices, and privileged CPU state.
@@ -157,17 +157,12 @@ impl PcMachine {
     }
 
     /// Deliver an x86 MSI/MSI-X message (`addr` in `0xFEE0_0000..0xFEF0_0000`)
-    /// directly into the Local APIC.
+    /// directly into the target Local APIC selected by `dest_apic_id`.
     pub fn deliver_msi(&mut self, msi_addr: u64, msi_data: u32) -> bool {
         let Some(target) = MsiTarget::decode(msi_addr, msi_data) else {
             return false;
         };
-        if let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) {
-            lapic.raise_vector(target.vector);
-            true
-        } else {
-            false
-        }
+        self.raise_vector_on_apic(target.dest_apic_id, target.vector)
     }
 
     /// Attach a firmware configuration (`fw_cfg`) device on PIO `0x510..=0x511`.
@@ -444,6 +439,49 @@ mod tests {
         );
         assert_eq!(m.smp.vcpus[1].lapic.highest_pending_vector(), Some(0xFE));
     }
+
+    #[test]
+    fn ioapic_routes_irq0_iso_to_gsi2_and_targets_ap_by_dest_id() {
+        use crate::system::bus::IoDevice;
+
+        let (mut m, _ids, _env, _fw) = PcMachine::standard_modern(0x80_0000, 2, 128).unwrap();
+        // Enable BSP and AP1 Local APICs so unmasked IOAPIC deliveries latch.
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0F0, 0x1FF);
+        m.smp.vcpus[1].lapic.mmio_write(0x0F0, 4, 0x1FF);
+        m.smp.vcpus[1].activity = VcpuActivity::Halted;
+
+        // Program IOAPIC redirection entry 2 (GSI2): vector 0x42, unmasked, physical dest=APIC 1.
+        // Redir entry 2 lives at indirect regs 0x14 (lo) and 0x15 (hi).
+        m.bus.write_phys_u32(IOAPIC_DEFAULT_BASE, 0x15);
+        m.bus.write_phys_u32(IOAPIC_DEFAULT_BASE + 0x10, 1 << 24);
+        m.bus.write_phys_u32(IOAPIC_DEFAULT_BASE, 0x14);
+        m.bus.write_phys_u32(IOAPIC_DEFAULT_BASE + 0x10, 0x42);
+
+        // Assert legacy IRQ0 (PIT timer) — MADT Type 2 ISO maps IRQ0 -> GSI2.
+        m.bus.set_irq_line(0, true);
+        m.route_irqs();
+
+        assert_eq!(
+            m.bus
+                .device_mut::<LocalApic>(m.lapic)
+                .unwrap()
+                .highest_pending_vector(),
+            None
+        );
+        assert_eq!(m.smp.vcpus[1].lapic.highest_pending_vector(), Some(0x42));
+        assert_eq!(m.smp.vcpus[1].activity, VcpuActivity::Active);
+
+        // MSI targeting AP1 (addr bits 19:12 = 1 -> 0xFEE0_1000) routes to AP1, not BSP.
+        assert!(m.deliver_msi(0xFEE0_1000, 0x56));
+        assert_eq!(
+            m.bus
+                .device_mut::<LocalApic>(m.lapic)
+                .unwrap()
+                .highest_pending_vector(),
+            None
+        );
+        assert_eq!(m.smp.vcpus[1].lapic.highest_pending_vector(), Some(0x56));
+    }
 }
 
 /// Adapter implementing [`crate::pcode::state::SystemRamAccess`] over a shared
@@ -476,8 +514,26 @@ impl crate::pcode::state::SystemRamAccess for SystemBusRamAdapter {
 }
 
 impl PcMachine {
+    fn raise_vector_on_apic(&mut self, dest: u8, vector: u8) -> bool {
+        if dest == 0 {
+            let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) else {
+                return false;
+            };
+            lapic.raise_vector(vector);
+            return true;
+        }
+        let Some(vcpu) = self.smp.vcpus.iter_mut().find(|v| v.apic_id == dest) else {
+            return false;
+        };
+        vcpu.lapic.raise_vector(vector);
+        if vcpu.activity == VcpuActivity::Halted {
+            vcpu.activity = VcpuActivity::Active;
+        }
+        true
+    }
+
     /// Synchronize legacy bus IRQ lines into both Dual 8259A PIC and I/O APIC,
-    /// then forward any unmasked I/O APIC deliveries into the Local APIC.
+    /// then forward any unmasked I/O APIC deliveries into the target Local APIC.
     pub fn route_irqs(&mut self) {
         let lines = self.bus.irq_lines();
         if let Some(pic) = self.bus.device_mut::<DualPic8259>(self.pic) {
@@ -488,26 +544,44 @@ impl PcMachine {
         }
         let deliveries = if let Some(ioapic) = self.bus.device_mut::<IoApic>(self.ioapic) {
             for irq in 0..24u8 {
-                let asserted = (lines & (1u64 << irq)) != 0;
+                // Match MADT Type 2 Interrupt Source Override: legacy ISA IRQ0 -> GSI2.
+                let asserted = (lines & (1u64 << irq)) != 0 || (irq == 2 && (lines & 1) != 0);
                 ioapic.set_irq(irq, asserted);
             }
             ioapic.drain_deliveries()
         } else {
             Vec::new()
         };
-        if !deliveries.is_empty()
-            && let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic)
-        {
-            for d in deliveries {
-                lapic.raise_vector(d.vector);
-            }
+        for d in deliveries {
+            self.raise_vector_on_apic(d.dest, d.vector);
         }
         let _ = self.route_pending_ipis();
     }
 
-    /// Drain pending IPI commands queued via BSP Local APIC ICR writes and
+    /// Swap live `(cpu, mmu, lapic, cpuid.initial_apic_id)` with AP `ap_idx`.
+    /// Call a second time with the same `ap_idx` to restore the BSP context.
+    pub fn swap_active_vcpu(&mut self, ap_idx: usize) {
+        if ap_idx == 0 || ap_idx >= self.smp.vcpus.len() {
+            return;
+        }
+        let ap_apic_id = self.smp.vcpus[ap_idx].apic_id;
+        let cluster_epoch = self.smp.tlb_epoch();
+        std::mem::swap(&mut self.cpu, &mut self.smp.vcpus[ap_idx].cpu);
+        std::mem::swap(&mut self.mmu, &mut self.smp.vcpus[ap_idx].mmu);
+        if let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) {
+            std::mem::swap(lapic, &mut self.smp.vcpus[ap_idx].lapic);
+        }
+        self.cpuid.initial_apic_id = if self.cpuid.initial_apic_id == 0 {
+            self.smp.vcpus[ap_idx].sync_tlb(cluster_epoch);
+            ap_apic_id
+        } else {
+            0
+        };
+    }
+
+    /// Drain pending IPI commands queued via the active Local APIC ICR writes and
     /// dispatch them into [`Self::smp`]. Mirrors all-including-self `Fixed`
-    /// broadcasts back onto the live BSP Local APIC.
+    /// broadcasts back onto the live Local APIC.
     pub fn route_pending_ipis(&mut self) -> usize {
         let ipis = self
             .bus
@@ -516,9 +590,10 @@ impl PcMachine {
         if ipis.is_empty() {
             return 0;
         }
+        let sender = self.cpuid.initial_apic_id;
         let count = ipis.len();
         for cmd in ipis {
-            self.smp.deliver_ipi(0, cmd);
+            self.smp.deliver_ipi(sender, cmd);
             if cmd.delivery_mode == 0
                 && cmd.shorthand == 2
                 && let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic)

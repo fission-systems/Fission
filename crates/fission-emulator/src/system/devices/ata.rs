@@ -188,7 +188,20 @@ impl AtaController {
         self.raise_irq();
     }
 
+    fn range_in_bounds(&self, lba: u64, count: u64) -> bool {
+        count > 0
+            && lba
+                .checked_add(count)
+                .is_some_and(|end| end <= self.disk.sector_count())
+    }
+
     fn exec_read(&mut self, lba: u64, count: u64) {
+        if !self.range_in_bounds(lba, count) {
+            self.status = SR_DRDY | SR_ERR;
+            self.error = 0x10; // IDNF
+            self.raise_irq();
+            return;
+        }
         let mut buf = vec![0u8; count as usize * SECTOR_SIZE];
         if self.disk.read_sectors(lba, &mut buf).is_err() {
             self.status = SR_DRDY | SR_ERR;
@@ -207,6 +220,12 @@ impl AtaController {
     }
 
     fn exec_write_start(&mut self, lba: u64, count: u64) {
+        if !self.range_in_bounds(lba, count) {
+            self.status = SR_DRDY | SR_ERR;
+            self.error = 0x10; // IDNF
+            self.raise_irq();
+            return;
+        }
         self.write_buf.clear();
         self.write_target_lba = lba;
         self.write_target_words = count as usize * (SECTOR_SIZE / 2);
@@ -395,5 +414,23 @@ mod tests {
         ata.pio_write(ATA_PRIMARY_BASE + 7, 1, 0x20);
         assert_eq!(ata.pio_read(ATA_PRIMARY_BASE, 2), 0xA000);
         assert_eq!(ata.pio_read(ATA_PRIMARY_BASE, 2), 0xA001);
+    }
+
+    #[test]
+    fn ata_rejects_out_of_range_lba48_without_allocating() {
+        let mut ata = AtaController::primary(Box::new(MemoryDisk::new(16)));
+        // LBA48 READ EXT with count=0 (65536 sectors = 32 MiB) on a 16-sector disk.
+        ata.pio_write(ATA_PRIMARY_BASE + 2, 1, 0);
+        ata.pio_write(ATA_PRIMARY_BASE + 2, 1, 0);
+        ata.pio_write(ATA_PRIMARY_BASE + 7, 1, 0x24);
+        assert_ne!(ata.pio_read(ATA_PRIMARY_BASE + 7, 1) & u64::from(SR_ERR), 0);
+        assert_eq!(ata.pio_read(ATA_PRIMARY_BASE + 1, 1), 0x10); // IDNF
+
+        // LBA48 WRITE EXT with count=0 also fails immediately without entering DRQ.
+        ata.pio_write(ATA_PRIMARY_BASE + 7, 1, 0x34);
+        let status = ata.pio_read(ATA_PRIMARY_BASE + 7, 1);
+        assert_ne!(status & u64::from(SR_ERR), 0);
+        assert_eq!(status & u64::from(SR_DRQ), 0);
+        assert_eq!(ata.pio_read(ATA_PRIMARY_BASE + 1, 1), 0x10); // IDNF
     }
 }

@@ -47,6 +47,19 @@ impl IoApic {
         }
     }
 
+    fn enqueue_entry(&mut self, entry: u64) {
+        let vector = (entry & 0xFF) as u8;
+        let delivery_mode = ((entry >> 8) & 0x07) as u8;
+        let level_triggered = (entry & (1 << 15)) != 0;
+        let dest = ((entry >> 56) & 0xFF) as u8;
+        self.pending.push(IoApicDelivery {
+            vector,
+            dest,
+            delivery_mode,
+            level_triggered,
+        });
+    }
+
     /// Update GSI `irq` (0..24); edge-triggered inputs fire only on rising edges.
     pub fn set_irq(&mut self, irq: u8, asserted: bool) {
         if usize::from(irq) >= NUM_REDIR_ENTRIES {
@@ -69,15 +82,7 @@ impl IoApic {
         if !level_triggered && was_asserted {
             return;
         }
-        let vector = (entry & 0xFF) as u8;
-        let delivery_mode = ((entry >> 8) & 0x07) as u8;
-        let dest = ((entry >> 56) & 0xFF) as u8;
-        self.pending.push(IoApicDelivery {
-            vector,
-            dest,
-            delivery_mode,
-            level_triggered,
-        });
+        self.enqueue_entry(entry);
     }
 
     pub fn drain_deliveries(&mut self) -> Vec<IoApicDelivery> {
@@ -108,11 +113,18 @@ impl IoApic {
             0x00 => self.id = ((value >> 24) & 0x0F) as u8,
             reg @ 0x10..=0x3F => {
                 let idx = ((reg - 0x10) / 2) as usize;
+                let prev = self.redir[idx];
                 if (reg & 1) == 0 {
-                    self.redir[idx] = (self.redir[idx] & 0xFFFF_FFFF_0000_0000) | u64::from(value);
+                    self.redir[idx] = (prev & 0xFFFF_FFFF_0000_0000) | u64::from(value);
+                    let entry = self.redir[idx];
+                    let unmasked = (prev & (1 << 16)) != 0 && (entry & (1 << 16)) == 0;
+                    let level_triggered = (entry & (1 << 15)) != 0;
+                    let asserted = (self.irq_state & (1u32 << idx)) != 0;
+                    if unmasked && level_triggered && asserted {
+                        self.enqueue_entry(entry);
+                    }
                 } else {
-                    self.redir[idx] =
-                        (self.redir[idx] & 0x0000_0000_FFFF_FFFF) | (u64::from(value) << 32);
+                    self.redir[idx] = (prev & 0x0000_0000_FFFF_FFFF) | (u64::from(value) << 32);
                 }
             }
             _ => {}
@@ -181,5 +193,27 @@ mod tests {
         ioapic.set_irq(2, false);
         ioapic.set_irq(2, true);
         assert_eq!(ioapic.drain_deliveries().len(), 1);
+    }
+
+    #[test]
+    fn ioapic_unmasking_asserted_level_irq_delivers_pending_vector() {
+        let mut ioapic = IoApic::new(0);
+        // Assert PCI GSI 11 while masked (default reset state).
+        ioapic.set_irq(11, true);
+        assert!(ioapic.drain_deliveries().is_empty());
+
+        // Unmask GSI 11 as level-triggered (bit 15 = 1), vector 0x3B.
+        ioapic.mmio_write(IOREGSEL, 4, 0x10 + 11 * 2);
+        ioapic.mmio_write(IOWIN, 4, (1 << 15) | 0x3B);
+        let del = ioapic.drain_deliveries();
+        assert_eq!(del.len(), 1);
+        assert_eq!(del[0].vector, 0x3B);
+        assert!(del[0].level_triggered);
+
+        // Edge-triggered GSI 5 asserted while masked must NOT fire solely on unmask.
+        ioapic.set_irq(5, true);
+        ioapic.mmio_write(IOREGSEL, 4, 0x10 + 5 * 2);
+        ioapic.mmio_write(IOWIN, 4, 0x35);
+        assert!(ioapic.drain_deliveries().is_empty());
     }
 }

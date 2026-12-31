@@ -37,6 +37,16 @@ const ATA_CMD_FLUSH_CACHE_EXT: u8 = 0xEA;
 
 const SATA_SIG_ATA: u32 = 0x0000_0101;
 
+fn prdt_range_in_bounds(sector_count: u64, cur_lba: u64, len: usize) -> bool {
+    if len == 0 || !len.is_multiple_of(SECTOR_SIZE) {
+        return false;
+    }
+    let sectors = (len / SECTOR_SIZE) as u64;
+    cur_lba
+        .checked_add(sectors)
+        .is_some_and(|end| end <= sector_count)
+}
+
 /// Single-port cleanroom AHCI controller backed by [`BlockBackend`].
 pub struct AhciController {
     disk: Box<dyn BlockBackend>,
@@ -118,13 +128,18 @@ impl AhciController {
                         let entry = ctba + 0x80 + i * 16;
                         let dba = bus.read_phys_u64(entry);
                         let dbc = (bus.read_phys_u32(entry + 12) & 0x003F_FFFF) + 1;
-                        let mut buf = vec![0u8; dbc as usize];
-                        if dbc as usize % SECTOR_SIZE == 0
-                            && self.disk.read_sectors(cur_lba, &mut buf).is_ok()
+                        let len = dbc as usize;
+                        if !prdt_range_in_bounds(self.disk.sector_count(), cur_lba, len) {
+                            self.p_tfd = 0x0051; // ERR
+                            ok = false;
+                            break;
+                        }
+                        let mut buf = vec![0u8; len];
+                        if self.disk.read_sectors(cur_lba, &mut buf).is_ok()
                             && bus.write_phys_bytes(dba, &buf).is_ok()
                         {
                             prdbc = prdbc.saturating_add(dbc);
-                            cur_lba = cur_lba.saturating_add((dbc as usize / SECTOR_SIZE) as u64);
+                            cur_lba = cur_lba.saturating_add((len / SECTOR_SIZE) as u64);
                         } else {
                             self.p_tfd = 0x0051; // ERR
                             ok = false;
@@ -142,13 +157,18 @@ impl AhciController {
                         let entry = ctba + 0x80 + i * 16;
                         let dba = bus.read_phys_u64(entry);
                         let dbc = (bus.read_phys_u32(entry + 12) & 0x003F_FFFF) + 1;
-                        let mut buf = vec![0u8; dbc as usize];
-                        if dbc as usize % SECTOR_SIZE == 0
-                            && bus.read_phys_bytes(dba, &mut buf).is_ok()
+                        let len = dbc as usize;
+                        if !prdt_range_in_bounds(self.disk.sector_count(), cur_lba, len) {
+                            self.p_tfd = 0x0051;
+                            ok = false;
+                            break;
+                        }
+                        let mut buf = vec![0u8; len];
+                        if bus.read_phys_bytes(dba, &mut buf).is_ok()
                             && self.disk.write_sectors(cur_lba, &buf).is_ok()
                         {
                             prdbc = prdbc.saturating_add(dbc);
-                            cur_lba = cur_lba.saturating_add((dbc as usize / SECTOR_SIZE) as u64);
+                            cur_lba = cur_lba.saturating_add((len / SECTOR_SIZE) as u64);
                         } else {
                             self.p_tfd = 0x0051;
                             ok = false;
@@ -339,5 +359,43 @@ mod tests {
         assert_eq!(ahci.mmio_read(P0_TFD, 4), 0x0050);
         assert_eq!(ahci.mmio_read(P0_CMD, 4), 0);
         assert_eq!(ahci.mmio_read(P0_SERR, 4), 0);
+    }
+
+    #[test]
+    fn ahci_rejects_out_of_range_prdt_without_allocating() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_0000).unwrap();
+        let mut ahci = AhciController::new(Box::new(MemoryDisk::new(16)), 10);
+        let clb = 0x1000u64;
+        let ctba = 0x2000u64;
+        let dma = 0x3000u64;
+        ahci.mmio_write(P0_CLB, 4, clb);
+
+        // Request a 4 MiB DMA read starting at LBA 10 on a 16-sector (8 KiB) disk.
+        bus.write_phys_u16(clb + 2, 1);
+        bus.write_phys_u64(clb + 8, ctba);
+        bus.write_phys_u8(ctba + 2, ATA_CMD_READ_DMA_EXT);
+        bus.write_phys_u8(ctba + 4, 10);
+        bus.write_phys_u64(ctba + 0x80, dma);
+        bus.write_phys_u32(ctba + 0x8C, 0x003F_FFFF); // 4 MiB
+        ahci.mmio_write(P0_CI, 4, 1);
+        assert_eq!(ahci.process_commands(&mut bus), 1);
+        assert_eq!(ahci.mmio_read(P0_TFD, 4), 0x0051);
+        assert_eq!(bus.read_phys_u32(clb + 4), 0);
+
+        // Same for WRITE_DMA_EXT overflowing u64 LBA.
+        bus.write_phys_u16(clb, 1 << 6);
+        bus.write_phys_u8(ctba + 2, ATA_CMD_WRITE_DMA_EXT);
+        bus.write_phys_u8(ctba + 4, 0xFF);
+        bus.write_phys_u8(ctba + 5, 0xFF);
+        bus.write_phys_u8(ctba + 6, 0xFF);
+        bus.write_phys_u8(ctba + 8, 0xFF);
+        bus.write_phys_u8(ctba + 9, 0xFF);
+        bus.write_phys_u8(ctba + 10, 0xFF);
+        bus.write_phys_u32(ctba + 0x8C, (SECTOR_SIZE - 1) as u32);
+        ahci.mmio_write(P0_CI, 4, 1);
+        assert_eq!(ahci.process_commands(&mut bus), 1);
+        assert_eq!(ahci.mmio_read(P0_TFD, 4), 0x0051);
+        assert_eq!(bus.read_phys_u32(clb + 4), 0);
     }
 }

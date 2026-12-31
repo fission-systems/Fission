@@ -112,6 +112,7 @@ pub fn apply_resolved_proto_to_options(options: &mut NirRenderOptions, proto: &R
     options.cspec_extrapop = proto.extrapop;
     options.cspec_return_offset = proto.return_offset;
     options.cspec_float_return_offset = proto.float_return_offset;
+    options.cspec_return_second_offset = proto.return_second_offset;
     options.cspec_return_live_outs = proto.return_live_outs.clone();
 }
 
@@ -274,6 +275,7 @@ mod tests {
             float_param_regs: Vec::new(),
             float_shares_int_slots: false,
             return_offset: Some(0x00),
+            return_second_offset: None,
             float_return_offset: None,
             stack_pointer_offset: Some(0x10),
             stack_arg_base: Some(4),
@@ -288,6 +290,23 @@ mod tests {
         options.cspec_stack_arg_base = Some(42);
         ensure_cspec(&mut options, &SlaRegisterMap::default());
         assert_eq!(options.cspec_stack_arg_base, Some(42));
+    }
+
+    /// `rdx` is the second return register of the SysV prototype alone: Go
+    /// returns its second word in `rbx`, and Win64 returns one register.
+    #[test]
+    fn the_second_return_register_is_the_prototypes_own() {
+        let language = "x86:LE:64:default";
+        let model = crate::register_model::register_model_for_language(language).expect("model");
+        let reg_map = model.to_sla_register_map();
+        for (compiler, second) in [("gcc", Some(0x10)), ("golang", None), ("windows", None)] {
+            let resolved =
+                load_cspec_for_pair(&sleigh_languages_root(), language, compiler, &reg_map)
+                    .unwrap_or_else(|| panic!("{compiler}: no cspec"));
+            let proto = resolved.default_proto.expect("default prototype");
+            assert_eq!(proto.return_offset, Some(0), "{compiler}");
+            assert_eq!(proto.return_second_offset, second, "{compiler}");
+        }
     }
 
     #[test]

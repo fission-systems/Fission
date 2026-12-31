@@ -101,14 +101,25 @@ impl VirtioNet {
                 let mut idx = head;
                 let mut buf = Vec::new();
                 for _ in 0..32 {
+                    if idx >= qsz {
+                        break;
+                    }
                     let d_addr = self.queues[1].desc + u64::from(idx) * 16;
                     let addr = bus.read_phys_u64(d_addr);
                     let len = bus.read_phys_u32(d_addr + 8) as usize;
                     let flags = bus.read_phys_u16(d_addr + 12);
                     let next = bus.read_phys_u16(d_addr + 14);
-                    let mut seg = vec![0u8; len];
-                    if len > 0 && bus.read_phys_bytes(addr, &mut seg).is_ok() {
-                        buf.extend_from_slice(&seg);
+                    const MAX_TX_BYTES: usize = 65_536 + VIRTIO_NET_HDR_SIZE;
+                    let remaining = MAX_TX_BYTES.saturating_sub(buf.len());
+                    if len > remaining {
+                        buf.clear();
+                        break;
+                    }
+                    if len > 0 {
+                        let mut seg = vec![0u8; len];
+                        if bus.read_phys_bytes(addr, &mut seg).is_ok() {
+                            buf.extend_from_slice(&seg);
+                        }
                     }
                     if (flags & VIRTQ_DESC_F_NEXT) == 0 {
                         break;
@@ -148,7 +159,7 @@ impl VirtioNet {
                 let mut written = 0usize;
                 let mut idx = head;
                 for _ in 0..32 {
-                    if written >= pkt.len() {
+                    if idx >= qsz || written >= pkt.len() {
                         break;
                     }
                     let d_addr = self.queues[0].desc + u64::from(idx) * 16;
@@ -379,6 +390,16 @@ mod tests {
         bus.read_phys_bytes(rx_pay, &mut sg_got).unwrap();
         assert_eq!(&sg_got, b"SG_FRAME");
 
+        // Oversized TX descriptor length must be rejected without host OOM allocation.
+        let prev_tx = net.tx_packets.len();
+        bus.write_phys_u64(0x4000, tx_hdr);
+        bus.write_phys_u32(0x4008, u32::MAX);
+        bus.write_phys_u16(0x400C, 0);
+        bus.write_phys_u16(0x5004 + 2 * 2, 0);
+        bus.write_phys_u16(0x5002, 3);
+        let _ = net.process_queues(&mut bus);
+        assert_eq!(net.tx_packets.len(), prev_tx);
+
         // Verify 64-bit queue address HI/LO preservation and IRQ deassert on device reset.
         let _ = net.poll_irqs();
         net.mmio_write(REG_QUEUE_SEL, 4, 0);
@@ -395,5 +416,35 @@ mod tests {
         let irqs = net.poll_irqs();
         assert_eq!(irqs.len(), 1);
         assert!(!irqs[0].asserted);
+    }
+
+    #[test]
+    fn virtio_net_rx_rejects_out_of_bounds_desc_index() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_0000).unwrap();
+        let mut net = VirtioNet::new([0x52, 0x54, 0x00, 0x12, 0x34, 0x56], 11);
+
+        // Configure RX queue 0 with queue_num = 4.
+        net.mmio_write(REG_QUEUE_SEL, 4, 0);
+        net.mmio_write(REG_QUEUE_NUM, 4, 4);
+        net.mmio_write(REG_QUEUE_DESC_LO, 4, 0x1000);
+        net.mmio_write(REG_QUEUE_DRIVER_LO, 4, 0x2000);
+        net.mmio_write(REG_QUEUE_DEVICE_LO, 4, 0x3000);
+        net.mmio_write(REG_QUEUE_READY, 4, 1);
+
+        // Poison memory beyond descriptor table slot 4 (desc[10]) with a valid-looking buffer.
+        let sentinel_buf = 0x8000u64;
+        bus.write_phys_u64(0x1000 + 10 * 16, sentinel_buf);
+        bus.write_phys_u32(0x1000 + 10 * 16 + 8, 64);
+        bus.write_phys_u16(0x2004, 10); // head = 10 >= qsz (4)
+        bus.write_phys_u16(0x2002, 1);
+
+        net.push_rx_frame(b"OOB_TEST".to_vec());
+        assert_eq!(net.process_queues(&mut bus), 1);
+        // Must NOT have DMA-written into sentinel_buf via out-of-bounds descriptor 10.
+        assert_eq!(bus.read_phys_u32(0x3008), 0); // used.len == 0
+        let mut got = [0u8; 8];
+        bus.read_phys_bytes(sentinel_buf, &mut got).unwrap();
+        assert_eq!(got, [0u8; 8]);
     }
 }

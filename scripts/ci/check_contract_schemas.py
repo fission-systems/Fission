@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -96,11 +97,30 @@ def check(cli: str) -> None:
         print(f"{command}: checked {len(cases)} success responses, a CLI error, and a rejected mutation")
 
 
+def write_gguf(path: Path) -> None:
+    """A GGUF file with one metadata string and two one-byte tensors that
+    share their data, which `model` lists a finding for."""
+    def string(text: str) -> bytes:
+        raw = text.encode()
+        return struct.pack("<Q", len(raw)) + raw
+
+    data = b"GGUF" + struct.pack("<IQQ", 3, 2, 1)
+    data += string("general.name") + struct.pack("<I", 8) + string("tiny")
+    for name in ("a", "b"):
+        data += string(name) + struct.pack("<IQIQ", 1, 1, 24, 0)
+    path.write_bytes(data + bytes(-len(data) % 32 + 32))
+
+
 def check_more(cli: str, scratch: Path) -> None:
     """The commands whose schemas came with the B1 checklist item: one case
     per output form, a CLI error where the command takes an input file, and
     a rejected mutation."""
     index = str(scratch / "similar-index.json")
+    gguf = scratch / "tiny.gguf"
+    write_gguf(gguf)
+    # A pickle is named and not analyzed: incomplete coverage.
+    pickle = scratch / "call.pkl"
+    pickle.write_bytes(b"\x80\x04cos\nsystem\n(S'x'\ntR.")
     every_field = scratch / "every_field.rhai"
     every_field.write_text('emit(#{ kind: "note", message: "m", severity: "info", address: 0x10414, '
                            'data: #{ n: 1 } });\nemit(#{ kind: "bare" });\n')
@@ -173,6 +193,8 @@ def check_more(cli: str, scratch: Path) -> None:
                      ("sandbox", WIN_EXE), ("sandbox", "--srd-diff", *srd)],
          ("sandbox", "missing-fission-fixture.elf")),
         ("api", [("api", "memcpy"), ("api", "CreateFileW")], None),
+        ("model", [("model", str(gguf)), ("model", str(pickle))],
+         ("model", "missing-fission-fixture.gguf")),
         # Installed, then unchanged, then a would-be install over nothing.
         ("skill", [("skill", "--install", "--dir", str(scratch / "skills")),
                    ("skill", "--install", "--dir", str(scratch / "skills")),
@@ -227,6 +249,10 @@ def check_more(cli: str, scratch: Path) -> None:
             raise RuntimeError(f"{command}: payload type drift was not detected")
         print(f"{command}: checked {len(cases)} success responses"
               f"{', a CLI error' if missing else ''}, and a rejected mutation")
+    # `info` has a shape of its own for a model file.
+    info = Draft202012Validator(invoke(cli, "schema", "info"))
+    info.validate(invoke(cli, "--contract", "v1", "info", str(gguf), "--json"))
+    print("info: checked a model file summary")
 
 
 if __name__ == "__main__":
