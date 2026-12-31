@@ -69,13 +69,9 @@ pub(super) fn assemble<A: Assembler>(
             .symbols
             .push(Symbol::function(&func.name, start, end - start));
     }
-    let code = asm.finish().ok_or_else(|| {
-        error(
-            "NATIVE_BRANCH_RANGE",
-            "a branch target is out of range",
-            &module_span,
-        )
-    })?;
+    let code = asm
+        .finish()
+        .map_err(|why| error("NATIVE_ENCODING", why, &module_span))?;
     object.text = code.words.iter().flat_map(|w| w.to_le_bytes()).collect();
     object.text_relocs = code.relocs;
     for local in code.locals {

@@ -365,6 +365,28 @@ impl SystemBus {
         Ok(())
     }
 
+    /// Return `true` iff the entire physical range `[addr, addr + len)` is backed by RAM.
+    pub fn is_ram_range(&self, addr: u64, len: u64) -> bool {
+        if len == 0 {
+            return true;
+        }
+        let Ok(end) = checked_end(addr, len) else {
+            return false;
+        };
+        let mut cur = addr;
+        while cur < end {
+            let Some(idx) = self.find_region(cur) else {
+                return false;
+            };
+            let region = &self.regions[idx];
+            if !matches!(region.kind, MemoryKind::Ram(_)) {
+                return false;
+            }
+            cur = region.end.min(end);
+        }
+        true
+    }
+
     /// Read a byte slice directly from RAM/ROM (DMA helper). Fails on unmapped or MMIO space.
     pub fn read_phys_bytes(&self, addr: u64, buf: &mut [u8]) -> Result<(), BusError> {
         if buf.is_empty() {

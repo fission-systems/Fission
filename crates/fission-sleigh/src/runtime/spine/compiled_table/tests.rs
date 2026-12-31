@@ -2185,3 +2185,46 @@ fn an_undecodable_lazy_constructor_is_a_typed_error_not_a_missing_constructor() 
     let recorded = crate::runtime::runtime_artifact_failure().expect("failure recorded");
     assert!(recorded.contains("instruction"), "{recorded}");
 }
+
+/// The read-back the encoder relies on: the caller's constructor is matched
+/// against the bytes and bound, whatever the decision tree would prefer.
+#[test]
+fn decode_forced_reads_bytes_as_the_chosen_constructor() {
+    let frontend =
+        crate::runtime::RuntimeSleighFrontend::new_for_language("RISCV:LE:64:default").unwrap();
+    let compiled = frontend.compiled_frontend().unwrap();
+    let table = &compiled.subtables["instruction"];
+    let choices = |mnemonic: &str| -> Vec<ForcedChoice> {
+        let mut out = Vec::new();
+        for (index, patterns) in leaf_patterns(table) {
+            if table.constructors.get(index).unwrap().unwrap().mnemonic == mnemonic {
+                out.extend(
+                    patterns
+                        .into_iter()
+                        .map(|pattern| ForcedChoice { index, pattern }),
+                );
+            }
+        }
+        out
+    };
+    let bytes = [0x93, 0x02, 0x03, 0x00]; // addi t0,t1,0
+    let normal = decode_instruction_no_pcode(compiled, &bytes, 0x1000, None, None).unwrap();
+    assert_eq!(normal.mnemonic, "mv");
+
+    let read =
+        |root: &ForcedChoice| decode_forced(compiled, &bytes, 0x1000, root, &ForcedChoices::new());
+    let forced = choices("addi")
+        .iter()
+        .find_map(|root| read(root).ok())
+        .expect("an addi constructor matches the bytes");
+    assert_eq!(
+        (forced.mnemonic.as_str(), forced.operands_text.as_str()),
+        ("addi", "t0,t1,0x0")
+    );
+    assert_eq!(forced.length, 4);
+
+    // A constructor whose pattern the bytes do not satisfy is not read.
+    let add = choices("add");
+    assert!(!add.is_empty());
+    assert!(add.iter().all(|root| read(root).is_err()));
+}

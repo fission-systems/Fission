@@ -2801,6 +2801,149 @@ fn arm32_r1_read_after_def_keeps_u64_return_pair() {
 }
 
 #[test]
+fn sysv_x64_return_pair_composes_rax_rdx_and_rejects_dual_write_or_consumed_reg() {
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    options.pointer_size = 8;
+    options.is_64bit = true;
+
+    let reg64 = |offset: u64| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let (rax, rdx, rsi, rdi) = (reg64(0x0), reg64(0x10), reg64(0x30), reg64(0x38));
+
+    // Positive: distinct writes to rax and rdx with no later reads.
+    let pair_func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rax.clone()),
+                    inputs: vec![rdi.clone()],
+                    asm_mnemonic: Some("mov rax, rdi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1003,
+                    output: Some(rdx.clone()),
+                    inputs: vec![rsi.clone()],
+                    asm_mnemonic: Some("mov rdx, rsi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1006,
+                    output: None,
+                    inputs: vec![cst(0, 8)],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+    let code = render_mlil_preview(&pair_func, "pair_ret", 0x1000, &options).expect("pair render");
+    assert!(code.contains("unsigned __int128 pair_ret"), "{code}");
+    assert!(code.contains("<< 64"), "{code}");
+
+    // Negative: single-instruction dual write (e.g. mul/div) at the same address.
+    let dual_write = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rax.clone()),
+                    inputs: vec![rdi.clone()],
+                    asm_mnemonic: Some("idiv rsi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rdx.clone()),
+                    inputs: vec![rsi.clone()],
+                    asm_mnemonic: Some("idiv rsi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1003,
+                    output: None,
+                    inputs: vec![cst(0, 8)],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+    let dual_code =
+        render_mlil_preview(&dual_write, "dual_ret", 0x1000, &options).expect("dual render");
+    assert!(!dual_code.contains("unsigned __int128"), "{dual_code}");
+
+    // Negative: rdx consumed by a later instruction before ret.
+    let consumed = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rax),
+                    inputs: vec![rdi],
+                    asm_mnemonic: Some("mov rax, rdi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1003,
+                    output: Some(rdx.clone()),
+                    inputs: vec![rsi.clone()],
+                    asm_mnemonic: Some("mov rdx, rsi".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x1006,
+                    output: None,
+                    inputs: vec![cst(3, 8), rsi, rdx],
+                    asm_mnemonic: Some("mov [rsi], rdx".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1009,
+                    output: None,
+                    inputs: vec![cst(0, 8)],
+                    asm_mnemonic: Some("ret".to_string()),
+                },
+            ],
+        }],
+    };
+    let consumed_code =
+        render_mlil_preview(&consumed, "consumed_ret", 0x1000, &options).expect("consumed render");
+    assert!(
+        !consumed_code.contains("unsigned __int128"),
+        "{consumed_code}"
+    );
+}
+
+#[test]
 fn arm32_branchind_tail_call_recovers_function_pointer_call() {
     let mut options = preview_options_for(CallingConvention::Arm32);
     options.format = "ELF32".to_string();
@@ -5644,6 +5787,175 @@ fn exact_call_argument_merge_of_constants_is_a_variable() {
             code.lines()
                 .any(|line| line.trim() == format!("{args} = {value};")),
             "the path writing {value} assigns the argument's variable:\n{code}"
+        );
+    }
+}
+
+/// ```text
+/// if (edi != 1) {
+///     if (edi == 0) rdi = 5; else if (edi == 3) rdi = 9; else rdi = 7;
+///     release(rdi);
+/// }
+/// ```
+///
+/// in the lifter's register space, with `release` declared with one parameter.
+/// Nothing but the call reads what the three writes leave.
+///
+/// The function tests the low half of its parameter, so the SSA emission plan
+/// names rdi by halves. The path around the call joins the halves of the
+/// parameter with those of the writes, so no one name covers the whole
+/// register, and each write of it gets a name of its own.
+fn render_release_after_testing_the_parameter() -> String {
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let rdi = reg(0x38, 8);
+    let write_rdi = |address: u64, value: i64| {
+        op(
+            address,
+            PcodeOpcode::Copy,
+            Some(rdi.clone()),
+            vec![cst(value, 8)],
+        )
+    };
+    let block = |index: u32, start_address: u64, successors: Vec<u32>, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
+    };
+    let goto_call = |address| op(address, PcodeOpcode::Branch, None, vec![cst(0x401030, 8)]);
+    let test_edi = |address: u64, value: i64, flag: u64, target: u64| {
+        vec![
+            op(
+                address,
+                PcodeOpcode::IntEqual,
+                Some(uniq(flag, 1)),
+                vec![reg(0x38, 4), cst(value, 4)],
+            ),
+            op(
+                address + 3,
+                PcodeOpcode::CBranch,
+                None,
+                vec![cst(target as i64, 8), uniq(flag, 1)],
+            ),
+        ]
+    };
+    let func = PcodeFunction {
+        blocks: vec![
+            block(
+                0,
+                0x401000,
+                vec![1, 7],
+                test_edi(0x401000, 1, 0x400, 0x401038),
+            ),
+            block(
+                1,
+                0x401008,
+                vec![2, 4],
+                test_edi(0x401008, 0, 0x500, 0x401020),
+            ),
+            block(
+                2,
+                0x401010,
+                vec![3, 5],
+                test_edi(0x401010, 3, 0x600, 0x401028),
+            ),
+            block(
+                3,
+                0x401018,
+                vec![6],
+                vec![write_rdi(0x401018, 7), goto_call(0x40101d)],
+            ),
+            block(
+                4,
+                0x401020,
+                vec![6],
+                vec![write_rdi(0x401020, 5), goto_call(0x401025)],
+            ),
+            block(
+                5,
+                0x401028,
+                vec![6],
+                vec![write_rdi(0x401028, 9), goto_call(0x40102d)],
+            ),
+            block(
+                6,
+                0x401030,
+                vec![7],
+                vec![op(
+                    0x401030,
+                    PcodeOpcode::Call,
+                    None,
+                    vec![cst(0x401200, 8)],
+                )],
+            ),
+            block(
+                7,
+                0x401038,
+                vec![],
+                vec![op(0x401038, PcodeOpcode::Return, None, vec![cst(0, 8)])],
+            ),
+        ],
+    };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        0x401000,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render")
+}
+
+#[test]
+fn a_merged_argument_in_a_register_the_ssa_plan_names_is_a_variable() {
+    // The plan owning rdi kept the merge from being planned, though it had no
+    // name for what the call reads. The call printed
+    // `release(__fission_unrecovered_arg())` and the writes were dropped as
+    // unread.
+    let code = render_release_after_testing_the_parameter();
+    let args = release_call_args(&code);
+    let assigned: Vec<&str> = code
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(&format!("{args} = ")))
+        .collect();
+    for value in ["5", "7", "9"] {
+        assert!(
+            assigned.iter().any(|rhs| {
+                rhs.split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word == value)
+            }),
+            "the path writing {value} assigns the argument's variable: release({args})\n{code}"
         );
     }
 }

@@ -132,9 +132,7 @@ fn load_or_build_from(
         }
     }
 
-    let mut compiled = compiler::compile_frontend_from_sources(entry_spec, sources)?;
-    strip_compiler_only(&mut compiled);
-    crate::runtime::spine::compiled_table::precompute_walk_facts(&compiled);
+    let compiled = compile(entry_spec, sources)?;
     match compiler::frontend_source_fingerprint(
         entry_spec,
         &compiled.include_manifest,
@@ -153,6 +151,15 @@ fn load_or_build_from(
             entry_spec.display()
         ),
     }
+    Ok(compiled)
+}
+
+/// The runtime frontend of `entry_spec`, compiled from `sources`: what an
+/// artifact of it holds.
+pub(crate) fn compile(entry_spec: &Path, sources: &FrontendSources) -> Result<CompiledFrontend> {
+    let mut compiled = compiler::compile_frontend_from_sources(entry_spec, sources)?;
+    strip_compiler_only(&mut compiled);
+    crate::runtime::spine::compiled_table::precompute_walk_facts(&compiled);
     Ok(compiled)
 }
 

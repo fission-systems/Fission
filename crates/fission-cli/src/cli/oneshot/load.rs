@@ -12,6 +12,7 @@
 
 use super::*;
 use crate::cli::args::GlobalLoadFlags;
+use crate::cli::contract::MEMBER_SELECTION_FAILED;
 use std::path::Path;
 
 /// Force `binary`'s SLEIGH language to `language_id`, bypassing the usual
@@ -97,6 +98,44 @@ fn apply_language_override(binary: &mut LoadedBinary, language_id: &str) -> Resu
 /// loading (Intel HEX, S-record), as opposed to one relabelled after.
 const CLI_LOAD_LANGUAGE_SOURCE: &str = "cli-language";
 
+const RAW_NEEDS_LANGUAGE: &str = "--base loads the file as a raw image, which says nothing about \
+     what it holds; give --language too (`fission_cli languages` lists the IDs)";
+const ENTRY_NEEDS_BASE: &str = "--entry only applies to a raw image; give --base too";
+
+/// Refuse half of the raw-image flags. A program is refused by the steps of its
+/// load; `info` on a model file, which loads nothing, asks here.
+fn check_raw_flags(flags: &GlobalLoadFlags) -> Result<()> {
+    anyhow::ensure!(
+        flags.raw_base.is_none() || flags.language.is_some(),
+        RAW_NEEDS_LANGUAGE
+    );
+    anyhow::ensure!(
+        flags.raw_entry.is_none() || flags.raw_base.is_some(),
+        ENTRY_NEEDS_BASE
+    );
+    Ok(())
+}
+
+/// Why the member `selector` of `path` could not be selected. `info` on the
+/// `holder` lists the members, which helps with a wrong name. A member that is a
+/// model file was found, and its own message says what to do.
+fn member_selection_error(
+    error: fission_core::FissionError,
+    selector: &str,
+    path: &Path,
+    holder: &str,
+) -> anyhow::Error {
+    let listing = if matches!(error, fission_core::FissionError::InputIsModel(_)) {
+        String::new()
+    } else {
+        format!(" (`fission_cli info` on the {holder} lists its members)")
+    };
+    anyhow::Error::from(error).context(format!(
+        "{MEMBER_SELECTION_FAILED} `{selector}` of `{}`{listing}",
+        path.display()
+    ))
+}
+
 /// Load `data` as a raw image mapped at `base`: one executable section
 /// holding the whole file, one function at `entry`. A raw image carries no
 /// header, so the language is the caller's to give.
@@ -107,12 +146,7 @@ fn load_raw_image(
     entry: Option<u64>,
     language_id: Option<&str>,
 ) -> Result<LoadedBinary> {
-    let language_id = language_id.ok_or_else(|| {
-        anyhow::anyhow!(
-            "--base loads the file as a raw image, which says nothing about what it holds; \
-             give --language too (`fission_cli languages` lists the IDs)"
-        )
-    })?;
+    let language_id = language_id.ok_or_else(|| anyhow::anyhow!(RAW_NEEDS_LANGUAGE))?;
     let architecture = language_descriptor(language_id)?;
     let entry = entry.unwrap_or(base);
     let end = base.checked_add(data.len() as u64).ok_or_else(|| {
@@ -240,16 +274,22 @@ pub(crate) enum Loaded {
         universal: Vec<fission_loader::loader::macho::UniversalSlice>,
         size: usize,
     },
+    /// The file is a model file, which holds no program. Returned only to
+    /// `info`, which summarizes it; every other caller is refused.
+    Model,
 }
 
 impl Loaded {
-    /// The program, for a caller that has no use for an archive listing.
+    /// The program, for a caller that has no use for an archive listing or a
+    /// model summary.
     pub(crate) fn program(self) -> Result<LoadedProgram> {
         match self {
             Self::Program(program) => Ok(*program),
             Self::ArchiveListing { .. } => {
                 anyhow::bail!("an ar archive lists its members; it is not a program")
             }
+            // Not asked for: these callers do not set `archive_listing`.
+            Self::Model => anyhow::bail!("a model file is not a program"),
         }
     }
 }
@@ -281,6 +321,21 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
         require_resources,
         verbose,
     } = *request;
+    // A model file is told from its first bytes: before the whole of it is
+    // read, which can be tens of gigabytes, and before any resource is looked
+    // for. A raw image is whatever bytes the caller says.
+    if flags.raw_base.is_none() || flags.language.is_none() {
+        // `info` summarizes one. `--member` and `--arch` select a program
+        // inside a file, which a model file does not have.
+        let summarized = archive_listing && flags.member.is_none() && flags.arch.is_none();
+        if let Err(refusal) = crate::cli::unpack::refuse_model_file(path) {
+            if !summarized {
+                return Err(refusal);
+            }
+            check_raw_flags(flags)?;
+            return Ok(Loaded::Model);
+        }
+    }
     let binary_data = fs::read(path)
         .map_err(crate::cli::contract::mark_input_read_error)
         .with_context(|| format!("failed to read binary `{}`", path.display()))?;
@@ -373,12 +428,7 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
             Some(selector) => {
                 let (member, bytes) =
                     members::extract_container_member(&binary_data, format, &stem, &selector)
-                        .map_err(|err| {
-                            anyhow::Error::from(err).context(format!(
-                                "failed to select member `{selector}` of `{}` (`fission_cli info` on the file lists its members)",
-                                path.display()
-                            ))
-                        })?;
+                        .map_err(|err| member_selection_error(err, &selector, path, "file"))?;
                 archive_member = Some(member);
                 bytes
             }
@@ -399,14 +449,10 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
     } else {
         match (archive_bytes, flags.member.as_deref()) {
             (Some(archive), Some(selector)) => {
-                let member =
-                fission_loader::loader::containers::archive::select_archive_member(archive, selector)
-                    .map_err(|err| {
-                        anyhow::Error::from(err).context(format!(
-                            "failed to select member `{selector}` of `{}` (`fission_cli info` on the archive lists its members)",
-                            path.display()
-                        ))
-                    })?;
+                let member = fission_loader::loader::containers::archive::select_archive_member(
+                    archive, selector,
+                )
+                .map_err(|err| member_selection_error(err, selector, path, "archive"))?;
                 let bytes = archive[member.range()].to_vec();
                 archive_member = Some(member);
                 bytes
@@ -440,7 +486,7 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
 
     anyhow::ensure!(
         flags.raw_entry.is_none() || flags.raw_base.is_some(),
-        "--entry only applies to a raw image; give --base too"
+        ENTRY_NEEDS_BASE
     );
 
     // A file carrying a packer Fission can undo statically is analysed as the

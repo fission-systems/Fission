@@ -243,6 +243,19 @@ class ChangePlanTests(unittest.TestCase):
         for path in ("crates/fission-emulator/src/interp.rs", "crates/fission-pcode/src/lib.rs"):
             self.assertFalse(plan([path], "pull_request")[1]["run_decode_diff"], path)
 
+    def test_table_and_decoder_changes_run_the_template_proof(self):
+        for path in ("crates/fission-compiler/src/backend/native/tables/riscv64.rs",
+                     "crates/fission-sleigh/specs/languages/RISCV/riscv.rv64i.sinc",
+                     "crates/fission-slacomp/src/lib.rs",
+                     ".github/actions/setup-decode-oracles/action.yml",
+                     ".config/nextest.toml",
+                     ".github/workflows/ci.yml"):
+            self.assertTrue(plan([path], "pull_request")[1]["run_template_proof"], path)
+            self.assertTrue(plan([path], "merge_group")[1]["run_template_proof"], path)
+            self.assertFalse(plan([path], "push")[1]["run_template_proof"], path)
+        for path in ("docs/README.md", "crates/fission-compiler/src/lib.rs", "crates/fission-pcode/src/lib.rs"):
+            self.assertFalse(plan([path], "pull_request")[1]["run_template_proof"], path)
+
     def test_lift_and_interpreter_changes_run_the_qemu_differential(self):
         for path in ("crates/fission-sleigh/specs/languages/RISCV/riscv.rv64gc.sinc",
                      "crates/fission-emulator/src/interp.rs",

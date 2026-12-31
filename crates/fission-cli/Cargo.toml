@@ -61,6 +61,8 @@ sentry = ["dep:sentry"]
 # default; a build without it still parses the subcommand and says it is not
 # compiled in.
 fuzz = ["dep:fission-fuzz"]
+# Opt-in native JIT engine inside `fission-emulator` (ADR 0044) for `fission_cli boot --jit`.
+jit = ["fission-emulator/jit"]
 
 [dependencies]
 unicode-width = "0.2"
@@ -74,6 +76,8 @@ fission-project = { path = "../fission-project" }
 # SHA-256, hex (the browser build's patched-file digests).
 fission-util = { path = "../fission-util" }
 fission-loader = { path = "../fission-loader" }
+# Model files (`model`, and `info` on one).
+fission-model = { path = "../fission-model" }
 fission-analysis-db = { path = "../fission-analysis-db" }
 fission-analysis-kernel = { path = "../fission-analysis-kernel", features = ["emulator"] }
 fission-evidence = { path = "../fission-evidence" }

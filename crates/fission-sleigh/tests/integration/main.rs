@@ -14,7 +14,9 @@ mod arm_spec_defects;
 mod cfg_snapshot_fixture;
 // A directory module: the decoder against llvm-mc and GNU objdump.
 mod decode_differential;
+mod encode;
 mod implicit_state_operands;
+mod instruction_form;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
 mod subtable_context_effects;

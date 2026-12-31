@@ -434,7 +434,7 @@ fn shared_always_true_instruction_pattern() -> &'static Arc<CompiledDisjointPatt
     })
 }
 
-fn disjoint_pattern_matches<E: DecisionProbeEvaluator>(
+pub(crate) fn disjoint_pattern_matches<E: DecisionProbeEvaluator>(
     evaluator: &E,
     pattern: &CompiledDisjointPattern,
 ) -> bool {

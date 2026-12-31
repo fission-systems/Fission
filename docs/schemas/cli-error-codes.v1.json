@@ -55,7 +55,7 @@
       "exit_code": 4,
       "kind": "partial",
       "retryable": false,
-      "summary": "Some batch items failed, or a function was only partly lifted, and --fail-on-partial was given (or skill installation failed in part); data has all."
+      "summary": "Some batch items failed, a function was only partly lifted, or a model file only partly analyzed, and --fail-on-partial was given (or skill installation failed in part); data has all."
     },
     {
       "code": "output_not_json",
@@ -112,6 +112,20 @@
       "kind": "failed",
       "retryable": true,
       "summary": "A debug provider crashed, timed out or broke the protocol."
+    },
+    {
+      "code": "input_is_model",
+      "exit_code": 3,
+      "kind": "input",
+      "retryable": false,
+      "summary": "The input is a model file, not a program; inspect it with `model`."
+    },
+    {
+      "code": "input_not_a_model",
+      "exit_code": 3,
+      "kind": "input",
+      "retryable": false,
+      "summary": "`model` was given a file that is no model format, nor one that a model file comes in."
     },
     {
       "code": "unclassified",

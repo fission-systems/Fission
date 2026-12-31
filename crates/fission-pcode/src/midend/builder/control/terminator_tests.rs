@@ -4856,3 +4856,35 @@ fn recovers_whole_vector_return_and_rejects_zeroing_store_or_scalar() {
         "expected real vector CallOther return, got: {rendered}"
     );
 }
+
+/// The sign of a half widened by it, `cdqe; ret`, filled the high half with
+/// ones: `(unsigned __int128)G << 64 | (unsigned __int128)(long long)(int)v`.
+#[test]
+fn halves_of_a_return_pair_do_not_reach_into_each_other() {
+    let int = |bits, signed| NirType::Int { bits, signed };
+    let cast = |ty, expr| PreHirExpr::Cast {
+        ty,
+        expr: Box::new(expr),
+    };
+    let half = |name: &str, signed| {
+        let narrow = cast(int(32, signed), PreHirExpr::Var(name.to_string()));
+        cast(int(64, signed), narrow)
+    };
+    let pcode = PcodeFunction { blocks: vec![] };
+    let options = preview_options_with_cspec(MlilPreviewOptions::default());
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let pair = builder.compose_return_pair(half("low", true), half("high", false), 8, 128);
+
+    let wide = |expr| cast(int(128, false), expr);
+    let high = test_binary(
+        PreHirBinaryOp::Shl,
+        wide(half("high", false)),
+        PreHirExpr::Const(64, int(128, false)),
+        int(128, false),
+    );
+    let low = wide(cast(int(64, false), half("low", true)));
+    assert_eq!(
+        pair,
+        test_binary(PreHirBinaryOp::Or, high, low, int(128, false))
+    );
+}

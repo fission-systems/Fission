@@ -15,8 +15,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
-use fission_loader::loader::LoadedBinary;
 use fission_loader::loader::packers::{UnpackProvenance, unpack_static};
+use fission_loader::loader::{LoadedBinary, model_format_of_file, model_refusal};
 
 static NO_UNPACK: AtomicBool = AtomicBool::new(false);
 
@@ -78,8 +78,23 @@ pub(crate) fn require_runtime_resources() -> Result<()> {
     fission_core::resource_roots::require_runtime_resources().map_err(anyhow::Error::new)
 }
 
+/// Refuse a model file given where a program is expected. Only its start is
+/// read, so this comes before the file is read whole and before any resource
+/// is looked for: every path that loads a program calls it first.
+///
+/// A file that cannot be looked at is not refused here. The read that follows
+/// reports it, with the code that read gives.
+pub(crate) fn refuse_model_file(path: &Path) -> Result<()> {
+    match model_format_of_file(path) {
+        Ok(Some(format)) => Err(anyhow::Error::new(model_refusal(format))
+            .context(format!("cannot load `{}` as a program", path.display()))),
+        Ok(None) | Err(_) => Ok(()),
+    }
+}
+
 /// Load `path` the way every static command does: unpacked when possible.
 pub(crate) fn load_analysed(path: &Path) -> Result<LoadedBinary> {
+    refuse_model_file(path)?;
     require_runtime_resources()?;
     let bytes = std::fs::read(path)
         .map_err(crate::cli::contract::mark_input_read_error)

@@ -494,6 +494,7 @@ impl<'a> PreviewBuilder<'a> {
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
             call_argument_merges: super::state::CallArgumentMergePlan::default(),
+            pair_returns: super::state::PairReturns::default(),
             call_result_bindings: HashMap::default(),
             call_result_types: HashMap::default(),
             call_result_carriers: HashMap::default(),

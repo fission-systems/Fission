@@ -114,17 +114,23 @@ pub(super) fn shifted_context_change_word(value: u32, shift: i32) -> Result<u32>
     }
 }
 
-pub(super) fn checked_pattern_add(lhs: i64, rhs: i64) -> Result<i64> {
+pub(in crate::runtime::spine::compiled_table) fn checked_pattern_add(
+    lhs: i64,
+    rhs: i64,
+) -> Result<i64> {
     lhs.checked_add(rhs)
         .ok_or_else(|| anyhow!("pattern expression add overflowed: {lhs} + {rhs}"))
 }
 
-pub(super) fn checked_pattern_sub(lhs: i64, rhs: i64) -> Result<i64> {
+pub(in crate::runtime::spine::compiled_table) fn checked_pattern_sub(
+    lhs: i64,
+    rhs: i64,
+) -> Result<i64> {
     lhs.checked_sub(rhs)
         .ok_or_else(|| anyhow!("pattern expression subtract overflowed: {lhs} - {rhs}"))
 }
 
-pub(super) fn wrapping_pattern_mul(lhs: i64, rhs: i64) -> i64 {
+pub(in crate::runtime::spine::compiled_table) fn wrapping_pattern_mul(lhs: i64, rhs: i64) -> i64 {
     // SLEIGH uses multiplication to assemble some 64-bit masks by repeating
     // a 32-bit word. Treat pattern values as 64-bit bit patterns here, so the
     // intended high-bit result is preserved instead of rejected as signed
@@ -132,24 +138,33 @@ pub(super) fn wrapping_pattern_mul(lhs: i64, rhs: i64) -> i64 {
     lhs.wrapping_mul(rhs)
 }
 
-pub(super) fn checked_pattern_div(lhs: i64, rhs: i64) -> Result<i64> {
+pub(in crate::runtime::spine::compiled_table) fn checked_pattern_div(
+    lhs: i64,
+    rhs: i64,
+) -> Result<i64> {
     lhs.checked_div(rhs)
         .ok_or_else(|| anyhow!("pattern expression divide overflowed: {lhs} / {rhs}"))
 }
 
-pub(super) fn checked_pattern_negate(value: i64) -> Result<i64> {
+pub(in crate::runtime::spine::compiled_table) fn checked_pattern_negate(value: i64) -> Result<i64> {
     value
         .checked_neg()
         .ok_or_else(|| anyhow!("pattern expression negate overflowed: -{value}"))
 }
 
-pub(super) fn checked_pattern_left_shift(lhs: i64, rhs: i64) -> Result<i64> {
+pub(in crate::runtime::spine::compiled_table) fn checked_pattern_left_shift(
+    lhs: i64,
+    rhs: i64,
+) -> Result<i64> {
     let amount = pattern_shift_amount(rhs)?;
     lhs.checked_shl(amount)
         .ok_or_else(|| anyhow!("pattern expression left shift {amount} exceeds i64 width"))
 }
 
-pub(super) fn checked_pattern_right_shift(lhs: i64, rhs: i64) -> Result<i64> {
+pub(in crate::runtime::spine::compiled_table) fn checked_pattern_right_shift(
+    lhs: i64,
+    rhs: i64,
+) -> Result<i64> {
     let amount = pattern_shift_amount(rhs)?;
     let shifted = i64_to_u64_bits(lhs)
         .checked_shr(amount)
@@ -157,7 +172,11 @@ pub(super) fn checked_pattern_right_shift(lhs: i64, rhs: i64) -> Result<i64> {
     Ok(u64_to_i64_bits(shifted))
 }
 
-pub(super) fn pattern_context_bits_i64(raw: u64, bit_width: u32, sign_extend: bool) -> Result<i64> {
+pub(in crate::runtime::spine::compiled_table) fn pattern_context_bits_i64(
+    raw: u64,
+    bit_width: u32,
+    sign_extend: bool,
+) -> Result<i64> {
     if bit_width > 64 {
         bail!("pattern context bit width {bit_width} exceeds i64 width");
     }

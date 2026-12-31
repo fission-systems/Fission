@@ -50,7 +50,7 @@ class GateRegistryTests(unittest.TestCase):
             ([".github/workflows/ci.yml"], "pull_request", "ci",
              {"run_pass_gate", "run_script_checks", "run_actionlint", "run_tests",
               "run_cli_smoke", "run_wasm", "run_doc_checks", "run_replay_checks",
-              "run_sleigh_series", "run_sccache_fallback"}),
+              "run_sleigh_series", "run_sccache_fallback", "run_template_proof"}),
             (["unknown.bin"], "merge_group", "rust",
              {"run_security", "run_lint", "run_pass_gate", "run_tests", "run_wasm"}),
         ]
@@ -67,7 +67,7 @@ class GateRegistryTests(unittest.TestCase):
                      "run_debugger_tests", "run_platform_debugger", "run_solver_diff",
                      "run_native_diff", "run_decode_diff", "run_qemu_diff", "run_loader_fixtures",
                      "run_decomp_corpus", "run_verify_gate", "run_single_binary",
-                     "run_release_cli", "run_wasm"):
+                     "run_release_cli", "run_wasm", "run_template_proof"):
             self.assertTrue(flags[flag], flag)
         self.assertFalse(flags["run_macos_test"])
 
