@@ -1233,15 +1233,20 @@ impl<'a> PreviewBuilder<'a> {
         self.block_target_keys[idx]
     }
 
-    pub(super) fn invalidate_materialization_dependent_caches(&mut self) {
+    pub(super) fn clear_terminator_cache(&mut self) {
         self.terminator_cache.clear();
+        self.dispatch.lowered_guards.clear();
+    }
+
+    pub(super) fn invalidate_materialization_dependent_caches(&mut self) {
+        self.clear_terminator_cache();
         self.selector_representatives.clear();
         self.structuring.linear_body_cache.clear();
         self.x86_branch_recovery_attempts = 0;
     }
 
     pub(super) fn invalidate_scoped_materialization_caches(&mut self) {
-        self.terminator_cache.clear();
+        self.clear_terminator_cache();
         self.selector_representatives.clear();
         self.x86_branch_recovery_attempts = 0;
     }
