@@ -63,6 +63,11 @@ fn legal_requests_that_are_not_modelled_stop_the_run() {
             14,
             "compatibility mode",
         ),
+        (
+            &[0xB0, 0x0B, 0xE6, 0x70, 0xB0, 0x12, 0xE6, 0x71][..],
+            6, /* mov al, 0x0B; out 0x70, al; mov al, 0x12; out 0x71, al */
+            "real-time clock",
+        ),
         (&[0x0F, 0x00, 0xE1][..] /* verr cx */, 0, "VERR"),
         (&[0x0F, 0x02, 0xC1][..] /* lar eax, ecx */, 0, "LAR"),
         (

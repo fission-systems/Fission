@@ -540,7 +540,11 @@ impl PcMachine {
 
     /// What the guest last asked of a device that the machine does not model.
     pub(crate) fn refused_request(&self) -> Option<&'static str> {
-        self.bus.device::<LocalApic>(self.lapic)?.refused()
+        let lapic = self.bus.device::<LocalApic>(self.lapic);
+        let rtc = self.bus.device::<CmosRtc>(self.rtc);
+        lapic
+            .and_then(LocalApic::refused)
+            .or_else(|| rtc.and_then(CmosRtc::refused))
     }
 
     /// Advance all attached devices by `cycles` and route resulting IRQs.

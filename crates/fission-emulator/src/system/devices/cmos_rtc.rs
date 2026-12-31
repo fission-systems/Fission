@@ -1,8 +1,9 @@
 //! MC146818 CMOS / Real-Time Clock (`0x70` index + NMI disable bit, `0x71` data).
 //!
 //! The clock is stopped at a fixed date so replays and tests stay reproducible:
-//! it never advances, and the alarm, periodic and update-ended interrupts never
-//! fire. Storage keeps what the guest writes.
+//! it never advances. A guest that enables the alarm, periodic or update-ended
+//! interrupt, which would never fire, is refused ([`CmosRtc::refused`]).
+//! Storage keeps what the guest writes.
 
 use std::any::Any;
 
@@ -10,6 +11,10 @@ use crate::system::bus::IoDevice;
 
 pub const CMOS_INDEX: u16 = 0x70;
 pub const CMOS_DATA: u16 = 0x71;
+
+const STATUS_B: usize = 0x0B;
+/// The periodic, alarm and update-ended interrupt enables of Status B.
+const INTERRUPT_ENABLES: u8 = 0x70;
 
 /// Cleanroom MC146818 CMOS/RTC device.
 pub struct CmosRtc {
@@ -34,12 +39,18 @@ impl CmosRtc {
         self.nmi_disabled
     }
 
+    /// What the guest asked of the clock that is not modelled, if anything.
+    pub fn refused(&self) -> Option<&'static str> {
+        ((self.regs[STATUS_B] & INTERRUPT_ENABLES) != 0)
+            .then_some("interrupts of the real-time clock, which stands still")
+    }
+
     fn init_defaults(&mut self, ram_bytes: u64) {
         self.regs.fill(0);
         // Status A: 32.768 kHz divider, 1024 Hz rate; UIP bit 7 always 0.
         self.regs[0x0A] = 0x26;
         // Status B: 24-hour mode (bit 1), BCD mode (bit 2 = 0).
-        self.regs[0x0B] = 0x02;
+        self.regs[STATUS_B] = 0x02;
         // Status D: valid RAM and time.
         self.regs[0x0D] = 0x80;
         // Fixed deterministic timestamp (BCD).
@@ -120,7 +131,7 @@ impl IoDevice for CmosRtc {
     fn reset(&mut self) {
         self.index = 0;
         self.nmi_disabled = false;
-        self.regs[0x0B] &= !0x78;
+        self.regs[STATUS_B] &= !(INTERRUPT_ENABLES | 0x08);
         self.regs[0x0C] = 0;
     }
 

@@ -37,6 +37,7 @@ const LSR_TEMT: u8 = 1 << 6;
 
 const MSR_CTS: u8 = 1 << 4;
 const MSR_DSR: u8 = 1 << 5;
+const MSR_RI: u8 = 1 << 6;
 const MSR_DCD: u8 = 1 << 7;
 
 const RX_FIFO_LIMIT: usize = 64;
@@ -191,13 +192,16 @@ impl Uart16550 {
             }
             6 => {
                 if (self.mcr & MCR_LOOPBACK) != 0 {
-                    // Loopback wires RTS->CTS, DTR->DSR, OUT2->DCD.
+                    // Loopback wires RTS->CTS, DTR->DSR, OUT1->RI, OUT2->DCD.
                     let mut msr = 0u8;
                     if (self.mcr & 0x02) != 0 {
                         msr |= MSR_CTS;
                     }
                     if (self.mcr & 0x01) != 0 {
                         msr |= MSR_DSR;
+                    }
+                    if (self.mcr & 0x04) != 0 {
+                        msr |= MSR_RI;
                     }
                     if (self.mcr & 0x08) != 0 {
                         msr |= MSR_DCD;
@@ -353,6 +357,11 @@ mod tests {
         );
         assert_eq!(uart.pio_read(COM1_BASE, 1), 0xAE);
         assert_eq!(uart.output(), b"hi");
+        // DTR, RTS, OUT1 and OUT2 come back as DSR, CTS, RI and DCD.
+        for (mcr, msr) in [(1u8, 0x20), (2, 0x10), (4, 0x40), (8, 0x80), (0xF, 0xF0)] {
+            uart.pio_write(COM1_BASE + 4, 1, u64::from(MCR_LOOPBACK | mcr));
+            assert_eq!(uart.pio_read(COM1_BASE + 6, 1), msr, "MCR 0x{mcr:X}");
+        }
 
         // Enable RDA IRQ and inject input.
         uart.pio_write(COM1_BASE + 4, 1, 0x0B);

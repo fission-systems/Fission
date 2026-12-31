@@ -1,8 +1,10 @@
 //! 8042 PS/2 keyboard controller (`0x60`/`0x64`) and Fast A20 gate (`0x92`).
 //!
 //! IRQ1 follows the output buffer: it is high while a byte waits and the
-//! configuration byte enables it, with a new edge for every byte. There is no
-//! mouse. The port disable bits are stored but do not hold the keyboard back.
+//! configuration byte enables it, with a new edge for every byte. The keyboard
+//! uses scan code set 2 and nothing else. There is no mouse and no port for one:
+//! what is meant for it gets no answer. The port disable bits are stored but do
+//! not hold the keyboard back.
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -17,6 +19,7 @@ pub const FAST_A20_PORT: u16 = 0x92;
 const CONFIG_IRQ1: u8 = 1 << 0;
 const CONFIG_PORT1_DISABLED: u8 = 1 << 4;
 const CONFIG_PORT2_DISABLED: u8 = 1 << 5;
+const CONFIG_TRANSLATION: u8 = 1 << 6;
 /// Bytes waiting for the guest. A guest that never reads loses the rest.
 const OUTPUT_LIMIT: usize = 16;
 
@@ -26,7 +29,10 @@ const STATUS_SYS: u8 = 1 << 2;
 /// Cleanroom 8042 PS/2 controller + A20 gate control.
 pub struct Ps2Controller {
     output_queue: VecDeque<u8>,
+    /// The controller command that takes the next data byte.
     pending_cmd: Option<u8>,
+    /// The keyboard command that takes the next data byte.
+    keyboard_cmd: Option<u8>,
     config_byte: u8,
     output_port: u8,
     a20_enabled: bool,
@@ -45,6 +51,7 @@ impl Ps2Controller {
         Self {
             output_queue: VecDeque::new(),
             pending_cmd: None,
+            keyboard_cmd: None,
             config_byte: CONFIG_IRQ1,
             output_port: 0x03, // A20 enabled by default for modern kernels.
             a20_enabled: true,
@@ -89,7 +96,9 @@ impl Ps2Controller {
             0xA7 => self.config_byte |= CONFIG_PORT2_DISABLED,
             0xA8 => self.config_byte &= !CONFIG_PORT2_DISABLED,
             0xD0 => self.output((self.output_port & !0x02) | (u8::from(self.a20_enabled) << 1)),
-            0xD1 => self.pending_cmd = Some(0xD1),
+            // Write the output port, the keyboard's or the mouse's output buffer,
+            // or to the mouse.
+            0xD1..=0xD4 => self.pending_cmd = Some(cmd),
             0xFE => self.reset_requested = true, // Pulse CPU reset line.
             _ => {}
         }
@@ -109,14 +118,46 @@ impl Ps2Controller {
                         self.reset_requested = true;
                     }
                 }
+                0xD2 => self.output(value),
+                // There is no mouse, nor a port that would send the byte back.
                 _ => {}
             }
             return;
         }
-        // Keyboard device command fallback: ACK (0xFA).
+        self.keyboard_data(value);
+    }
+
+    /// A byte for the keyboard: a command, or the parameter of the one before.
+    fn keyboard_data(&mut self, value: u8) {
+        // ECHO is the one command that is not acknowledged.
+        const ECHO: u8 = 0xEE;
+        let parameter_of = self.keyboard_cmd.take();
+        if value == ECHO && parameter_of.is_none() {
+            return self.output(ECHO);
+        }
         self.output(0xFA);
-        if value == 0xFF {
-            self.output(0xAA);
+        match (parameter_of, value) {
+            // Which scan code set: 2, as the controller translates it.
+            (Some(0xF0), 0) => self.output(self.translated(0x02, 0x41)),
+            (Some(_), _) => {}
+            // LEDs, scan code set and typematic rate have a parameter.
+            (None, 0xED | 0xF0 | 0xF3) => self.keyboard_cmd = Some(value),
+            (None, 0xF2) => {
+                self.output(0xAB);
+                self.output(self.translated(0x83, 0x41));
+            }
+            (None, 0xFF) => self.output(0xAA),
+            (None, _) => {}
+        }
+    }
+
+    /// What the guest reads for a byte `plain` of the keyboard's, which is
+    /// `translated` when the controller translates scan codes to set 1.
+    fn translated(&self, plain: u8, translated: u8) -> u8 {
+        if self.config_byte & CONFIG_TRANSLATION != 0 {
+            translated
+        } else {
+            plain
         }
     }
 }
@@ -217,6 +258,51 @@ mod tests {
         // CPU reset pulse via 0xFE.
         ps2.pio_write(PS2_STATUS_CMD, 1, 0xFE);
         assert!(ps2.reset_requested());
+    }
+
+    /// What the guest reads after it wrote `command` to port 0x64, unless it is
+    /// 0, and `data` to port 0x60.
+    fn answers(ps2: &mut Ps2Controller, command: u8, data: &[u8]) -> Vec<u64> {
+        if command != 0 {
+            ps2.pio_write(PS2_STATUS_CMD, 1, command.into());
+        }
+        for &byte in data {
+            ps2.pio_write(PS2_DATA, 1, byte.into());
+        }
+        let mut read = Vec::new();
+        while ps2.pio_read(PS2_STATUS_CMD, 1) & 1 != 0 {
+            read.push(ps2.pio_read(PS2_DATA, 1));
+        }
+        read
+    }
+
+    /// A byte for the output buffer or for the mouse went to the keyboard,
+    /// which acknowledged it.
+    #[test]
+    fn controller_commands_take_their_own_data_byte() {
+        let mut ps2 = Ps2Controller::new();
+        assert_eq!(answers(&mut ps2, 0xD2, &[0x5A]), [0x5A]);
+        for mouse in [0xD3, 0xD4] {
+            assert_eq!(answers(&mut ps2, mouse, &[0xF4]), [0u64; 0]);
+        }
+        // The byte after it is the keyboard's again.
+        assert_eq!(answers(&mut ps2, 0xD2, &[0x5A, 0xF4]), [0x5A, 0xFA]);
+    }
+
+    #[test]
+    fn the_keyboard_answers_echo_and_identify() {
+        let mut ps2 = Ps2Controller::new();
+        assert_eq!(answers(&mut ps2, 0, &[0xEE]), [0xEE]);
+        assert_eq!(answers(&mut ps2, 0, &[0xF2]), [0xFA, 0xAB, 0x83]);
+        assert_eq!(answers(&mut ps2, 0, &[0xF0, 0]), [0xFA, 0xFA, 0x02]);
+        // Scan code translation applies to answers too.
+        assert_eq!(answers(&mut ps2, 0x60, &[0x41]), [0u64; 0]);
+        assert_eq!(answers(&mut ps2, 0, &[0xF2]), [0xFA, 0xAB, 0x41]);
+        // A parameter is no command.
+        for command in [0xED, 0xF0, 0xF3] {
+            assert_eq!(answers(&mut ps2, 0, &[command, 0x02]), [0xFA, 0xFA]);
+            assert_eq!(answers(&mut ps2, 0, &[command, 0xEE]), [0xFA, 0xFA]);
+        }
     }
 
     #[test]
