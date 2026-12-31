@@ -410,6 +410,23 @@ pub fn prepare_uefi_disk_boot(
         u64::from(image.size_of_image),
     )
     .map_err(|_| EspError::Io("failed to install LoadedImage"))?;
+    let part_num = parse_gpt(disk.as_ref())?
+        .iter()
+        .position(|p| p.first_lba == esp.first_lba && p.unique_guid == esp.unique_guid)
+        .map_or(1u32, |idx| (idx + 1) as u32);
+    crate::system::boot::attach_esp_device_paths(
+        &mut firmware,
+        bus,
+        proto_base,
+        proto_base + 0x300,
+        proto_base + 0x380,
+        part_num,
+        esp.first_lba,
+        esp.last_lba.saturating_sub(esp.first_lba).saturating_add(1),
+        esp.unique_guid,
+        &boot_path,
+    )
+    .map_err(|_| EspError::Io("failed to install ESP device paths"))?;
     crate::system::boot::install_simple_fs_protocol(
         &mut firmware,
         bus,

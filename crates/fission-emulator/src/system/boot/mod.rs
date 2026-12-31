@@ -26,7 +26,8 @@ pub use multiboot::{
     MultibootPlan, load_multiboot1,
 };
 pub use uefi_dispatch::{
-    LoadedPeImage, UEFI_TRAP_BASE, UefiInstalledEnv, UefiServiceId, dispatch_uefi_call,
+    LoadedPeImage, UEFI_TRAP_BASE, UefiInstalledEnv, UefiServiceId, attach_esp_device_paths,
+    dispatch_uefi_call, encode_filepath_device_path, encode_gpt_harddrive_device_path,
     install_block_io_protocol, install_loaded_image_protocol, install_simple_fs_protocol,
     install_uefi_dispatch_env, load_pe32_plus_image,
 };
