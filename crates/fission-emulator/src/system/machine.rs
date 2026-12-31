@@ -665,6 +665,14 @@ impl PcMachine {
         };
     }
 
+    fn dispatch_ipi_to_apic(&mut self, dest: u8, cmd: crate::system::devices::lapic::IpiCommand) {
+        if cmd.delivery_mode == 4 {
+            let _ = self.raise_nmi_on_apic(dest);
+        } else {
+            let _ = self.raise_vector_on_apic(dest, cmd.vector);
+        }
+    }
+
     fn route_one_ipi(&mut self, sender: u8, cmd: crate::system::devices::lapic::IpiCommand) {
         self.smp.deliver_ipi(sender, cmd);
         if !matches!(cmd.delivery_mode, 0 | 4) {
@@ -674,18 +682,10 @@ impl PcMachine {
             || (cmd.shorthand == 3 && sender != 0)
             || (cmd.shorthand == 0 && cmd.dest == 0);
         if targets_bsp {
-            if cmd.delivery_mode == 4 {
-                let _ = self.raise_nmi_on_apic(0);
-            } else {
-                let _ = self.raise_vector_on_apic(0, cmd.vector);
-            }
+            self.dispatch_ipi_to_apic(0, cmd);
         }
         if cmd.shorthand == 2 && sender != 0 {
-            if cmd.delivery_mode == 4 {
-                let _ = self.raise_nmi_on_apic(sender);
-            } else {
-                let _ = self.raise_vector_on_apic(sender, cmd.vector);
-            }
+            self.dispatch_ipi_to_apic(sender, cmd);
         }
     }
 
