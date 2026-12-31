@@ -469,13 +469,8 @@ define pcodeop loopEnd;
 	local addr:4 = Rn;
 	build COND;
 	ExclusiveAccess(Rn);
-@if ENDIAN == "big"
-	Rd = *(addr + 4);
-	Rd2 = *(addr);
-@else # ENDIAN == "little"
 	Rd = *(addr);
 	Rd2 = *(addr + 4);
-@endif # ENDIAN == "little"
 }
 
 # F5.1.61 p7274 LDAEXD
@@ -484,13 +479,8 @@ define pcodeop loopEnd;
 	local addr:4 = thv_Rn;
 	build ItCond;
 	ExclusiveAccess(thv_Rn);
-@if ENDIAN == "big"
-	thv_Rt = *(addr + 4);
-	thv_Rt2 = *(addr);
-@else # ENDIAN == "little"
 	thv_Rt = *(addr);
 	thv_Rt2 = *(addr + 4);
-@endif # ENDIAN == "little"
 }
 
 # F5.1.62 p7278 LDAEXH
@@ -688,71 +678,105 @@ qShift: "#"^0 is thv_c0607=0 & thv_c1214=0 { tmp:1 = 0; export *[const]:1 tmp; }
 # F5.1.219 p7646 STLEX
 :stlex^COND Rd,Rm,[Rn]                is TMode=0 & ARMcond=1 & COND & c2027=0x18 & Rn & Rd & c0411=0xe9 & Rm {
 	build COND;
-	*Rn = Rm;
+	local addr:4 = Rn;
+	local data0:4 = Rm;
+	access:1 = hasExclusiveAccess(addr);
+	Rd = 1;
+	if (!access) goto inst_next;
 	Rd = 0;
+	* addr = data0;
 }
 
 # F5.1.219 p7646 STLEX
 :stlex thv_Rm,thv_Rt,[thv_Rn]         is TMode=1 & thv_c2031=0b111010001100 & thv_c0407=0b1110
 	& ItCond & thv_Rm & thv_Rt & thv_Rn {
 	build ItCond;
-	*thv_Rn = thv_Rt;
+	local addr:4 = thv_Rn;
+	local data0:4 = thv_Rt;
+	access:1 = hasExclusiveAccess(addr);
+	thv_Rm = 1;
+	if (!access) goto inst_next;
 	thv_Rm = 0;
+	* addr = data0;
 }
 
 # F5.1.220 p7649 STLEXB
 :stlexb^COND Rd,Rm,[Rn]               is TMode=0 & ARMcond=1 & COND & c2027=0x1c & Rn & Rd & c0411=0xe9 & Rm {
 	build COND;
-	*:1 Rn = Rm[0,8];
+	local addr:4 = Rn;
+	local data0:1 = Rm:1;
+	access:1 = hasExclusiveAccess(addr);
+	Rd = 1;
+	if (!access) goto inst_next;
 	Rd = 0;
+	*:1 addr = data0;
 }
 
 # F5.1.220 p7649 STLEXB
 :stlexb thv_Rm,thv_Rt,[thv_Rn]        is TMode=1 & thv_c2031=0b111010001100 & thv_c0407=0b1100
 	& ItCond & thv_Rm & thv_Rt & thv_Rn {
 	build ItCond;
-	*:1 thv_Rn = thv_Rt[0,8];
+	local addr:4 = thv_Rn;
+	local data0:1 = thv_Rt:1;
+	access:1 = hasExclusiveAccess(addr);
+	thv_Rm = 1;
+	if (!access) goto inst_next;
 	thv_Rm = 0;
+	*:1 addr = data0;
 }
 
 # F5.1.221 p7651 STLEXD
 :stlexd^COND Rd,Rm,Rm2,[Rn]           is TMode=0 & ARMcond=1 & COND & c2027=0x1a & Rn & Rd & c0411=0xe9 & Rm & Rm2 {
 	build COND;
-@if ENDIAN == "big"
-	*Rn = Rm;
-	*(Rn + 4) = Rm2;
-@else # ENDIAN == "little"
-	*Rn = Rm2;
-	*(Rn + 4) = Rm;
-@endif # ENDIAN == "little"
+	local addr:4 = Rn;
+	local data0:4 = Rm;
+	local data1:4 = Rm2;
+	access:1 = hasExclusiveAccess(addr);
+	Rd = 1;
+	if (!access) goto inst_next;
 	Rd = 0;
+	* addr = data0;
+	addr = addr + 4;
+	* addr = data1;
 }
 
 # F5.1.221 p7651 STLEXD
 :stlexd thv_Rm,thv_Rt,thv_Rt2,[thv_Rn] is TMode=1 & ItCond & thv_c2031=0b111010001100 & thv_c0407=0b1111 & thv_Rm & thv_Rt & thv_Rt2 & thv_Rn {
 	build ItCond;
-@if ENDIAN == "big"
-	*thv_Rn = thv_Rt;
-	*(thv_Rn + 4) = thv_Rt2;
-@else # ENDIAN == "little"
-	*thv_Rn = thv_Rt2;
-	*(thv_Rn + 4) = thv_Rt;
-@endif # ENDIAN == "little"
+	local addr:4 = thv_Rn;
+	local data0:4 = thv_Rt;
+	local data1:4 = thv_Rt2;
+	access:1 = hasExclusiveAccess(addr);
+	thv_Rm = 1;
+	if (!access) goto inst_next;
 	thv_Rm = 0;
+	* addr = data0;
+	addr = addr + 4;
+	* addr = data1;
 }
 
 # F5.1.222 p7654 STLEXH
 :stlexh^COND Rd,Rm,[Rn]               is TMode=0 & ARMcond=1 & COND & c2027=0x1e & Rn & Rd & c0411=0xe9 & Rm {
 	build COND;
-	*:2 Rn = Rm[0,16];
+	local addr:4 = Rn;
+	local data0:2 = Rm:2;
+	access:1 = hasExclusiveAccess(addr);
+	Rd = 1;
+	if (!access) goto inst_next;
 	Rd = 0;
+	*:2 addr = data0;
 }
 
 # F5.1.222 p7654 STLEXH
 :stlexh thv_Rm,thv_Rt,[thv_Rn]        is TMode=1 & ItCond & thv_c2031=0b111010001100 & thv_c0407=0b1101 & thv_Rm & thv_Rt & thv_Rn {
 	build ItCond;
-	*:2 thv_Rn = thv_Rt[0,16];
+	local addr:4 = thv_Rn;
+	local data0:2 = thv_Rt:2;
+	access:1 = hasExclusiveAccess(addr);
+	thv_Rm = 1;
+	if (!access) goto inst_next;
 	thv_Rm = 0;
+	*:2 addr = data0;
 }
 
 # F5.1.223 p7657 STLH

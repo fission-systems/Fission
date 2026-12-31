@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "85b560f28b4400edcafaf79da718ec97793649ce8c8c45f6a18fe2dcbd668bc5",
-      "size": 98663,
+      "sha256": "768d85a9b7488c16e9b8bd4768d6d955bbae2ec29c152ab2664dd98dca4f44d7",
+      "size": 98786,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "1283683d4ba40b5ff75bb4da57c24d5dccd7d09a979a4c89970ed1e8bd0fe4a5",
+      "sha256": "20e119a01937ccc0f782b8c874c3efd271519513ac22ee4bb07b4a45f365c30c",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -1125,8 +1125,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/ARM/ARMv8.sinc",
-      "sha256": "de7f8d91c8007d455e5d05ea0094bdf7a089d97d7de77bf28d0cbf65b4d60c4b",
-      "size": 146108,
+      "sha256": "09e3b9f4c4632677d893bbd246f043fe78e0f16fd6fe614d5e5dfd60587160ee",
+      "size": 146720,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/ARM/data/languages/ARMv8.sinc"
     },
     {

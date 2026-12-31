@@ -1,6 +1,7 @@
 //! The ARM build attributes (`.ARM.attributes`, "Addenda to, and errata in,
 //! the ABI for the Arm Architecture", `IHI 0045`), read for the one question
-//! the ELF header cannot answer: is this an M-profile image?
+//! the ELF header cannot answer: is this an M-profile image, and if so which
+//! instructions can it hold?
 //!
 //! `e_machine` is `EM_ARM` for Cortex-A and Cortex-M alike, and the A-profile
 //! language lacks the M-profile system registers and the ARMv8-M instructions.
@@ -21,10 +22,13 @@ pub(super) fn m_profile_language(section: &[u8], little_endian: bool) -> Option<
         return None;
     }
     // Tag_CPU_arch: v8-M Baseline 16, v8-M Mainline 17, v8.1-M Mainline 21.
-    // Tag_FP_arch 7 and 8 are the FPv5 of Cortex-M7 as well: only the v8-M
-    // language, a superset of v7E-M, has its VSEL, VMAXNM and VRINT.
-    let v8m = matches!(attributes.arch, 16 | 17 | 21) || matches!(attributes.fp_arch, 7 | 8);
-    Some(match (v8m, little_endian) {
+    let v8m = matches!(attributes.arch, 16 | 17 | 21);
+    // Tag_FP_arch 7 and 8 are FP for ARMv8 (FPv5 on Cortex-M7, a v7E-M core):
+    // VMAXNM, VMINNM, VSEL, VRINT*, VCVTA/N/P/M. The `Cortex` language has
+    // none of them and reads their encodings as coprocessor operations; `v8-m`
+    // has them and the M-profile system registers.
+    let fpv5 = matches!(attributes.fp_arch, 7 | 8);
+    Some(match (v8m || fpv5, little_endian) {
         (true, true) => "ARM:LE:32:v8-m",
         (true, false) => "ARM:BE:32:v8-m",
         (false, true) => "ARM:LE:32:Cortex",
@@ -32,16 +36,18 @@ pub(super) fn m_profile_language(section: &[u8], little_endian: bool) -> Option<
     })
 }
 
-/// `Tag_CPU_arch_profile`, `Tag_CPU_arch` and `Tag_FP_arch`; 0 where absent.
+/// The attributes of the whole file that choose the language; 0 when absent.
 #[derive(Default)]
-struct Attributes {
+struct FileAttributes {
+    /// `Tag_CPU_arch_profile`.
     profile: u64,
+    /// `Tag_CPU_arch`.
     arch: u64,
+    /// `Tag_FP_arch`.
     fp_arch: u64,
 }
 
-/// The attributes of the whole file.
-fn file_attributes(section: &[u8], little_endian: bool) -> Option<Attributes> {
+fn file_attributes(section: &[u8], little_endian: bool) -> Option<FileAttributes> {
     let word = |bytes: &[u8]| -> Option<usize> {
         let four: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
         Some(if little_endian {
@@ -64,15 +70,15 @@ fn file_attributes(section: &[u8], little_endian: bool) -> Option<Attributes> {
             let body = groups.get(5..size)?;
             groups = &groups[size..];
             if tag == TAG_FILE {
-                return parse_attributes(body);
+                return parse_file_group(body);
             }
         }
     }
     None
 }
 
-fn parse_attributes(mut body: &[u8]) -> Option<Attributes> {
-    let mut attributes = Attributes::default();
+fn parse_file_group(mut body: &[u8]) -> Option<FileAttributes> {
+    let mut attributes = FileAttributes::default();
     while !body.is_empty() {
         let tag = uleb128(&mut body)?;
         // Tags above 32 follow their parity: odd is a string.
@@ -137,11 +143,13 @@ mod tests {
         // v6S-M.
         let v6m = section(b"\x06\x0c\x07M");
         assert_eq!(m_profile_language(&v6m, true), Some("ARM:LE:32:Cortex"));
-        // v7E-M with FPv4-SP (Cortex-M4), then with FPv5-D16 (Cortex-M7).
-        let m4 = section(b"\x06\x0d\x07M\x0a\x06");
-        assert_eq!(m_profile_language(&m4, true), Some("ARM:LE:32:Cortex"));
-        let m7 = section(b"\x06\x0d\x07M\x0a\x08");
-        assert_eq!(m_profile_language(&m7, true), Some("ARM:LE:32:v8-m"));
+        // v7E-M with FPv4-SP (Cortex-M4F), then with FPv5 (Cortex-M7).
+        let m4f = section(b"\x06\x0d\x07M\x0a\x06");
+        assert_eq!(m_profile_language(&m4f, true), Some("ARM:LE:32:Cortex"));
+        for fp_arch in [7, 8] {
+            let m7 = section(&[6, 13, 7, b'M', 10, fp_arch]);
+            assert_eq!(m_profile_language(&m7, true), Some("ARM:LE:32:v8-m"));
+        }
         // v7-A stays with the header's choice.
         assert_eq!(m_profile_language(&section(b"\x06\x0a\x07A"), true), None);
         assert_eq!(m_profile_language(b"A\xff\xff\xff\xff", true), None);
@@ -195,6 +203,7 @@ mod tests {
         for (attributes, language) in [
             (&b"\x06\x11\x07M"[..], "ARM:LE:32:v8-m"),
             (&b"\x06\x0d\x07M"[..], "ARM:LE:32:Cortex"),
+            (&b"\x06\x0d\x07M\x0a\x08"[..], "ARM:LE:32:v8-m"),
             (&b"\x06\x0a\x07A"[..], "ARM:LE:32:v8"),
         ] {
             let binary =
