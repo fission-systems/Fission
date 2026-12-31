@@ -19,7 +19,12 @@
 //! - `PSHUFW`, `MASKMOVQ`, `MASKMOVDQU` and `MOVDQ2Q`;
 //! - `FSIN`, `FCOS`, `FSINCOS`, `FPTAN`, `FPATAN`, `F2XM1`, `FYL2X`, `FYL2XP1`,
 //!   `FXTRACT`, `FSCALE`, `FPREM`, `FPREM1`, `FBLD` and `FBSTP`;
+//! - `CMPPS`, `CMPPD`, `CMPSS` and `CMPSD` with a predicate above 7;
 //! - x87 arithmetic with a denormal operand.
+//!
+//! Packed `DIV` and `SQRT` and `CVTPS2DQ` round to nearest whatever `MXCSR`
+//! says; `docs/plans/qemu-system-gap-analysis.md` has the other results that are
+//! known to be wrong.
 //!
 //! An instruction of a feature that is not reported need not raise `#UD`: some
 //! run all the same.

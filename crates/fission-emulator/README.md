@@ -66,15 +66,16 @@ console, ACPI tables), privileged processor state with 4-level paging,
 interrupts and exceptions, loaders for bzImage, Multiboot 1 and UEFI
 applications, and a small UEFI firmware. `SystemRunner` drives it.
 
-No operating system has been booted on it, and no result has been compared
-with QEMU. It runs one processor, in 64-bit mode or, with flat segments and
-without paging, in 32-bit protected mode (ring 0 only) or real mode (without
-interrupts). A guest that needs something else stops the run with `UnsupportedGuest`, which names
-the instruction and the reason. `fission_cli boot` calls
+No operating system has been booted on it. It runs one processor, in 64-bit
+mode or, with flat segments and without paging, in 32-bit protected mode (ring
+0 only) or real mode (the first 64 KiB, without interrupts). A guest that needs
+something else stops the run with `UnsupportedGuest`, which names the
+instruction and the reason. `fission_cli boot` calls
 `system::boot_system_file`; nothing else uses the module, and its API may
 change in any release. The
 [gap analysis](../../docs/plans/qemu-system-gap-analysis.md) lists what is
-implemented, what is refused and what the tests check.
+implemented, what is refused, which results are known to be wrong and what has
+been checked.
 
 ## Migrating from `fission_emulator::sym`
 
