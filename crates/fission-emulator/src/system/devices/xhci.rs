@@ -445,7 +445,7 @@ impl IoDevice for XhciController {
         } else {
             let aligned = offset & !3;
             let shift = (offset & 3) * 8;
-            u64::from(self.read_reg32(aligned) >> shift)
+            u64::from(self.read_reg32(aligned) >> shift) & crate::system::bus::width_mask(size)
         }
     }
 
@@ -482,8 +482,10 @@ mod tests {
         bus.map_ram(0, 0x10_0000).unwrap();
         let mut xhci = XhciController::new(14);
 
-        // Capability header: CAPLENGTH=0x20, HCIVERSION=0x0110.
+        // Capability header: CAPLENGTH=0x20 (1B), HCIVERSION=0x0110 (2B).
         assert_eq!(xhci.mmio_read(0x00, 4), 0x0110_0020);
+        assert_eq!(xhci.mmio_read(0x00, 1), 0x20);
+        assert_eq!(xhci.mmio_read(0x02, 2), 0x0110);
         // Reset port 0 -> enables port and sets PRC.
         xhci.mmio_write(OP_PORTSC_BASE, 4, 1 << 4);
         let p0 = xhci.mmio_read(OP_PORTSC_BASE, 4) as u32;

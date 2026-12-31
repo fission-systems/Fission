@@ -495,7 +495,7 @@ impl IoDevice for NvmeController {
         } else {
             let aligned = offset & !3;
             let shift = (offset & 3) * 8;
-            u64::from(self.read_reg32(aligned) >> shift)
+            u64::from(self.read_reg32(aligned) >> shift) & crate::system::bus::width_mask(size)
         }
     }
 
@@ -557,6 +557,8 @@ mod tests {
         let mut nvme = NvmeController::new(Box::new(MemoryDisk::new(64)), 11);
 
         assert_eq!(nvme.mmio_read(REG_VS, 4), 0x0001_0400);
+        assert_eq!(nvme.mmio_read(REG_VS, 2), 0x0400);
+        assert_eq!(nvme.mmio_read(REG_VS + 1, 1), 0x04);
 
         let asq = 0x10_0000u64;
         let acq = 0x10_1000u64;
