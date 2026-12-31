@@ -621,7 +621,7 @@ impl JitSession {
                 self.undo_log.clear();
             }
             self.fallback_exits += 1;
-            self.fallback_pcs.insert(entry_pc);
+            self.fallback_pcs.insert(ctx.exit_pc);
             return Ok(PagedJitOutcome::Fallback);
         }
         self.undo_log.clear();
@@ -668,8 +668,15 @@ impl JitSession {
         if !self.engine.has_block(entry_pc) {
             let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
             let cost = cycle_cost.max(1);
-            self.engine
-                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
+            if self
+                .engine
+                .compile_and_install_complete(entry_pc, &remapped, fallthrough_pc, cost)?
+                .is_none()
+            {
+                self.fallback_exits += 1;
+                self.fallback_pcs.insert(entry_pc);
+                return Ok(PagedJitOutcome::Fallback);
+            }
             self.unique_maps.insert(entry_pc, reverse);
         }
         let mut ctx = JitContext::new();
@@ -721,7 +728,7 @@ impl JitSession {
                 self.undo_log.clear();
             }
             self.fallback_exits += 1;
-            self.fallback_pcs.insert(entry_pc);
+            self.fallback_pcs.insert(ctx.exit_pc);
             return Ok(PagedJitOutcome::Fallback);
         }
         self.undo_log.clear();
@@ -785,7 +792,7 @@ impl JitSession {
                 self.undo_log.clear();
             }
             self.fallback_exits += 1;
-            self.fallback_pcs.insert(entry_pc);
+            self.fallback_pcs.insert(ctx.exit_pc);
             return Ok(None);
         }
         self.undo_log.clear();
@@ -824,8 +831,15 @@ impl JitSession {
         if !self.engine.has_block(entry_pc) {
             let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
             let cost = cycle_cost.max(1);
-            self.engine
-                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
+            if self
+                .engine
+                .compile_and_install_complete(entry_pc, &remapped, fallthrough_pc, cost)?
+                .is_none()
+            {
+                self.fallback_exits += 1;
+                self.fallback_pcs.insert(entry_pc);
+                return Ok((JitExitReason::Fallback, entry_pc, 0, 0));
+            }
             self.unique_maps.insert(entry_pc, reverse);
         }
         let mut ctx = JitContext::new();
@@ -851,8 +865,8 @@ impl JitSession {
                 self.undo_log.clear();
             }
             self.fallback_exits += 1;
-            self.fallback_pcs.insert(entry_pc);
-            return Ok((reason, entry_pc, ctx.exit_op_index, 0));
+            self.fallback_pcs.insert(ctx.exit_pc);
+            return Ok((reason, ctx.exit_pc, ctx.exit_op_index, 0));
         }
         self.undo_log.clear();
         self.sync_ctx_to_regs(&ctx, state);
@@ -1323,5 +1337,102 @@ mod tests {
         io.mmio_write(0, 16, 0xCC);
         assert!(!io.smc_detected);
         assert!(undo_log.is_empty());
+    }
+
+    #[test]
+    fn unsupported_target_block_does_not_poison_healthy_caller() {
+        if !JitEngine::is_supported_host() {
+            return;
+        }
+        let mut state = MachineState::new();
+        let reg_sp = state.register_space();
+        let ram_sp = state.ram_space();
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 4096).unwrap();
+        let mut session = JitSession::from_machine_state(&state, 128 * 1024, 1).unwrap();
+
+        let bad_target = vec![PcodeOp {
+            opcode: PcodeOpcode::Copy,
+            inputs: vec![Varnode {
+                space_id: reg_sp,
+                offset: 0,
+                size: 16,
+                is_constant: false,
+                constant_val: 0,
+            }],
+            output: Some(Varnode {
+                space_id: reg_sp,
+                offset: 16,
+                size: 16,
+                is_constant: false,
+                constant_val: 0,
+            }),
+            address: 0x2000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        }];
+        let (bad_reason, _, _, _) = session
+            .execute_block_with_bus_and_cost(
+                &mut state,
+                &mut bus,
+                0x2000,
+                &bad_target,
+                0x2008,
+                1,
+                64,
+            )
+            .unwrap();
+        assert_eq!(bad_reason, JitExitReason::Fallback);
+        assert!(!session.engine.has_block(0x2000));
+        assert!(session.fallback_pcs.contains(&0x2000));
+
+        let caller = vec![
+            PcodeOp {
+                opcode: PcodeOpcode::IntAdd,
+                inputs: vec![
+                    Varnode {
+                        space_id: reg_sp,
+                        offset: 0,
+                        size: 8,
+                        is_constant: false,
+                        constant_val: 0,
+                    },
+                    Varnode::constant(5, 8),
+                ],
+                output: Some(Varnode {
+                    space_id: reg_sp,
+                    offset: 0,
+                    size: 8,
+                    is_constant: false,
+                    constant_val: 0,
+                }),
+                address: 0x1000,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Branch,
+                inputs: vec![Varnode {
+                    space_id: ram_sp,
+                    offset: 0x2000,
+                    size: 8,
+                    is_constant: false,
+                    constant_val: 0,
+                }],
+                output: None,
+                address: 0x1004,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+        ];
+        state.write_space(reg_sp, 0, &37u64.to_le_bytes()).unwrap();
+        let (reason, next_pc, _, cycles) = session
+            .execute_block_with_bus_and_cost(&mut state, &mut bus, 0x1000, &caller, 0x1008, 2, 64)
+            .unwrap();
+        assert_eq!(reason, JitExitReason::Branch);
+        assert_eq!(next_pc, 0x2000);
+        assert_eq!(cycles, 2);
+        assert_eq!(state.read_space_u64(reg_sp, 0, 8).unwrap(), 42);
+        assert!(!session.fallback_pcs.contains(&0x1000));
     }
 }
