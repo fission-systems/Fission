@@ -83,6 +83,27 @@ pub fn resolve_indirect_branch_dispatches(
     memory_context: &DecodeMemoryContext,
     little_endian: bool,
 ) -> BTreeMap<u64, ResolvedDispatch> {
+    resolve_indirect_branch_dispatches_with_callee_saved(
+        function,
+        entry_address,
+        bytes,
+        memory_context,
+        little_endian,
+        &[],
+    )
+}
+
+/// Like [`resolve_indirect_branch_dispatches`], preserving `callee_saved_ranges`
+/// (`(space_id, offset, size)`) across `Call`/`CallInd` when tracking hoisted
+/// jump-table bases.
+pub fn resolve_indirect_branch_dispatches_with_callee_saved(
+    function: &PcodeFunction,
+    entry_address: u64,
+    bytes: &[u8],
+    memory_context: &DecodeMemoryContext,
+    little_endian: bool,
+    callee_saved_ranges: &[(u64, u64, u32)],
+) -> BTreeMap<u64, ResolvedDispatch> {
     // Keyed by the `BranchInd` instruction's own address, not flattened, so
     // the caller can wire each dispatch's *own* targets as its CFG successors
     // (`attach_inferred_indirect_edges`) rather than only seeding the decode
@@ -133,7 +154,9 @@ pub fn resolve_indirect_branch_dispatches(
                 .filter(|_| local.index_exact)
                 .and_then(|index| {
                     let facts = cfg_facts
-                        .get_or_insert_with(|| DispatchCfgFacts::new(function, little_endian))
+                        .get_or_insert_with(|| {
+                            DispatchCfgFacts::new(function, little_endian, callee_saved_ranges)
+                        })
                         .as_ref()?;
                     let cases = facts.guard_case_count(block_idx, index)?;
                     table.read_address_or_displacement_table(local, Some(cases))
@@ -148,7 +171,9 @@ pub fn resolve_indirect_branch_dispatches(
             continue;
         }
         let Some(facts) = cfg_facts
-            .get_or_insert_with(|| DispatchCfgFacts::new(function, little_endian))
+            .get_or_insert_with(|| {
+                DispatchCfgFacts::new(function, little_endian, callee_saved_ranges)
+            })
             .as_ref()
         else {
             continue;
@@ -277,7 +302,18 @@ impl TableWindow<'_> {
             } else {
                 target
             };
-            if inline_table && !self.instruction_addresses.contains(&target) {
+            // When a dominating range check proves `cases` entries, an inline
+            // table's targets need not already be decoded (they are the case
+            // bodies this dispatch discovers); still reject any target pointing
+            // back into the table itself. Without a range check, require each
+            // target to be an already-decoded instruction start.
+            let in_table = cases.is_some_and(|n| {
+                let table_end = table_base.saturating_add(n.saturating_mul(entry_width_u64));
+                target >= table_base && target < table_end
+            });
+            if inline_table
+                && (in_table || (cases.is_none() && !self.instruction_addresses.contains(&target)))
+            {
                 break;
             }
             // A target outside the function is how a table ends: the bytes
@@ -361,7 +397,11 @@ struct DispatchCfgFacts<'a> {
 }
 
 impl<'a> DispatchCfgFacts<'a> {
-    fn new(function: &'a PcodeFunction, little_endian: bool) -> Option<Self> {
+    fn new(
+        function: &'a PcodeFunction,
+        little_endian: bool,
+        callee_saved_ranges: &[(u64, u64, u32)],
+    ) -> Option<Self> {
         use fission_pcode_ir::block_cfg::{
             block_terminator_op, build_address_to_index_map, build_layout_fallthrough_map,
             build_predecessor_index_map, build_successor_index_map, resolve_branch_target_index,
@@ -376,6 +416,7 @@ impl<'a> DispatchCfgFacts<'a> {
         };
         let analysis = ConditionalConstantAnalysis::new(ConditionalConstConfig {
             byte_order: order,
+            callee_saved_ranges: callee_saved_ranges.to_vec(),
             ..ConditionalConstConfig::default()
         });
         let constants = analysis.analyze(function);
@@ -635,6 +676,31 @@ pub fn confirm_cfg_dependent_dispatches(
     memory_context: &DecodeMemoryContext,
     little_endian: bool,
 ) -> std::collections::BTreeSet<u64> {
+    confirm_cfg_dependent_dispatches_with_callee_saved(
+        final_function,
+        discovered_edges,
+        cfg_dependent,
+        entry_address,
+        bytes,
+        memory_context,
+        little_endian,
+        &[],
+    )
+}
+
+/// Like [`confirm_cfg_dependent_dispatches`], preserving `callee_saved_ranges`
+/// across `Call`/`CallInd` during re-confirmation.
+#[allow(clippy::too_many_arguments)]
+pub fn confirm_cfg_dependent_dispatches_with_callee_saved(
+    final_function: Option<&PcodeFunction>,
+    discovered_edges: &mut BTreeMap<u64, Vec<u64>>,
+    cfg_dependent: &std::collections::BTreeSet<u64>,
+    entry_address: u64,
+    bytes: &[u8],
+    memory_context: &DecodeMemoryContext,
+    little_endian: bool,
+    callee_saved_ranges: &[(u64, u64, u32)],
+) -> std::collections::BTreeSet<u64> {
     if cfg_dependent.is_empty() {
         return std::collections::BTreeSet::new();
     }
@@ -648,12 +714,13 @@ pub fn confirm_cfg_dependent_dispatches(
         .map(|function| {
             let mut complete = function.clone();
             attach_inferred_indirect_edges(&mut complete, discovered_edges);
-            resolve_indirect_branch_dispatches(
+            resolve_indirect_branch_dispatches_with_callee_saved(
                 &complete,
                 entry_address,
                 bytes,
                 memory_context,
                 little_endian,
+                callee_saved_ranges,
             )
         });
     let as_set = |targets: &[u64]| {

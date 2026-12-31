@@ -29,6 +29,51 @@ impl<'a> PreviewBuilder<'a> {
                 .all(|(use_idx, _)| use_idx == term_idx)
     }
 
+    /// Whether the register written at `op_idx` holds a step from the
+    /// jump-table entry this block loads to the address it jumps to, which
+    /// nothing after the jump depends on.
+    ///
+    /// Compilers compute the target in the register that indexed the table
+    /// (`movslq rax, [rbx + rax*4]; add rax, rbx; jmp rax`). Named as that
+    /// register, the statement overwrites the index the `switch` is on. A read
+    /// inside the block names the definition that reaches it, so only one past
+    /// the jump can need the register's own name.
+    pub(super) fn output_only_computes_dispatch_target(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        terminator_index: Option<usize>,
+        output: &Varnode,
+    ) -> bool {
+        let Some(term_idx) = terminator_index.filter(|&idx| {
+            block
+                .ops
+                .get(idx)
+                .is_some_and(|op| op.opcode == PcodeOpcode::BranchInd)
+        }) else {
+            return false;
+        };
+        if op_idx >= term_idx || !is_register_varnode(output) {
+            return false;
+        }
+        if !dispatch_target_steps(block, term_idx).contains(&op_idx) {
+            return false;
+        }
+        // A case body may name the register and not need what it holds: it
+        // clears it (`xor eax, eax`), takes it from itself and sets flags
+        // nothing reads (`sbb eax, eax`), or is padded (`nop [rax + rax]`).
+        self.first_reaching_output_use_that(
+            self.lowering_block_index(block),
+            op_idx,
+            output,
+            |use_block_idx, use_idx, op| {
+                !result_ignores_operands(op)
+                    && !self.op_only_computes_a_dead_value(use_block_idx, use_idx)
+            },
+        )
+        .is_none()
+    }
+
     pub(in crate::midend::builder) fn output_is_stack_pointer_register(
         &self,
         output: &Varnode,
@@ -142,4 +187,80 @@ impl<'a> PreviewBuilder<'a> {
             })?;
         }
     }
+}
+
+/// Whether `op` gives the same result whatever its register operands hold:
+/// `x ^ x`, `x - x`, `x & 0`, or `x | -1`.
+fn result_ignores_operands(op: &PcodeOp) -> bool {
+    let [lhs, rhs] = op.inputs.as_slice() else {
+        return false;
+    };
+    let either_is = |value: u64| {
+        let mask = match lhs.size {
+            size @ 1..=7 => (1_u64 << (size * 8)) - 1,
+            8 => u64::MAX,
+            _ => return false,
+        };
+        [lhs, rhs]
+            .into_iter()
+            .any(|input| input.is_constant && input.constant_val as u64 & mask == value & mask)
+    };
+    match op.opcode {
+        PcodeOpcode::IntXor | PcodeOpcode::IntSub => lhs == rhs,
+        PcodeOpcode::IntAnd => either_is(0),
+        PcodeOpcode::IntOr => either_is(u64::MAX),
+        _ => false,
+    }
+}
+
+/// The operations of `block` that lead from the entry it loads out of a jump
+/// table to the target of the indirect branch at `term_idx`, the load
+/// included. What only forms the entry's address is not one of them.
+fn dispatch_target_steps(
+    block: &crate::pcode::PcodeBasicBlock,
+    term_idx: usize,
+) -> BTreeSet<usize> {
+    let definition_before = |read_at: usize, read: &Varnode| {
+        let key = VarnodeKey::from(read);
+        block.ops[..read_at].iter().rposition(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| PreviewBuilder::varnode_matches_key(output, &key))
+        })
+    };
+    // Every operation the target is computed from, with the operations its own
+    // inputs come from. A load is where the search ends.
+    let mut computed_from: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut pending: Vec<usize> = block.ops[term_idx]
+        .inputs
+        .first()
+        .and_then(|target| definition_before(term_idx, target))
+        .into_iter()
+        .collect();
+    while let Some(op_idx) = pending.pop() {
+        if computed_from.contains_key(&op_idx) {
+            continue;
+        }
+        let op = &block.ops[op_idx];
+        let sources = if op.opcode == PcodeOpcode::Load {
+            Vec::new()
+        } else {
+            op.inputs
+                .iter()
+                .filter_map(|input| definition_before(op_idx, input))
+                .collect()
+        };
+        pending.extend(&sources);
+        computed_from.insert(op_idx, sources);
+    }
+    // In block order, so an operation's sources are judged before it.
+    let mut steps = BTreeSet::new();
+    for (op_idx, sources) in computed_from {
+        if block.ops[op_idx].opcode == PcodeOpcode::Load
+            || sources.iter().any(|source| steps.contains(source))
+        {
+            steps.insert(op_idx);
+        }
+    }
+    steps
 }

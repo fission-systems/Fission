@@ -668,6 +668,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
         initial_override_lifted = Some(thumb_first);
     }
 
+    let callee_saved_ranges = callee_saved_ranges_for_load_spec(load_spec);
     let (result, last_good, discovered_edges, skipped) = run_indirect_branch_fixpoint(
         lifter,
         binary.is_little_endian(),
@@ -678,6 +679,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
         active_context_override,
         &mut memory_context,
         initial_override_lifted,
+        &callee_saved_ranges,
     );
     check_decode_cancellation(1)?;
 
@@ -989,6 +991,7 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
                             Some(forced_override),
                             &mut forced_memory_context,
                             None,
+                            &callee_saved_ranges,
                         );
                     let forced = match forced_result {
                         Ok(retry) => {
@@ -1145,6 +1148,49 @@ fn decode_rust_sleigh_pcode_with_userops_flag(
     }
 }
 
+fn callee_saved_ranges_for_load_spec(
+    load_spec: &fission_core::architecture::BinaryLoadSpec,
+) -> Vec<(u64, u64, u32)> {
+    let language_id = load_spec.pair.language_id.as_str();
+    let compiler_spec_id = load_spec.pair.compiler_spec_id.as_str();
+    let Some(model) = fission_pcode::midend::cspec::register_model_for_language(language_id) else {
+        return Vec::new();
+    };
+    let reg_map = model.to_sla_register_map();
+    let languages_root = fission_sleigh::compiler::sleigh_languages_root();
+    let Some(resolved) = fission_pcode::midend::cspec::loader::load_cspec_for_pair(
+        &languages_root,
+        language_id,
+        compiler_spec_id,
+        &reg_map,
+    ) else {
+        return Vec::new();
+    };
+    let Some(proto) = resolved.default_proto else {
+        return Vec::new();
+    };
+    let mut ranges = Vec::new();
+    for offset in proto.unaffected_offsets {
+        let size = reg_map
+            .iter()
+            .filter(|&(_, &(off, _))| off == offset)
+            .map(|(_, &(_, sz))| sz)
+            .max()
+            .unwrap_or(8);
+        ranges.push((
+            fission_pcode::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size,
+        ));
+        ranges.push((
+            fission_pcode::space::RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+            offset,
+            size,
+        ));
+    }
+    ranges
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_indirect_branch_fixpoint(
     lifter: &RuntimeSleighFrontend,
@@ -1156,6 +1202,7 @@ fn run_indirect_branch_fixpoint(
     context_override: Option<fission_sleigh::runtime::PackedContextOverride>,
     memory_context: &mut DecodeMemoryContext,
     initial_override_lifted: Option<fission_sleigh::runtime::DecodedPcodeFunction>,
+    callee_saved_ranges: &[(u64, u64, u32)],
 ) -> (
     Result<DecodedPcodeFunction, LiftFailure>,
     Option<fission_sleigh::runtime::DecodedPcodeFunction>,
@@ -1217,13 +1264,15 @@ fn run_indirect_branch_fixpoint(
             let Ok(lifted) = result.as_ref() else {
                 break;
             };
-            let discovered = fission_sleigh::runtime::resolve_indirect_branch_dispatches(
-                &lifted.function,
-                decode_entry_address,
-                bytes,
-                memory_context,
-                little_endian,
-            );
+            let discovered =
+                fission_sleigh::runtime::resolve_indirect_branch_dispatches_with_callee_saved(
+                    &lifted.function,
+                    decode_entry_address,
+                    bytes,
+                    memory_context,
+                    little_endian,
+                    callee_saved_ranges,
+                );
             cfg_dependent.extend(
                 discovered
                     .iter()
@@ -1279,7 +1328,7 @@ fn run_indirect_branch_fixpoint(
     let mut skipped = None;
     let mut dropped = std::collections::BTreeSet::new();
     if !cfg_dependent.is_empty() {
-        dropped = fission_sleigh::runtime::confirm_cfg_dependent_dispatches(
+        dropped = fission_sleigh::runtime::confirm_cfg_dependent_dispatches_with_callee_saved(
             result.as_ref().ok().map(|lifted| &lifted.function),
             &mut discovered_edges,
             &cfg_dependent,
@@ -1287,6 +1336,7 @@ fn run_indirect_branch_fixpoint(
             bytes,
             memory_context,
             little_endian,
+            callee_saved_ranges,
         );
     }
     if !dropped.is_empty() {

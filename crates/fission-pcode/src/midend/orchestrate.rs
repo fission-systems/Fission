@@ -273,6 +273,13 @@ pub fn build_raw_hir(
     let pcode = casts.as_ref().unwrap_or(pcode);
     let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, options);
     let pcode = folded.as_ref().unwrap_or(pcode);
+    let cond_noreturn = super::cfg::truncate_blocks_at_proven_conditional_noreturn_calls(
+        pcode,
+        options,
+        binary,
+        type_context,
+    );
+    let pcode = cond_noreturn.as_ref().unwrap_or(pcode);
     let prepared = super::cfg::with_landing_pad_entry_definitions(pcode, binary, options);
     let (pcode, options) = match &prepared {
         Some((pcode, options)) => (pcode, options),
@@ -429,6 +436,19 @@ fn render_mlil_preview_with_binary_and_context_output(
     let pcode = casts.as_ref().unwrap_or(pcode);
     let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, &effective_options);
     let pcode = folded.as_ref().unwrap_or(pcode);
+    let cond_noreturn = super::cfg::truncate_blocks_at_proven_conditional_noreturn_calls(
+        pcode,
+        &effective_options,
+        binary,
+        type_context,
+    );
+    let pcode = cond_noreturn.as_ref().unwrap_or(pcode);
+    let noreturn_call_sites = super::cfg::proven_conditional_noreturn_call_sites(
+        pcode,
+        &effective_options,
+        binary,
+        type_context,
+    );
     let landing_pads =
         super::cfg::with_landing_pad_entry_definitions(pcode, binary, &effective_options);
     let (pcode, options) = match &landing_pads {
@@ -698,14 +718,18 @@ fn render_mlil_preview_with_binary_and_context_output(
     // carry; and moving an expression to its consumer can in turn put two
     // constants next to each other that were separated when folding last ran
     // before structuring. Two folds bracket the propagation for that reason.
+    let propagate_copies = |hir: &mut _| {
+        // The pass asks the context which names are global storage.
+        let _context = fission_midend_normalize::NormalizeContextGuard::install(&normalize_context);
+        fission_midend_normalize::propagate_copies_in_runs(hir)
+    };
     let _ = fission_midend_normalize::constant_folding_pass(&mut hir.body);
-    let mut structured_copies_changed =
-        fission_midend_normalize::propagate_copies_in_runs(&mut hir);
+    let mut structured_copies_changed = propagate_copies(&mut hir);
     let _ = fission_midend_normalize::constant_folding_pass(&mut hir.body);
     // Folding can turn a computed definition into a constant one, which is only
     // then a pure copyable the run-scoped pass can carry. Propagate once more so
     // the group reaches a fixpoint instead of stopping one step short.
-    structured_copies_changed |= fission_midend_normalize::propagate_copies_in_runs(&mut hir);
+    structured_copies_changed |= propagate_copies(&mut hir);
     let _ = fission_midend_normalize::prune_unobservable_scratch(&mut hir);
     // Run-scoped propagation can expose the stable source binding at an API
     // call only after CFG structuring, e.g. `stream_alias = param_1;
@@ -766,7 +790,10 @@ fn render_mlil_preview_with_binary_and_context_output(
         &protected,
         body,
         builder.structuring.block_layout,
-        &proven_no_return,
+        fission_midend_structuring::cleanup::ProvenNoReturn {
+            callee: &proven_no_return,
+            call_site: &|address| noreturn_call_sites.contains(&address),
+        },
     );
     // Layout cleanup copies a join's tail into each arm of the branch above
     // it; a value the join merged per path is a select on that branch, which

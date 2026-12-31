@@ -549,18 +549,16 @@ impl<'a> PreviewBuilder<'a> {
             && let Some(value) = self.scalar_ssa_value_at_use(vn, scope)
             && self.ssa_emission.bindings.contains_key(&value)
             && let Some(site) = self.scalar_ssa_definition_at_use(vn, scope)
-            && !self.call_may_write_global_between(vn, site, scope)
+            && !self.stored_global_is_stale_at(vn, site, scope)
         {
             let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
             return Some((site, op));
         }
-        // `(site, sole, clobbered)`: a definition a call may have overwritten
-        // since is neither the value read nor its name -- the read is a load.
+        // `(site, sole, stale)`: a definition whose value memory no longer
+        // holds is neither the value read nor its name -- the read is a load.
         let admit = |resolved: Option<(LoweringSite, bool, bool)>| {
             resolved
-                .filter(|(_, sole, clobbered)| {
-                    !clobbered && (*sole || role == DefinitionRole::Name)
-                })
+                .filter(|(_, sole, stale)| !stale && (*sole || role == DefinitionRole::Name))
                 .map(|(site, _, _)| {
                     let op = &self.pcode.blocks[site.block_idx].ops[site.op_idx];
                     (site, op)
@@ -667,9 +665,9 @@ impl<'a> PreviewBuilder<'a> {
         let resolved = resolved_site.map(|site| {
             let sole =
                 scope.is_none_or(|use_site| self.definition_is_sole_reaching(vn, site, use_site));
-            let clobbered = scope
-                .is_some_and(|use_site| self.call_may_write_global_between(vn, site, use_site));
-            (site, sole, clobbered)
+            let stale =
+                scope.is_some_and(|use_site| self.stored_global_is_stale_at(vn, site, use_site));
+            (site, sole, stale)
         });
         self.lookup_site_cache
             .borrow_mut()
@@ -775,6 +773,9 @@ impl<'a> PreviewBuilder<'a> {
         }
         self.with_lowering_trace(false, |this| {
             let mut result = this.lower_varnode_inner(vn, visiting);
+            if let Ok(read) = &result {
+                this.note_merged_register_read(vn, read);
+            }
             if let Ok(read) = &mut result {
                 this.note_named_read(vn, read);
             }
@@ -783,6 +784,69 @@ impl<'a> PreviewBuilder<'a> {
             }
             result
         })
+    }
+
+    /// The name a merged read of `vn` takes from the write at `site`, which
+    /// dominates it and has one.
+    ///
+    /// `Err` when no path from that write reaches the read -- every one of
+    /// them overwrites the register first -- and none of the writes that do
+    /// has been lowered: the read is the first to name them, so it returns
+    /// them to claim the name it takes.
+    fn merged_definition_name(
+        &mut self,
+        vn: &Varnode,
+        site: LoweringSite,
+        op: &PcodeOp,
+    ) -> Option<Result<PreHirExpr, Vec<(LoweringSite, &'a PcodeOp)>>> {
+        let dominating = self.name_emitted_for_definition(vn, site, op)?;
+        let Some(writes) = self.writes_that_replace(vn, site) else {
+            return Some(Ok(dominating));
+        };
+        let mut names = Vec::new();
+        let mut unnamed = Vec::new();
+        for write in writes {
+            let op = &self.pcode.blocks[write.block_idx].ops[write.op_idx];
+            match self.name_emitted_for_definition(vn, write, op) {
+                Some(name) if !names.contains(&name) => names.push(name),
+                Some(_) => {}
+                // A block already lowered without naming this write will not
+                // come back to it: nothing can make it carry the read's name.
+                None if self
+                    .lowered_block_stmts_cache
+                    .contains_key(&write.block_idx) =>
+                {
+                    return Some(Ok(dominating));
+                }
+                None => unnamed.push((write, op)),
+            }
+        }
+        match names.as_slice() {
+            [] => Some(Err(unnamed)),
+            [PreHirExpr::Var(name)] => {
+                let name = name.clone();
+                for (write, op) in unnamed {
+                    self.merged_read_name_claim(write, op, &name);
+                }
+                Some(Ok(PreHirExpr::Var(name)))
+            }
+            [name] if unnamed.is_empty() => Some(Ok(name.clone())),
+            // Writes under different names leave no name right on every path.
+            _ => Some(Ok(dominating)),
+        }
+    }
+
+    /// The writes of `vn` that reach the current read when the one at `site`,
+    /// which dominates it, does not. `None` when that write still does, or
+    /// when a call or the search's limit leaves the question open.
+    fn writes_that_replace(&self, vn: &Varnode, site: LoweringSite) -> Option<Vec<LoweringSite>> {
+        let read = self.current_lowering_site?;
+        if !is_register_space_id(vn.space_id) {
+            return None;
+        }
+        let (writes, reaches_entry) =
+            self.collect_reaching_writes(vn, read.block_idx, read.op_idx)?;
+        (!reaches_entry && !writes.is_empty() && !writes.contains(&site)).then_some(writes)
     }
 
     /// The variable a definition's value was emitted under, if it was.
@@ -1372,6 +1436,9 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(expr) = self.composed_read(vn, &key, visiting)? {
             return Ok(expr);
         }
+        if let Some(name) = self.register_web_variable_at_read(vn) {
+            return Ok(PreHirExpr::Var(name));
+        }
         if let Some(snapshot) = self.snapshot_name_for_loaded_register(vn) {
             return Ok(snapshot);
         }
@@ -1559,7 +1626,8 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(name) = self.stack_pointer_static_name(vn) {
                 return Ok(self.stack_pointer_read(name.to_string(), vn));
             }
-            if let Some(expr) = self.name_emitted_for_definition(vn, site, op) {
+            let dominating_name = self.merged_definition_name(vn, site, op);
+            if let Some(Ok(expr)) = dominating_name {
                 return Ok(expr);
             }
             // A cmov's guarded write is read past its skip branch before its
@@ -1567,7 +1635,8 @@ impl<'a> PreviewBuilder<'a> {
             // When the write and the default it selects against are one
             // variable, name the default now, as its statement will; the
             // register's hardware name holds the default alone.
-            if let Some(output) = op.output.as_ref()
+            if dominating_name.is_none()
+                && let Some(output) = op.output.as_ref()
                 && is_register_varnode(output)
                 && op.opcode == PcodeOpcode::Copy
                 && let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(site.block_idx))
@@ -1594,7 +1663,11 @@ impl<'a> PreviewBuilder<'a> {
                 );
                 return Ok(PreHirExpr::Var(binding.name));
             }
-            match self.name_of_value_carried_into(vn, site, op) {
+            let carried = match dominating_name {
+                Some(replaced) => replaced,
+                None => self.name_of_value_carried_into(vn, site, op),
+            };
+            match carried {
                 Ok(expr) => return Ok(expr),
                 Err(unnamed) => unnamed_merged_defs = unnamed,
             }

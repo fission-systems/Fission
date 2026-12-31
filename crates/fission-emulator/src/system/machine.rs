@@ -247,7 +247,7 @@ impl PcMachine {
     ) -> Result<(Self, ModernDeviceIds, UefiInstalledEnv, UefiFirmware), BusError> {
         let mut m = Self::new(ram_bytes)?;
         let smp_cpus = cpu_count.clamp(1, 16) as u8;
-        m.cpuid.logical_cpus = cpu_count.clamp(1, 255) as u8;
+        m.cpuid.logical_cpus = smp_cpus;
         m.smp = SmpCluster::new(smp_cpus);
         if ram_bytes >= 0xE1000 {
             m.acpi_layout = Some(install_acpi_tables(&mut m.bus, 0xE0000, smp_cpus)?);
@@ -482,6 +482,65 @@ mod tests {
         );
         assert_eq!(m.smp.vcpus[1].lapic.highest_pending_vector(), Some(0x56));
     }
+
+    #[test]
+    fn ap_sends_fixed_ipi_to_bsp_and_cpuid_matches_smp_count() {
+        let (mut m, _ids, _env, _fw) = PcMachine::standard_modern(0x80_0000, 32, 128).unwrap();
+        assert_eq!(m.smp.cpu_count(), 16);
+        assert_eq!(m.cpuid.logical_cpus, 16);
+
+        // Enable BSP LAPIC SVR, then swap in AP1.
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0F0, 0x1FF);
+        m.swap_active_vcpu(1);
+        assert_eq!(m.cpuid.initial_apic_id, 1);
+
+        // AP1 sends Fixed IPI vector 0x77 directly to BSP (dest=0).
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x310, 0);
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x300, 0x77);
+        assert_eq!(m.route_pending_ipis(), 1);
+
+        // AP1 sends all-including-self broadcast (shorthand=2, vector=0x78) — must hit AP1 too.
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0F0, 0x1FF);
+        m.bus
+            .write_phys_u32(LAPIC_DEFAULT_BASE + 0x300, (2 << 18) | 0x78);
+        assert_eq!(m.route_pending_ipis(), 1);
+        assert_eq!(
+            m.bus
+                .device_mut::<LocalApic>(m.lapic)
+                .unwrap()
+                .highest_pending_vector(),
+            Some(0x78)
+        );
+
+        // Swap back to BSP and verify vector 0x78 (highest) arrived on BSP's real LocalApic.
+        m.swap_active_vcpu(1);
+        assert_eq!(m.cpuid.initial_apic_id, 0);
+        assert_eq!(
+            m.bus
+                .device_mut::<LocalApic>(m.lapic)
+                .unwrap()
+                .ack_next_vector(),
+            Some(0x78)
+        );
+        // Send EOI for 0x78 (class 7) so 0x77 (also class 7) becomes eligible.
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0B0, 0);
+        assert_eq!(
+            m.bus
+                .device_mut::<LocalApic>(m.lapic)
+                .unwrap()
+                .highest_pending_vector(),
+            Some(0x77)
+        );
+
+        // AP1 sends NMI IPI (delivery_mode = 4, shorthand = 2) — lands on both AP1 and BSP.
+        m.swap_active_vcpu(1);
+        m.bus
+            .write_phys_u32(LAPIC_DEFAULT_BASE + 0x300, (2 << 18) | (4 << 8));
+        assert_eq!(m.route_pending_ipis(), 1);
+        assert!(m.poll_pending_nmi());
+        m.swap_active_vcpu(1);
+        assert!(m.poll_pending_nmi());
+    }
 }
 
 /// Adapter implementing [`crate::pcode::state::SystemRamAccess`] over a shared
@@ -514,19 +573,46 @@ impl crate::pcode::state::SystemRamAccess for SystemBusRamAdapter {
 }
 
 impl PcMachine {
-    fn raise_vector_on_apic(&mut self, dest: u8, vector: u8) -> bool {
+    fn raise_nmi_on_apic(&mut self, dest: u8) -> bool {
+        let active = self.cpuid.initial_apic_id;
+        if dest == active {
+            let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) else {
+                return false;
+            };
+            lapic.raise_nmi();
+            return true;
+        }
+        let slot_id = if dest == 0 { active } else { dest };
+        let Some(vcpu) = self.smp.vcpus.iter_mut().find(|v| v.apic_id == slot_id) else {
+            return false;
+        };
+        vcpu.lapic.raise_nmi();
         if dest == 0 {
+            self.smp.vcpus[0].activity = VcpuActivity::Active;
+        } else if vcpu.activity == VcpuActivity::Halted {
+            vcpu.activity = VcpuActivity::Active;
+        }
+        true
+    }
+
+    fn raise_vector_on_apic(&mut self, dest: u8, vector: u8) -> bool {
+        let active = self.cpuid.initial_apic_id;
+        if dest == active {
             let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) else {
                 return false;
             };
             lapic.raise_vector(vector);
             return true;
         }
-        let Some(vcpu) = self.smp.vcpus.iter_mut().find(|v| v.apic_id == dest) else {
+        // While an AP (`active != 0`) is swapped in, BSP's LocalApic sits in that AP's slot.
+        let slot_id = if dest == 0 { active } else { dest };
+        let Some(vcpu) = self.smp.vcpus.iter_mut().find(|v| v.apic_id == slot_id) else {
             return false;
         };
         vcpu.lapic.raise_vector(vector);
-        if vcpu.activity == VcpuActivity::Halted {
+        if dest == 0 {
+            self.smp.vcpus[0].activity = VcpuActivity::Active;
+        } else if vcpu.activity == VcpuActivity::Halted {
             vcpu.activity = VcpuActivity::Active;
         }
         true
@@ -579,27 +665,42 @@ impl PcMachine {
         };
     }
 
+    fn route_one_ipi(&mut self, sender: u8, cmd: crate::system::devices::lapic::IpiCommand) {
+        self.smp.deliver_ipi(sender, cmd);
+        if !matches!(cmd.delivery_mode, 0 | 4) {
+            return;
+        }
+        let targets_bsp = matches!(cmd.shorthand, 2)
+            || (cmd.shorthand == 3 && sender != 0)
+            || (cmd.shorthand == 0 && cmd.dest == 0);
+        if targets_bsp {
+            if cmd.delivery_mode == 4 {
+                let _ = self.raise_nmi_on_apic(0);
+            } else {
+                let _ = self.raise_vector_on_apic(0, cmd.vector);
+            }
+        }
+        if cmd.shorthand == 2 && sender != 0 {
+            if cmd.delivery_mode == 4 {
+                let _ = self.raise_nmi_on_apic(sender);
+            } else {
+                let _ = self.raise_vector_on_apic(sender, cmd.vector);
+            }
+        }
+    }
+
     /// Drain pending IPI commands queued via the active Local APIC ICR writes and
-    /// dispatch them into [`Self::smp`]. Mirrors all-including-self `Fixed`
-    /// broadcasts back onto the live Local APIC.
+    /// dispatch them into [`Self::smp`]. Also delivers Fixed IPIs targeting BSP
+    /// onto BSP's real Local APIC (whether live or parked in the swapped AP slot).
     pub fn route_pending_ipis(&mut self) -> usize {
         let ipis = self
             .bus
             .device_mut::<LocalApic>(self.lapic)
             .map_or_else(Vec::new, LocalApic::drain_ipis);
-        if ipis.is_empty() {
-            return 0;
-        }
         let sender = self.cpuid.initial_apic_id;
         let count = ipis.len();
         for cmd in ipis {
-            self.smp.deliver_ipi(sender, cmd);
-            if cmd.delivery_mode == 0
-                && cmd.shorthand == 2
-                && let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic)
-            {
-                lapic.raise_vector(cmd.vector);
-            }
+            self.route_one_ipi(sender, cmd);
         }
         count
     }
@@ -608,6 +709,13 @@ impl PcMachine {
     pub fn tick_and_route(&mut self, cycles: u64) {
         self.bus.tick(cycles);
         self.route_irqs();
+    }
+
+    /// Consume a pending NMI on the active Local APIC (ignores IF/TPR/SVR).
+    pub fn poll_pending_nmi(&mut self) -> bool {
+        self.bus
+            .device_mut::<LocalApic>(self.lapic)
+            .is_some_and(LocalApic::take_nmi)
     }
 
     /// Acknowledge and return the highest-priority pending interrupt vector

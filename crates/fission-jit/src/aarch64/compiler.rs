@@ -61,8 +61,13 @@ impl A64BlockCompiler {
         if cycle_cost > 0 {
             self.emitter
                 .ldr_u64(A64Reg::X9, A64Reg::X19, offset::REMAINING_CYCLES as u32);
-            self.emitter
-                .subs_imm12(A64Reg::X9, A64Reg::X9, cycle_cost as u32);
+            if cycle_cost <= 0xFFF {
+                self.emitter
+                    .subs_imm12(A64Reg::X9, A64Reg::X9, cycle_cost as u32);
+            } else {
+                self.emitter.mov_r64_imm64(A64Reg::X10, cycle_cost as u64);
+                self.emitter.subs_r64(A64Reg::X9, A64Reg::X9, A64Reg::X10);
+            }
             budget_exits.push(self.emitter.b_cond_patchable(A64Cond::Le));
             self.emitter
                 .str_u64(A64Reg::X9, A64Reg::X19, offset::REMAINING_CYCLES as u32);
@@ -73,7 +78,15 @@ impl A64BlockCompiler {
         let mut terminated = false;
 
         for (idx, op) in ops.iter().enumerate() {
+            let op_start = self.emitter.position();
+            let chains_start = chain_slots.len();
+            let epilogue_start = epilogue_jumps.len();
             if !self.lower_op(op, &mut chain_slots, &mut epilogue_jumps) {
+                // Rewind any partially emitted instructions so unpatched branches
+                // (e.g. `cbnz .+0` / `b.ne .+0`) can never survive in the slab.
+                self.emitter.truncate(op_start);
+                chain_slots.truncate(chains_start);
+                epilogue_jumps.truncate(epilogue_start);
                 self.emit_exit_imm(entry_pc, JitExitReason::Fallback, idx as u32);
                 epilogue_jumps.push(self.emitter.b_patchable());
                 fell_back_at = Some(idx);
@@ -714,7 +727,11 @@ impl A64BlockCompiler {
                 else {
                     return false;
                 };
-                if !space.is_constant || space.constant_val as u64 != self.ram_space {
+                if !space.is_constant
+                    || space.constant_val as u64 != self.ram_space
+                    || !matches!(out.size, 1 | 2 | 4 | 8)
+                    || self.slot_offset(out).is_none()
+                {
                     return false;
                 }
                 if !self.load_vn(ptr_vn, A64Reg::X9) {
@@ -778,7 +795,10 @@ impl A64BlockCompiler {
                 else {
                     return false;
                 };
-                if !space.is_constant || space.constant_val as u64 != self.ram_space {
+                if !space.is_constant
+                    || space.constant_val as u64 != self.ram_space
+                    || !matches!(val_vn.size, 1 | 2 | 4 | 8)
+                {
                     return false;
                 }
                 if !self.load_vn(ptr_vn, A64Reg::X9) || !self.load_vn(val_vn, A64Reg::X14) {
@@ -1553,5 +1573,105 @@ mod tests {
                 "case {i}: {opcode:?} size={sz} a=0x{a:X} b=0x{b:X}"
             );
         }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn live_aarch64_cycle_cost_above_imm12_preempts_and_accounts_exactly() {
+        let mut engine = crate::JitEngine::new(64 * 1024, 2, 1, 3).unwrap();
+        let nop = PcodeOp {
+            opcode: PcodeOpcode::Copy,
+            inputs: vec![Varnode::constant(42, 8)],
+            output: Some(Varnode {
+                space_id: 2,
+                offset: 0,
+                size: 8,
+                is_constant: false,
+                constant_val: 0,
+            }),
+            address: 0x8000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        };
+        // 4096 previously truncated to 0 in `subs_imm12`, never decrementing budget.
+        engine
+            .compile_and_install(0x8000, &[nop], 0x8004, 4096)
+            .unwrap();
+
+        let mut ctx = crate::context::JitContext::new();
+        ctx.remaining_cycles = 5000;
+        assert_eq!(
+            engine.run_block(0x8000, &mut ctx).unwrap(),
+            JitExitReason::Branch
+        );
+        assert_eq!(ctx.regs[0], 42);
+        assert_eq!(ctx.remaining_cycles, 904);
+
+        // Insufficient budget preempts cleanly without mutating remaining_cycles.
+        ctx.remaining_cycles = 4096;
+        assert_eq!(
+            engine.run_block(0x8000, &mut ctx).unwrap(),
+            JitExitReason::BudgetExhausted
+        );
+        assert_eq!(ctx.remaining_cycles, 4096);
+    }
+
+    #[test]
+    fn live_aarch64_unsupported_wide_load_and_store_fallback_without_unpatched_loop() {
+        // Reproduces Windows bootmgfw.efi `movdqu xmm0, [rbp + rax*8 - 0x19]`
+        // (16-byte Load/Store): previously emitted unpatched `cbnz .+0` / `b.ne .+0`
+        // before returning `false`, causing an infinite self-loop inside the slab.
+        let mut engine = crate::JitEngine::new(64 * 1024, 2, 1, 3).unwrap();
+        let wide_load = PcodeOp {
+            opcode: PcodeOpcode::Load,
+            inputs: vec![Varnode::constant(3, 4), Varnode::constant(0x1007, 8)],
+            output: Some(Varnode {
+                space_id: 1,
+                offset: 0,
+                size: 16,
+                is_constant: false,
+                constant_val: 0,
+            }),
+            address: 0x9000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        };
+        let wide_store = PcodeOp {
+            opcode: PcodeOpcode::Store,
+            inputs: vec![
+                Varnode::constant(3, 4),
+                Varnode::constant(0x1007, 8),
+                Varnode {
+                    space_id: 1,
+                    offset: 0,
+                    size: 16,
+                    is_constant: false,
+                    constant_val: 0,
+                },
+            ],
+            output: None,
+            address: 0x9100,
+            seq_num: 0,
+            asm_mnemonic: None,
+        };
+        engine
+            .compile_and_install(0x9000, &[wide_load], 0x9006, 1)
+            .unwrap();
+        engine
+            .compile_and_install(0x9100, &[wide_store], 0x9106, 1)
+            .unwrap();
+
+        let mut ctx = crate::context::JitContext::new();
+        ctx.remaining_cycles = 100;
+        assert_eq!(
+            engine.run_block(0x9000, &mut ctx).unwrap(),
+            JitExitReason::Fallback
+        );
+        assert_eq!(ctx.exit_op_index, 0);
+        assert_eq!(
+            engine.run_block(0x9100, &mut ctx).unwrap(),
+            JitExitReason::Fallback
+        );
+        assert_eq!(ctx.exit_op_index, 0);
     }
 }

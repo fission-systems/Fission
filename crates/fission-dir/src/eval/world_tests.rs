@@ -669,7 +669,10 @@ fn a_global_is_read_at_its_declared_width() {
 #[test]
 fn a_call_that_does_not_return_ends_the_run_and_keeps_earlier_stores() {
     let returns = |_| 0;
-    let sites: std::collections::BTreeSet<u64> = [0x200].into_iter().collect();
+    let flow = crate::call_sites::MachineFlow {
+        calls: [(0x200, None)].into_iter().collect(),
+        ..Default::default()
+    };
     let body = vec![
         HirStmt::Assign {
             origin: Default::default(),
@@ -684,7 +687,7 @@ fn a_call_that_does_not_return_ends_the_run_and_keeps_earlier_stores() {
     ];
     let world = World {
         call_return: Some(&returns),
-        no_return_sites: Some(&sites),
+        flow: Some(&flow),
         ..World::default()
     };
     let run = run_hir(&body, &[], &[], &[], &world).expect("run");
@@ -693,12 +696,46 @@ fn a_call_that_does_not_return_ends_the_run_and_keeps_earlier_stores() {
     assert_eq!(run.writes.get(&0x6000), Some(&1));
     // Control: a call that returns lets the body go on to its return.
     let returning = World {
-        no_return_sites: None,
+        flow: None,
         ..world
     };
     let run = run_hir(&body, &[], &[], &[], &returning).expect("run");
     assert!(!run.ended_in_no_return);
     assert_eq!(run.ret, Some(5));
+}
+
+/// glibc's `error(status, ...)` exits unless `status`, an `int`, is zero: the
+/// argument of this call decides, not the callee.
+#[test]
+fn a_call_that_exits_on_a_nonzero_status_ends_the_run_only_with_one() {
+    let returns = |_| 0;
+    let flow = crate::call_sites::MachineFlow {
+        calls: [(0x200, Some(0x205))].into_iter().collect(),
+        status_exits: [0x200].into_iter().collect(),
+        ..Default::default()
+    };
+    let world = World {
+        call_return: Some(&returns),
+        flow: Some(&flow),
+        ..World::default()
+    };
+    let run_with = |status: i64| {
+        let mut call = call_at(0x200, "error");
+        if let HirExpr::Call { args, .. } = &mut call {
+            args.push(HirExpr::Const(status, u32_ty()));
+        }
+        let body = vec![
+            HirStmt::Expr(call, Default::default()),
+            HirStmt::Return(Some(HirExpr::Const(5, u32_ty())), Default::default()),
+        ];
+        run_hir(&body, &[], &[], &[], &world).expect("run")
+    };
+    let exits = run_with(2);
+    assert!(exits.ended_in_no_return);
+    assert_eq!(exits.ret, None);
+    let returns = run_with(0);
+    assert!(!returns.ended_in_no_return);
+    assert_eq!(returns.ret, Some(5));
 }
 
 /// `uint % 256` is unsigned in C whatever IR type the constant carries: it

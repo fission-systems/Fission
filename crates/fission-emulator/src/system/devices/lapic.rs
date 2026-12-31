@@ -67,6 +67,7 @@ pub struct LocalApic {
     timer_div_conf: u32,
     cycle_acc: u64,
     pending_ipis: Vec<IpiCommand>,
+    nmi_pending: bool,
     eoi_count: u64,
 }
 
@@ -101,8 +102,19 @@ impl LocalApic {
             timer_div_conf: 0,
             cycle_acc: 0,
             pending_ipis: Vec::new(),
+            nmi_pending: false,
             eoi_count: 0,
         }
+    }
+
+    /// Latch a non-maskable interrupt (bypasses SVR enable, TPR/CR8, and IF).
+    pub fn raise_nmi(&mut self) {
+        self.nmi_pending = true;
+    }
+
+    /// Consume a pending NMI, if any.
+    pub fn take_nmi(&mut self) -> bool {
+        std::mem::take(&mut self.nmi_pending)
     }
 
     pub fn enabled(&self) -> bool {
@@ -111,6 +123,14 @@ impl LocalApic {
 
     pub fn eoi_count(&self) -> u64 {
         self.eoi_count
+    }
+
+    pub fn tpr(&self) -> u32 {
+        self.tpr
+    }
+
+    pub fn set_tpr(&mut self, value: u32) {
+        self.tpr = value & 0xFF;
     }
 
     pub fn drain_ipis(&mut self) -> Vec<IpiCommand> {
@@ -274,7 +294,9 @@ impl LocalApic {
         let vec = (value & 0xFF) as u8;
         let delivery_mode = ((value >> 8) & 0x07) as u8;
         let shorthand = ((value >> 18) & 0x03) as u8;
-        if shorthand == 1 || (shorthand == 0 && dest == self.id && delivery_mode == 0) {
+        if delivery_mode == 4 && (shorthand == 1 || (shorthand == 0 && dest == self.id)) {
+            self.raise_nmi();
+        } else if shorthand == 1 || (shorthand == 0 && dest == self.id && delivery_mode == 0) {
             self.raise_vector(vec);
         } else {
             self.pending_ipis.push(IpiCommand {

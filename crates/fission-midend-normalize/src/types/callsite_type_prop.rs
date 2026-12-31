@@ -30,7 +30,7 @@
 /// | CHAR | Int { bits: 8, signed: true } |
 /// | QWORD / UINT64 / ULONG64 | Int { bits: 64, signed: false } |
 /// | LONGLONG / INT64 | Int { bits: 64, signed: true } |
-/// | SIZE_T / ULONG_PTR | Int { bits: 64, signed: false } |
+/// | SIZE_T / ULONG_PTR | Int { bits: pointer width, signed: false } |
 /// | HANDLE / LPVOID / PVOID | Ptr(Unknown) |
 /// | LPSTR / LPCSTR | Ptr(Int8 unsigned) |
 /// | LPWSTR / LPCWSTR | Ptr(Int16 unsigned) |
@@ -47,7 +47,8 @@ mod format_arity;
 mod format_inference;
 
 pub use super::api_signature::{
-    api_param_string_literal_width, api_signature, is_known_api_signature, win_type_name_to_nir,
+    CDataModel, api_param_string_literal_width, api_signature, is_known_api_signature,
+    win_type_name_to_nir,
 };
 use super::api_signature::{api_signature_via_import_aliases, resolve_return_ty};
 use call_arity::{
@@ -139,6 +140,29 @@ pub(super) fn tighten_binding_ty_from_pointer_contract(
     }
 }
 
+/// What a prototype's parameter type says about the binding passed to it.
+///
+/// `char *` says where the bytes are, not how the caller reads them: C passes
+/// an `unsigned char *` to the same parameter. C extends a plain `*p` by the
+/// sign of the pointee `p` is declared with, so a signed byte pointee taken
+/// from the callee would turn the caller's zero-extended reads into
+/// sign-extended ones. The byte keeps the unsigned default a load has.
+fn argument_pointer_ty(param_ty: NirType) -> NirType {
+    match param_ty {
+        NirType::Ptr(pointee) => NirType::Ptr(Box::new(match *pointee {
+            NirType::Int {
+                bits: 8,
+                signed: true,
+            } => NirType::Int {
+                bits: 8,
+                signed: false,
+            },
+            inner => argument_pointer_ty(inner),
+        })),
+        other => other,
+    }
+}
+
 /// A string literal passed where a known API's prototype reads characters of
 /// the other width is spelled the way that callee reads it.
 ///
@@ -206,6 +230,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
     // Build a lookup map from binding name to index in func.locals / func.params.
     let mut changed = spell_string_literal_args_as_the_callee_reads_them(func);
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
+    let data_model = CDataModel::of(func);
     let void_receivers = drop_void_call_receivers(&mut func.body, &func.callee_summaries);
     let unused_receivers = drop_unused_call_receivers(func);
     let dropped_receivers = void_receivers + unused_receivers;
@@ -314,8 +339,8 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
         // names are unaffected, so the rename path below stays live.
         //
         // Resolve return type and update receiver binding.
-        if let Some(ret_ty) = resolve_return_ty(&sig.return_type)
-            .filter(|_| type_name_is_informative(&sig.return_type))
+        if let Some(ret_ty) = resolve_return_ty(&sig.return_type, data_model)
+            .filter(|_| sig.type_name_is_informative(&sig.return_type))
         {
             if let Some(recv_name) = receiver {
                 if matches!(ret_ty, NirType::Ptr(_)) {
@@ -382,10 +407,12 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
             let Some(param) = sig.params.get(i) else {
                 break;
             };
-            let informative = type_name_is_informative(&param.type_name);
+            let surface_informative = type_name_is_informative(&param.type_name);
+            let informative = sig.type_name_is_informative(&param.type_name);
             let param_ty = informative
-                .then(|| win_type_name_to_nir(&param.type_name))
-                .flatten();
+                .then(|| win_type_name_to_nir(&param.type_name, data_model))
+                .flatten()
+                .map(argument_pointer_ty);
             if matches!(param_ty.as_ref(), Some(NirType::Ptr(_))) {
                 changed |= promote_pointer_copy_carrier_from_typed_source(
                     func,
@@ -405,19 +432,37 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
             // defined once and not from itself) is that pointer, so that
             // integer is replaced; a name reused for several values keeps the
             // weaker monotone rule.
-            let holds_one_value =
-                call_target_surface::is_generic_void_pointer_type_name(&param.type_name)
-                    && super::type_flow::binding_is_safe_for_backward_refine(
-                        arg_var,
-                        &definition_counts,
-                        &self_referential,
-                    );
+            // The same holds for an informative scalar parameter over a default
+            // unsigned integer (`u32` -> `int`): the printer spells the views
+            // the retyped binding needs.
+            let safe_single_value = super::type_flow::binding_is_safe_for_backward_refine(
+                arg_var,
+                &definition_counts,
+                &self_referential,
+            );
+            let holds_one_pointer = safe_single_value
+                && call_target_surface::is_generic_void_pointer_type_name(&param.type_name);
             if let Some(b) = binding_by_name_mut(&mut func.locals, arg_var)
                 .or_else(|| binding_by_name_mut(&mut func.params, arg_var))
             {
                 let tightened = param_ty.as_ref().is_some_and(|param_ty| {
-                    if holds_one_value && matches!(param_ty, NirType::Ptr(_)) {
+                    if holds_one_pointer && matches!(param_ty, NirType::Ptr(_)) {
                         tighten_binding_ty_from_pointer_contract(b, param_ty, pointer_bits)
+                    } else if safe_single_value
+                        && informative
+                        && b.surface_type_name.is_none()
+                        && let NirType::Int {
+                            bits: pbits,
+                            signed: true,
+                        } = *param_ty
+                        && b.ty
+                            == (NirType::Int {
+                                bits: pbits,
+                                signed: false,
+                            })
+                    {
+                        b.ty = param_ty.clone();
+                        true
                     } else {
                         tighten_binding_ty(b, param_ty)
                     }
@@ -441,7 +486,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
             let own_width = (*converted || callee == "__isnan")
                 && binding_type(&func.locals, &func.params, arg_var)
                     .is_some_and(|ty| is_of_another_float_width(ty, &param.type_name));
-            if informative && !own_width {
+            if surface_informative && !own_width {
                 let surface_tightened = apply_api_surface_type_transitively(
                     func,
                     &copy_sources,
@@ -944,7 +989,10 @@ fn apply_api_pointer_return_types_in_expr(
             let mut changed = false;
             if let Some(signature) = signature
                 && type_name_is_informative(&signature.return_type)
-                && let Some(candidate @ NirType::Ptr(_)) = resolve_return_ty(&signature.return_type)
+                && let Some(candidate @ NirType::Ptr(_)) = resolve_return_ty(
+                    &signature.return_type,
+                    CDataModel::from_pointer_bits(pointer_bits),
+                )
             {
                 let replaces_machine_word =
                     matches!(ty, NirType::Int { bits, .. } if *bits == pointer_bits);
@@ -3105,6 +3153,147 @@ mod tests {
         match &func.body[0] {
             PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => assert_eq!(args.len(), 2),
             other => panic!("unexpected stmt: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn generic_clib_int_param_refines_unsigned_int_without_locking_surface_name() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let mut func = PreHirFunction {
+            name: "caller".to_string(),
+            return_type: i32_ty.clone(),
+            params: vec![PreHirBinding {
+                name: "fd".to_string(),
+                ty: u32_ty,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            }],
+            locals: vec![],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Call {
+                    origin: None,
+                    target: "close".to_string(),
+                    args: vec![PreHirExpr::Var("fd".to_string())],
+                    ty: i32_ty.clone(),
+                }),
+                StmtOrigin::NONE,
+            )],
+            is_64bit: true,
+            ..Default::default()
+        };
+
+        assert!(apply_callsite_type_prop_pass(&mut func));
+        assert_eq!(func.params[0].ty, i32_ty);
+        assert_eq!(func.params[0].surface_type_name, None);
+    }
+
+    /// `*bytes` is a plain load: C extends it by the pointee `bytes` is
+    /// declared with. Passing it as `strlen`'s `char *` or as a `%s` argument
+    /// says nothing about that sign, so its bytes stay unsigned.
+    #[test]
+    fn a_character_parameter_does_not_make_the_callers_byte_loads_signed() {
+        let byte = |signed| NirType::Int { bits: 8, signed };
+        let bytes = NirType::Ptr(Box::new(byte(false)));
+        let untyped = NirType::Ptr(Box::new(NirType::Unknown));
+        let format = PreHirExpr::AddressOfGlobal("\"%s\"".to_string());
+        let calls = [
+            ("strlen", vec![PreHirExpr::Var("bytes".to_string())]),
+            ("printf", vec![format, PreHirExpr::Var("bytes".to_string())]),
+        ];
+        for (target, args) in calls {
+            for initial in [&bytes, &untyped] {
+                let mut func = PreHirFunction {
+                    name: "caller".to_string(),
+                    return_type: NirType::Unknown,
+                    params: vec![PreHirBinding {
+                        name: "bytes".to_string(),
+                        ty: initial.clone(),
+                        surface_type_name: None,
+                        origin: Some(NirBindingOrigin::ParamIndex(0)),
+                        initializer: None,
+                    }],
+                    body: vec![
+                        PreHirStmt::Expr(
+                            PreHirExpr::Call {
+                                origin: None,
+                                target: target.to_string(),
+                                args: args.clone(),
+                                ty: NirType::Unknown,
+                            },
+                            Default::default(),
+                        ),
+                        PreHirStmt::Return(
+                            Some(PreHirExpr::Load {
+                                ptr: Box::new(PreHirExpr::Var("bytes".to_string())),
+                                ty: byte(false),
+                            }),
+                            StmtOrigin::NONE,
+                        ),
+                    ],
+                    is_64bit: true,
+                    ..Default::default()
+                };
+                apply_callsite_type_prop_pass(&mut func);
+                assert_eq!(func.params[0].ty, bytes, "{target} over {initial:?}");
+            }
+        }
+    }
+
+    /// Every parameter but `void *` also gives the argument its type name, and
+    /// type recovery goes on to change the pointer behind that name: a struct
+    /// for one, whose `p->field_2` a `char *p` does not have. The word keeps
+    /// its byte offsets instead.
+    #[test]
+    fn only_an_unnamed_pointer_replaces_the_callers_word() {
+        let word = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let pointer = NirType::Ptr(Box::new(NirType::Unknown));
+        for (target, arity, position, expected) in [
+            ("clock_gettime", 2, 1, word.clone()),
+            ("time", 1, 0, word.clone()),
+            ("LocalFree", 1, 0, word.clone()),
+            ("CloseHandle", 1, 0, word.clone()),
+            ("OutputDebugStringA", 1, 0, word.clone()),
+            ("pipe", 1, 0, word.clone()),
+            ("strtol", 3, 1, word.clone()),
+            ("remove", 1, 0, word.clone()),
+            ("free", 1, 0, pointer),
+        ] {
+            let mut args = vec![PreHirExpr::Const(0, word.clone()); arity];
+            args[position] = PreHirExpr::Var("word".to_string());
+            let mut func = PreHirFunction {
+                name: "caller".to_string(),
+                params: vec![PreHirBinding {
+                    name: "word".to_string(),
+                    ty: word.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::ParamIndex(0)),
+                    initializer: None,
+                }],
+                body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: target.to_string(),
+                        args,
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                )],
+                is_64bit: true,
+                ..Default::default()
+            };
+            apply_callsite_type_prop_pass(&mut func);
+            assert_eq!(func.params[0].ty, expected, "{target}");
         }
     }
 }

@@ -511,3 +511,49 @@ fn call_target_use_promotes_binding_to_pointer() {
     assert!(apply_use_driven_type_infer_pass(&mut func));
     assert_eq!(func.locals[0].ty, NirType::Ptr(Box::new(NirType::Unknown)));
 }
+
+/// `(char)*p` reads one byte signed; the plain `*p` beside it does not. C
+/// extends both by the pointee `p` is declared with, so the signed read may
+/// not choose it.
+#[test]
+fn a_signed_byte_read_does_not_retype_the_bytes_read_plain() {
+    let byte = |signed| NirType::Int { bits: 8, signed };
+    let bytes = NirType::Ptr(Box::new(byte(false)));
+    let int = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let load = || PreHirExpr::Load {
+        ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+        ty: byte(false),
+    };
+    let assign = |name: &str, rhs| PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var(name.to_owned()),
+        rhs,
+    };
+    let signed_read = PreHirExpr::Cast {
+        ty: int.clone(),
+        expr: Box::new(PreHirExpr::Cast {
+            ty: byte(true),
+            expr: Box::new(load()),
+        }),
+    };
+    let mut func = make_func(
+        vec![
+            make_typed_binding("s", int.clone(), NirBindingOrigin::Temp),
+            make_typed_binding("u", int, NirBindingOrigin::Temp),
+        ],
+        vec![assign("s", signed_read), assign("u", load())],
+        NirType::Unknown,
+    );
+    func.params = vec![make_typed_binding(
+        "p",
+        bytes.clone(),
+        NirBindingOrigin::ParamIndex(0),
+    )];
+    func.is_64bit = true;
+
+    apply_use_driven_type_infer_pass(&mut func);
+    assert_eq!(func.params[0].ty, bytes);
+}

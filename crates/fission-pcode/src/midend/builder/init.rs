@@ -314,7 +314,7 @@ impl<'a> PreviewBuilder<'a> {
         let layout_fallthrough = build_layout_fallthrough_map(pcode);
         let mut successors =
             build_successor_index_map(pcode, &address_to_index, &layout_fallthrough);
-        prune_proven_noreturn_successors(pcode, &mut successors, options, type_context);
+        prune_proven_noreturn_successors(pcode, &mut successors, options, binary, type_context);
         for (from, to) in lsda_extra_edges(pcode, &address_to_index, binary) {
             if let Some(succs) = successors.get_mut(from) {
                 if !succs.contains(&to) {
@@ -442,6 +442,8 @@ impl<'a> PreviewBuilder<'a> {
             use_counts,
             materialized_output_names: HashMap::default(),
             merged_read_name_claims: HashMap::default(),
+            register_web_variables: HashMap::default(),
+            merged_register_reads: HashMap::default(),
             block_defs,
             lookup_site_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
             peel_cache: std::cell::RefCell::new(BuilderCacheMap::default()),

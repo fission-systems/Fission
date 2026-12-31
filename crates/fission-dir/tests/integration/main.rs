@@ -15,6 +15,7 @@ mod ground_truth_fixture_regressions;
 mod ground_truth_initial_state;
 mod ground_truth_memory;
 mod ground_truth_pie;
+mod ground_truth_return_address_thunk;
 mod ground_truth_return_pair;
 mod ground_truth_return_width;
 mod ground_truth_stub_arity;

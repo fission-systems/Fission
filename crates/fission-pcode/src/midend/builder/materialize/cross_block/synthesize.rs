@@ -1,6 +1,7 @@
 //! Synthesis of explicit merge bindings and selects at merge blocks.
 
 use super::*;
+use fission_midend_core::ir::SsaOpSite;
 
 impl<'a> PreviewBuilder<'a> {
     /// The bindings (and the conditional-loop-exit accumulator bindings under
@@ -88,6 +89,11 @@ impl<'a> PreviewBuilder<'a> {
                 // under one name; a select rebuilt from two of them would be
                 // a second, unsynchronized copy of the same value.
                 if self.ssa_emission_owns(output) {
+                    continue;
+                }
+                // A global merges in memory. A select standing for it is a copy
+                // that a call or a store through a pointer leaves behind.
+                if self.output_is_mapped_global_memory(output) {
                     continue;
                 }
                 if !matches!(
@@ -203,6 +209,14 @@ impl<'a> PreviewBuilder<'a> {
                 if !matches!(result, MergeBindingCandidateResult::PhiLikeBindingCandidate) {
                     continue;
                 }
+                let site = SsaOpSite {
+                    block: pred_idx as u32,
+                    op: op_idx as u32,
+                };
+                let Some(rhs) = self.value_read_at_merge(site, (pred_idx, block_idx), op, rhs)
+                else {
+                    continue;
+                };
                 let rhs_kind = Self::classify_disallowed_single_consumer_rhs_kind(&rhs);
                 let entry = pending.entry(key).or_insert_with(|| PendingMergeBinding {
                     output: output.clone(),
@@ -267,6 +281,9 @@ impl<'a> PreviewBuilder<'a> {
                 let Some(varnode) = self.varnode_merged_for_reads_in_block(block_idx, phi) else {
                     continue;
                 };
+                if self.output_is_mapped_global_memory(&varnode) {
+                    continue;
+                }
                 let key = VarnodeKey::from(&varnode);
                 let scan_result_is_usable = pending.get(&key).is_some_and(|entry| {
                     entry.predecessor_blocks.len() == 2
@@ -308,6 +325,11 @@ impl<'a> PreviewBuilder<'a> {
                     .iter()
                     .all(|pred| pending.incoming_by_pred.contains_key(pred))
             {
+                continue;
+            }
+            // Nothing reads the merged value: a binding for it only adds reads of
+            // what the two ways in computed.
+            if !self.is_observed_from_block_head(block_idx, &pending.output) {
                 continue;
             }
             let args = pending
@@ -512,7 +534,8 @@ impl<'a> PreviewBuilder<'a> {
             if !self.definition_ends_low_with(operand.value, merged) {
                 return None;
             }
-            let expr = self.resolve_ssa_value_to_expr(operand.value, merge_block_idx)?;
+            let edge = (operand.predecessor as usize, merge_block_idx);
+            let expr = self.resolve_ssa_value_to_expr(operand.value, edge)?;
             predecessor_blocks.push(pred_addr);
             incoming_by_pred.insert(pred_addr, expr);
         }
@@ -575,8 +598,9 @@ impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn resolve_ssa_value_to_expr(
         &mut self,
         value_id: SsaValueId,
-        merge_block_idx: usize,
+        edge: (usize, usize),
     ) -> Option<PreHirExpr> {
+        let (_, merge_block_idx) = edge;
         let value = self.scalar_ssa.values.get(value_id.0 as usize)?.clone();
         let SsaValueDefinition::Operation(site) = value.definition else {
             return None;
@@ -628,7 +652,81 @@ impl<'a> PreviewBuilder<'a> {
         let Some(output) = op.output.as_ref() else {
             return Some(rhs);
         };
-        Some(self.prefer_materialized_self_update_var(block, site.op as usize, &op, output, rhs))
+        let rhs =
+            self.prefer_materialized_self_update_var(block, site.op as usize, &op, output, rhs);
+        self.value_read_at_merge(site, edge, &op, rhs)
+    }
+
+    /// `rhs`, the value of the write at `site`, as a binding at the head of a
+    /// merge can read it when the merge is entered through `edge`.
+    ///
+    /// The binding is assigned after everything on the way to the merge has
+    /// run. Where some of that assigns a variable `rhs` reads
+    /// (`b = c + 1; c = c - a`), computing `rhs` again uses the new value; the
+    /// variable the write itself assigned still holds the right one.
+    fn value_read_at_merge(
+        &mut self,
+        site: SsaOpSite,
+        edge: (usize, usize),
+        op: &PcodeOp,
+        rhs: PreHirExpr,
+    ) -> Option<PreHirExpr> {
+        let read = Self::variables_read_by(&rhs);
+        if read.is_empty() || !self.assigned_on_the_way(site, edge, &read) {
+            return Some(rhs);
+        }
+        let name = self.name_kept_for_definition(site.block as usize, op, true);
+        if let Some(name) = &name {
+            let own = HashSet::from_iter([name.clone()]);
+            if !self.assigned_on_the_way(site, edge, &own) {
+                return Some(PreHirExpr::Var(name.clone()));
+            }
+        }
+        // An arm lowered without a variable for the value never assigns one: a
+        // merge left without a binding would read a register no arm writes.
+        let refused =
+            name.is_some() && self.assigned_on_the_way(site, edge, &self.parameters_among(read));
+        (!refused).then_some(rhs)
+    }
+
+    /// Whether a write that can run after the one at `site`, on a way into the
+    /// merge through `edge`, assigns one of `variables`. A block that only
+    /// leads to the merge's other edges is on none.
+    fn assigned_on_the_way(
+        &mut self,
+        site: SsaOpSite,
+        (predecessor, merge): (usize, usize),
+        variables: &HashSet<String>,
+    ) -> bool {
+        let defining = site.block as usize;
+        if self.assigns_one_of(defining, site.op as usize + 1..usize::MAX, variables) {
+            return true;
+        }
+        if defining == predecessor {
+            return false;
+        }
+        let ends = [defining, merge];
+        let after = Self::blocks_reached(&self.successors, defining, ends);
+        let mut before = Self::blocks_reached(&self.predecessors, predecessor, ends);
+        before.insert(predecessor);
+        after
+            .into_iter()
+            .filter(|block| before.contains(block))
+            .any(|block| self.assigns_one_of(block, 0..usize::MAX, variables))
+    }
+
+    /// The blocks `edges` lead to from `start` without entering `ends`.
+    fn blocks_reached(edges: &[Vec<usize>], start: usize, ends: [usize; 2]) -> BTreeSet<usize> {
+        let mut reached = BTreeSet::new();
+        let mut pending = vec![start];
+        while let Some(block) = pending.pop() {
+            for &next in edges.get(block).into_iter().flatten() {
+                if !ends.contains(&next) && reached.insert(next) {
+                    pending.push(next);
+                }
+            }
+        }
+        reached
     }
 
     /// If `block` already materialized `op` in place into a binding that `rhs`
@@ -665,6 +763,71 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             PreHirExpr::Var(lhs_name.clone())
         }
+    }
+
+    /// Whether the merge of `arms` in `output` must not select on `cond`, which
+    /// was computed before the arms in `after` ran: they assign a variable it
+    /// reads. Without the select the merge reads the variable the arms assign,
+    /// so the select stays where they are known to share none. Where that is
+    /// not decided, only a parameter's update is reason enough to give it up:
+    /// guarded writes make those in place.
+    fn condition_is_stale_at_merge(
+        &mut self,
+        cond: &PreHirExpr,
+        output: &Varnode,
+        arms: [usize; 2],
+        after: &[usize],
+    ) -> bool {
+        let read = Self::variables_read_by(cond);
+        if !self.one_of_them_assigns(after, &read) {
+            return false;
+        }
+        match self.arms_share_a_variable(output, arms) {
+            Some(shared) => shared,
+            None => self.one_of_them_assigns(after, &self.parameters_among(read)),
+        }
+    }
+
+    fn one_of_them_assigns(&mut self, blocks: &[usize], variables: &HashSet<String>) -> bool {
+        !variables.is_empty()
+            && blocks
+                .iter()
+                .any(|&block| self.assigns_one_of(block, 0..usize::MAX, variables))
+    }
+
+    /// Whether one variable holds what the two arms leave in `output`: their
+    /// last writes of it went to the same one. `None` where that is not decided:
+    /// an arm that is not lowered yet takes the name of what reads it, and a
+    /// read of the merge makes a zero the initial value of the variable the
+    /// other arm assigns.
+    pub(super) fn arms_share_a_variable(&self, output: &Varnode, arms: [usize; 2]) -> Option<bool> {
+        let mut assigned = Vec::new();
+        let mut undecided = false;
+        for arm in arms {
+            let block = self.pcode.blocks.get(arm)?;
+            let end = self
+                .block_terminator_index(block)
+                .unwrap_or(block.ops.len());
+            let (_, op) = self.last_register_redefinition_before(block, end, output)?;
+            if self.register_redefinition_is_zero(block, end, op) {
+                return None;
+            }
+            let key = op
+                .output
+                .as_ref()
+                .map(|written| MaterializedVarnodeKey::new(written, op));
+            match key.and_then(|key| self.materialized_vns.get(&key)) {
+                Some(name) => assigned.push(name),
+                None if self
+                    .lowered_block_stmts_cache
+                    .contains_key(&self.pcode_block_idx(arm)) =>
+                {
+                    return Some(false);
+                }
+                None => undecided = true,
+            }
+        }
+        (!undecided).then(|| assigned.windows(2).all(|pair| pair[0] == pair[1]))
     }
 
     fn synthesize_explicit_merge_select(
@@ -705,6 +868,10 @@ impl<'a> PreviewBuilder<'a> {
                 } else {
                     continue;
                 };
+                let arms = [pred_idx, other_idx];
+                if self.condition_is_stale_at_merge(&cond, output, arms, &[other_idx]) {
+                    return None;
+                }
                 return Some(PreHirExpr::Select {
                     cond: Box::new(cond),
                     then_expr: Box::new(true_expr),
@@ -735,6 +902,11 @@ impl<'a> PreviewBuilder<'a> {
                 } else {
                     return None;
                 };
+
+                let arms = [pred_idx_a, pred_idx_b];
+                if self.condition_is_stale_at_merge(&cond, output, arms, &arms) {
+                    return None;
+                }
 
                 let true_expr = incoming_by_pred.get(&true_addr)?.clone();
                 let false_expr = incoming_by_pred.get(&false_addr)?.clone();

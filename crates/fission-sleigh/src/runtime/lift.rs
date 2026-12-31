@@ -7,9 +7,10 @@ use super::*;
 #[cfg(test)]
 use dispatch_match::{dispatch_at_branch, dispatch_at_branch_with};
 pub use dispatch_resolve::{
-    attach_inferred_indirect_edges, confirm_cfg_dependent_dispatches, detach_indirect_edges,
-    resolve_indirect_branch_dispatches, resolve_indirect_branch_targets,
-    unresolved_indirect_branches, ResolvedDispatch,
+    attach_inferred_indirect_edges, confirm_cfg_dependent_dispatches,
+    confirm_cfg_dependent_dispatches_with_callee_saved, detach_indirect_edges,
+    resolve_indirect_branch_dispatches, resolve_indirect_branch_dispatches_with_callee_saved,
+    resolve_indirect_branch_targets, unresolved_indirect_branches, ResolvedDispatch,
 };
 #[cfg(test)]
 use jump_table::{

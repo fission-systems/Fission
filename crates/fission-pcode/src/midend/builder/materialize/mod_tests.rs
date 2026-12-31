@@ -2973,10 +2973,17 @@ fn missing_merge_aarch64_zero_extend_uses_low_live_register_binding_for_safe_rhs
         )],
     );
     let pcode = pcode_function(vec![def_block.clone(), merge_block]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let builder = PreviewBuilder::new(&pcode, &options, None);
     let rhs = PreHirExpr::Cast {
         ty: int(64),
@@ -3033,10 +3040,17 @@ fn missing_join_store_value_uses_low_live_register_binding_for_safe_rhs() {
         vec![op(2, PcodeOpcode::Store, None, vec![constant(0), ptr, w0])],
     );
     let pcode = pcode_function(vec![def_block.clone(), other_pred, merge_block]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let builder = PreviewBuilder::new(&pcode, &options, None);
     let rhs = PreHirExpr::Cast {
         ty: int(64),
@@ -3102,10 +3116,17 @@ fn passthrough_join_store_producer_uses_low_live_register_binding() {
         vec![op(5, PcodeOpcode::Store, None, vec![constant(0), ptr, w0])],
     );
     let pcode = pcode_function(vec![def_block.clone(), other_pred, merge_block]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let builder = PreviewBuilder::new(&pcode, &options, None);
     let rhs = PreHirExpr::Binary {
         op: PreHirBinaryOp::Add,
@@ -3578,10 +3599,17 @@ fn missing_merge_live_register_binding_rejects_call_or_aggregate_rhs() {
         )],
     );
     let pcode = pcode_function(vec![def_block.clone(), merge_block]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let builder = PreviewBuilder::new(&pcode, &options, None);
     let rhs = PreHirExpr::Binary {
         op: PreHirBinaryOp::Add,
@@ -3904,10 +3932,17 @@ fn call_result_width_does_not_ignore_a_wider_successor() {
 
 #[test]
 fn call_result_width_preserves_implicit_argument_reads_on_shared_abi_carriers() {
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     let empty = pcode_function(vec![block(Vec::new())]);
     let model = PreviewBuilder::new(&empty, &options, None);
@@ -4589,10 +4624,17 @@ fn duplicate_start_join_uses_shared_merge_binding_for_conflicting_defs() {
             ],
         },
     ]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
     crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
 
     let code = render_mlil_preview(&pcode, "duplicate_merge", 0x1000, &options).expect("render");
@@ -4712,10 +4754,17 @@ fn duplicate_start_join_preserves_register_addend_after_zero_extend() {
             ],
         },
     ]);
-    let mut options = crate::midend::builder::materialize::test_support::test_options();
-    options.calling_convention = CallingConvention::AArch64;
-    options.format = "ELF64".to_string();
-    options.pe_x64_only = false;
+    let mut options = MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF64".to_string(),
+        sections: vec![(0x1000, 0x2000)],
+        calling_convention: CallingConvention::AArch64,
+        ..Default::default()
+    };
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
 
     let code = render_mlil_preview(&pcode, "madd_addend", 0x1000, &options).expect("render");
     assert!(code.contains(" * "), "{code}");
@@ -5063,6 +5112,129 @@ fn same_block_cmov_entry_register_keeps_selected_value_for_later_read() {
     assert!(
         dump.contains("Var(\"param_3\")"),
         "post-cmov read must consume the selected carrier: {dump}"
+    );
+}
+
+#[test]
+fn merge_sibling_cmov_shares_entry_register_carrier() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let r8 = reg(0x80, 8);
+    let cond_a = Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset: 0x100,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond_b = Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset: 0x108,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1, 2],
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::CBranch,
+                    address: 0x1000,
+                    output: None,
+                    inputs: vec![Varnode::constant(0x1020, 8), cond_a],
+                    asm_mnemonic: None,
+                }],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1010,
+                successors: vec![3],
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 1,
+                        opcode: PcodeOpcode::CBranch,
+                        address: 0x1010,
+                        output: None,
+                        inputs: vec![Varnode::constant(0x1018, 8), cond_b],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 2,
+                        opcode: PcodeOpcode::IntAdd,
+                        address: 0x1014,
+                        output: Some(r8.clone()),
+                        inputs: vec![r8.clone(), Varnode::constant(5, 8)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 3,
+                        opcode: PcodeOpcode::Branch,
+                        address: 0x1018,
+                        output: None,
+                        inputs: vec![Varnode::constant(0x1030, 8)],
+                        asm_mnemonic: None,
+                    },
+                ],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1020,
+                successors: vec![3],
+                ops: vec![PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1020,
+                    output: Some(r8.clone()),
+                    inputs: vec![Varnode::constant(33, 8)],
+                    asm_mnemonic: None,
+                }],
+            },
+            PcodeBasicBlock {
+                index: 3,
+                start_address: 0x1030,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 5,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1030,
+                    output: None,
+                    inputs: vec![r8],
+                    asm_mnemonic: None,
+                }],
+            },
+        ],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("lower sibling unconditional write");
+    let lhs = stmts.iter().find_map(|stmt| match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            ..
+        } => Some(name.as_str()),
+        _ => None,
+    });
+    assert_eq!(
+        lhs,
+        Some("param_3"),
+        "sibling arm of guarded cmov must share the entry parameter carrier: {stmts:?}"
     );
 }
 
@@ -11112,6 +11284,39 @@ fn supervisor_call_result_replaces_the_syscall_number_it_overwrites() {
     assert!(
         !rendered.contains("= 218;"),
         "the syscall number must not be read after the syscall:\n{rendered}"
+    );
+}
+
+#[test]
+fn supervisor_call_recovers_sysv_x64_syscall_args() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let rsi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let pcode = pcode_function(vec![block(vec![
+        op(0, PcodeOpcode::Copy, Some(rax), vec![constant(1)]),
+        op(1, PcodeOpcode::Copy, Some(rdi), vec![constant(1)]),
+        op(2, PcodeOpcode::Copy, Some(rsi), vec![constant(0x4000de)]),
+        op(3, PcodeOpcode::Copy, Some(rdx), vec![constant(14)]),
+        op(
+            4,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4)],
+        ),
+        op(5, PcodeOpcode::Return, None, vec![constant(0)]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = crate::midend::support::CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.userops.insert(5, "syscall".to_string());
+
+    let rendered = render_mlil_preview(&pcode, "syscall_write", 0x1000, &options)
+        .expect("render syscall write");
+
+    assert!(
+        rendered.contains("syscall(1, 1, 4194526, 14)"),
+        "expected write syscall with recovered sysno/fd/buf/len args:\n{rendered}"
     );
 }
 

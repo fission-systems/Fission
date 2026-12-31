@@ -29,12 +29,23 @@ pub struct MachineFlow {
     /// callee the static no-return analysis proves, or a site the decoder
     /// itself was told does not return).
     pub calls: BTreeMap<u64, Option<u64>>,
+    /// The subset of [`Self::calls`] that goes to glibc's `error` or
+    /// `error_at_line`. Such a call exits when its first argument, an `int`,
+    /// is not zero and returns otherwise, so each run decides.
+    pub status_exits: BTreeSet<u64>,
     /// Direct jumps to an address outside the function: tail calls. The
     /// callee's return is this function's return.
     pub tail_jumps: BTreeSet<u64>,
     /// Jumps to a return thunk. Each is the function's `ret`: not a call, and
     /// the thunk's code is not run.
     pub return_jumps: BTreeSet<u64>,
+    /// Calls to a thunk that only loads its own return address into a register
+    /// (i386's `__x86.get_pc_thunk.*`). The decompiler prints each as that
+    /// constant, so none is a call the tree must make. The machine runs the
+    /// thunk itself, whose instructions are part of [`Self::instructions`]: a
+    /// callee that did anything more would leave them, and a wrong constant in
+    /// the tree disagrees with what the thunk loaded.
+    pub return_address_calls: BTreeSet<u64>,
     /// The subset of [`Self::tail_jumps`] that is a *conditional* jump, with the
     /// address it jumps to. Such a site is a tail call only on the runs where
     /// the jump is taken; on the others execution goes on in this function.
@@ -68,6 +79,19 @@ pub struct MachineFlow {
     /// Registers used only as scratch inside the function (`pxor` zeroing,
     /// an inlined `memcpy` through `xmm0`) do not count.
     pub fp_boundary_site: Option<u64>,
+}
+
+impl MachineFlow {
+    /// Whether the call at `site`, made with `first_arg`, ends the run instead
+    /// of returning to it.
+    ///
+    /// Both sides of a comparison ask this about their own call, so a tree
+    /// that passes another status ends somewhere else than the machine does.
+    pub(crate) fn call_ends_run(&self, site: u64, first_arg: Option<u64>) -> bool {
+        self.calls.get(&site).is_some_and(Option::is_none)
+            || (self.status_exits.contains(&site)
+                && first_arg.is_some_and(|status| status as u32 != 0))
+    }
 }
 
 /// The calls, tail jumps and instructions of the function at `address`.
@@ -151,12 +175,14 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     }
     let no_return = fission_static::analysis::noreturn::no_return_functions_for(binary);
     let noreturn_sites: BTreeSet<u64> = memory_context.noreturn_callsites.iter().copied().collect();
-    let instructions: BTreeSet<u64> = decoded
+    let mut instructions: BTreeSet<u64> = decoded
         .instructions
         .iter()
         .map(|insn| insn.address)
         .collect();
     let mut calls = BTreeMap::new();
+    let mut status_exits = BTreeSet::new();
+    let status_in_register = first_argument_is_in_a_register(binary);
     let mut prefix_calls = BTreeSet::new();
     let mut tail_jumps = BTreeSet::new();
     let mut return_jumps = BTreeSet::new();
@@ -166,6 +192,9 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     // A jump to a return thunk is the function's `ret`, as the decompiler reads
     // it: the machine runs the thunk and returns, with no call to stub.
     let thunks = fission_decompiler::pipeline::rust_sleigh::return_thunk_targets(binary);
+    let folded =
+        fission_decompiler::pipeline::rust_sleigh::return_address_calls(binary, &decoded.function);
+    let mut return_address_calls = BTreeSet::new();
     let is_return_thunk = |target: u64| {
         binary.function_at_exact(target).is_some_and(|function| {
             let name = function.name.trim_start_matches('_');
@@ -205,7 +234,26 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                         insn.address
                     );
                 };
+                if continuation.is_some()
+                    && folded
+                        .as_ref()
+                        .is_some_and(|folded| folded.calls.contains_key(&insn.address))
+                {
+                    return_address_calls.insert(insn.address);
+                    continue;
+                }
                 calls.insert(insn.address, continuation);
+                let exits_on_status = insn
+                    .direct_target
+                    .and_then(|target| binary.function_at_exact(target))
+                    .filter(|callee| callee.is_import)
+                    .is_some_and(|callee| {
+                        let name = callee.name.split('@').next().unwrap_or(&callee.name);
+                        binary.import_exits_on_nonzero_status(name)
+                    });
+                if exits_on_status && status_in_register {
+                    status_exits.insert(insn.address);
+                }
                 if insn.deferred_call_prefix {
                     prefix_calls.insert(insn.address);
                 }
@@ -250,13 +298,25 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
             fallthrough_exits.insert(next, insn.address);
         }
     }
+    if let Some(folded) = &folded {
+        for site in &return_address_calls {
+            instructions.extend(&folded.calls[site]);
+        }
+    }
+    // Unlike a call, a thunk that only loads its return address leaves the
+    // FP registers as they were.
+    let body = folded
+        .as_ref()
+        .map_or(&decoded.function, |folded| &folded.function);
     let fp_boundary_site =
-        fp_abi_registers(binary)?.and_then(|abi| fp_boundary_operation(&decoded.function, &abi));
+        fp_abi_registers(binary)?.and_then(|abi| fp_boundary_operation(body, &abi));
     Ok(MachineFlow {
         calls,
+        status_exits,
         prefix_calls,
         tail_jumps,
         return_jumps,
+        return_address_calls,
         conditional_exits,
         fallthrough_exits,
         instructions,
@@ -306,6 +366,16 @@ fn fp_abi_registers(binary: &LoadedBinary) -> Result<Option<FpAbiRegisters>> {
         arguments: lookup(abi.fp_argument_registers())?,
         returns: lookup(abi.fp_return_registers())?,
     }))
+}
+
+/// Whether the ABI passes an `int` first argument in a register, where a stub
+/// reads it. On the stack (i386) the machine side never sees the status.
+fn first_argument_is_in_a_register(binary: &LoadedBinary) -> bool {
+    binary.load_spec().is_some_and(|load_spec| {
+        let language = load_spec.pair.language_id.as_str();
+        fission_emulator::arch::ArchInfo::from_language_id(language, Some(binary))
+            .is_ok_and(|arch| !arch.cc.arg_regs().is_empty())
+    })
 }
 
 fn overlaps(vn: &fission_pcode_ir::Varnode, &(space, offset, size): &RegisterRange) -> bool {

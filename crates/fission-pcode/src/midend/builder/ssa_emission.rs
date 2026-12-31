@@ -183,6 +183,8 @@ pub(super) struct SsaEmissionPlan {
     pub(super) loop_variable_writes: rustc_hash::FxHashMap<(usize, usize), bool>,
     /// The flow of values through phis, built at its first use.
     pub(super) phi_flow: std::rc::Rc<std::cell::OnceCell<super::materialize::PhiFlow>>,
+    /// The register values that stay in one variable, built at its first use.
+    pub(super) register_webs: std::rc::Rc<std::cell::OnceCell<super::materialize::RegisterWebs>>,
 }
 
 impl PreviewBuilder<'_> {
@@ -821,7 +823,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         self.ssa_emission.zero_values = self.ssa_zero_values();
         self.prepare_ssa_entry_values();
-        self.terminator_cache.clear();
+        self.clear_terminator_cache();
         if !self.prepare_ssa_conditional_copies() {
             discard!();
         }
@@ -1331,7 +1333,13 @@ impl<'a> PreviewBuilder<'a> {
         // A temporary reaches a join only where one instruction spans several
         // blocks (a loop that moves one byte at a time); it needs its variable
         // there like a register does.
+        //
+        // A global is neither, although RAM shares its space number with the
+        // legacy temporaries. Memory is its own merge: every write must reach
+        // it as a store, and a variable standing for the global turned
+        // `if (c) g = 5; else g = 6;` into writes nobody else can see.
         if !(is_register_varnode(&vn) || is_unique_space_id(vn.space_id))
+            || self.output_is_mapped_global_memory(&vn)
             || self.output_is_stack_pointer_register(&vn)
             || !(1..=8).contains(&storage.size)
         {

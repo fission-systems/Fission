@@ -48,6 +48,10 @@ pub(super) fn flatten_redundant_blocks(stmts: &mut Vec<HirStmt>) -> bool {
     changed
 }
 
+#[path = "complementary_pairs.rs"]
+mod complementary_pairs;
+pub(super) use complementary_pairs::{fold_complementary_if_pairs, stmts_may_alter_cond};
+
 /// `if (c) { x = a; } else { x = b; }` → `x = c ? a : b` when c/a/b are presentation-pure.
 pub(super) fn fold_if_else_pure_same_var_assign(stmts: &mut Vec<HirStmt>) -> bool {
     let mut changed = false;

@@ -109,9 +109,85 @@ fn printed_function(
                 || line.starts_with("*(")
                 || line.starts_with("((")
                 || line.starts_with("return")
+                || line.starts_with("switch")
         })
         .unwrap_or_else(|| panic!("no statement in:\n{text}"))
         .to_string()
+}
+
+/// C has no `integer - pointer`, whichever scope declares the pointer.
+#[test]
+fn a_file_scope_pointer_subtracted_from_an_integer_becomes_one() {
+    let word = int(64, false);
+    let pointer = NirType::Ptr(Box::new(int(8, true)));
+    let difference = || bin(HirBinaryOp::Sub, var("w"), var("g"), word.clone());
+    let print = |locals: &[(&str, NirType)]| {
+        printed_with(
+            CTarget::default(),
+            &[("g", pointer.clone())],
+            locals,
+            assign("v", difference()),
+        )
+    };
+    assert_eq!(
+        print(&[("v", word.clone()), ("w", word.clone())]),
+        "v = w - (unsigned long long)g;"
+    );
+    // The function's own `g` is the one the expression reads.
+    assert_eq!(
+        print(&[
+            ("v", word.clone()),
+            ("w", word.clone()),
+            ("g", word.clone())
+        ]),
+        "v = w - g;"
+    );
+}
+
+/// C takes a pointer in every other test, but not in a `switch`.
+#[test]
+fn a_switch_on_a_pointer_typed_variable_switches_on_an_integer() {
+    let switch_on = |bits: u32, ty: NirType| {
+        let target = CTarget {
+            pointer_bits: Some(bits),
+            ..CTarget::default()
+        };
+        let switch = HirStmt::Switch {
+            origin: Default::default(),
+            expr: var("p"),
+            cases: vec![fission_midend_core::ir::HirSwitchCase {
+                values: vec![1],
+                body: vec![HirStmt::Return(None, Default::default())],
+            }],
+            default: vec![],
+        };
+        printed_with(target, &[], &[("p", ty)], switch)
+    };
+    let pointer = NirType::Ptr(Box::new(int(8, true)));
+    assert_eq!(
+        switch_on(64, pointer.clone()),
+        "switch ((unsigned long long)p) {"
+    );
+    assert_eq!(switch_on(32, pointer), "switch ((unsigned int)p) {");
+    assert_eq!(switch_on(64, int(32, true)), "switch (p) {");
+}
+
+#[test]
+fn an_element_read_through_a_void_pointer_names_its_type() {
+    let element = HirExpr::Index {
+        base: Box::new(var("p")),
+        index: Box::new(var("i")),
+        elem_ty: int(32, false),
+    };
+    let locals = [
+        ("p", NirType::Ptr(Box::new(NirType::Unknown))),
+        ("i", int(64, false)),
+        ("v", int(32, false)),
+    ];
+    assert_eq!(
+        printed(&locals, assign("v", element)),
+        "v = ((uint *)(p))[i];"
+    );
 }
 
 #[test]

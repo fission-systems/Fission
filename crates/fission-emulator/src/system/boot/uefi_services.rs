@@ -41,6 +41,11 @@ pub const EFI_LOADED_IMAGE_GUID: [u8; 16] = [
     0xA1, 0x31, 0x1B, 0x5B, 0x62, 0x95, 0xD2, 0x11, 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B,
 ];
 
+/// `EFI_DEVICE_PATH_PROTOCOL_GUID` (`09576E91-6D3F-11D2-8E39-00A0C969723B`).
+pub const EFI_DEVICE_PATH_GUID: [u8; 16] = [
+    0x91, 0x6E, 0x57, 0x09, 0x3F, 0x6D, 0xD2, 0x11, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B,
+];
+
 /// `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID` (`964E5B22-6459-11D2-8E39-00A0C969723B`).
 pub const EFI_SIMPLE_FILE_SYSTEM_GUID: [u8; 16] = [
     0x22, 0x5B, 0x4E, 0x96, 0x59, 0x64, 0xD2, 0x11, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B,
@@ -218,15 +223,23 @@ pub struct UefiFirmware {
     gop_addr: u64,
     pub gop: GopMode,
     protocols: BTreeMap<[u8; 16], u64>,
+    pub handles: crate::system::boot::uefi_handles::HandleRegistry,
     pub virtual_address_map_set: bool,
     virtual_mappings: Vec<(u64, u64, u64)>, // (phys_start, phys_end, virt_start)
     pub reset_request: Option<u32>,
+    pub exit_request: Option<u64>,
+    system_table_addr: u64,
+    config_table_base: u64,
+    config_table_overflow: Option<(u64, usize)>, // (phys_addr, entry_capacity)
+    config_tables: Vec<([u8; 16], u64)>,
     next_event_id: u64,
     monotonic_count: u64,
     events: BTreeMap<u64, UefiEventState>,
     esp: Option<MountedEsp>,
     key_queue: std::collections::VecDeque<(u16, u16)>, // (ScanCode, UnicodeChar)
+    wait_for_key_event: Option<u64>,
     nvram: BTreeMap<([u8; 16], String), Vec<u8>>,
+    nvram_attrs: BTreeMap<([u8; 16], String), u32>,
     console: String,
 }
 
@@ -244,17 +257,109 @@ impl UefiFirmware {
             gop_addr,
             gop,
             protocols: BTreeMap::new(),
+            handles: crate::system::boot::uefi_handles::HandleRegistry::default(),
             virtual_address_map_set: false,
             virtual_mappings: Vec::new(),
             reset_request: None,
+            exit_request: None,
+            system_table_addr: 0,
+            config_table_base: 0,
+            config_table_overflow: None,
+            config_tables: Vec::new(),
             next_event_id: 1,
             monotonic_count: 0,
             events: BTreeMap::new(),
             esp: None,
             key_queue: std::collections::VecDeque::new(),
+            wait_for_key_event: None,
             nvram: BTreeMap::new(),
+            nvram_attrs: BTreeMap::new(),
             console: String::new(),
         }
+    }
+
+    /// Record the live `EFI_SYSTEM_TABLE` address and initial `EFI_CONFIGURATION_TABLE` entries.
+    pub fn set_config_table_layout(
+        &mut self,
+        system_table_addr: u64,
+        config_table_base: u64,
+        initial: Vec<([u8; 16], u64)>,
+    ) {
+        self.system_table_addr = system_table_addr;
+        self.config_table_base = config_table_base;
+        self.config_tables = initial;
+    }
+
+    /// Update an `EFI_CONFIGURATION_TABLE` entry (`InstallConfigurationTable`, UEFI 2.70 §7.5).
+    pub fn install_configuration_table(
+        &mut self,
+        bus: &mut SystemBus,
+        guid: [u8; 16],
+        table: u64,
+    ) -> u64 {
+        let existing = self.config_tables.iter().position(|(g, _)| *g == guid);
+        if table == 0 {
+            let Some(idx) = existing else {
+                return EFI_NOT_FOUND;
+            };
+            self.config_tables.remove(idx);
+        } else if let Some(idx) = existing {
+            self.config_tables[idx].1 = table;
+        } else {
+            self.config_tables.push((guid, table));
+        }
+
+        if self.system_table_addr == 0 {
+            return EFI_SUCCESS;
+        }
+        const INLINE_CAPACITY: usize = 10; // 10 * 24 = 240B fits in table_base+0x500..0x600
+        let count = self.config_tables.len();
+        let target_addr = match self.config_table_overflow {
+            _ if count <= INLINE_CAPACITY => self.config_table_base,
+            Some((addr, cap)) if count <= cap => addr,
+            _ => {
+                let needed_bytes = (count.saturating_mul(24)) as u64;
+                let pages = needed_bytes.div_ceil(EFI_PAGE_SIZE).max(1);
+                let Ok(addr) = self.allocate_pages(
+                    EfiAllocateType::AnyPages,
+                    EfiMemoryType::RuntimeServicesData,
+                    pages,
+                    0,
+                ) else {
+                    return EFI_OUT_OF_RESOURCES;
+                };
+                let cap = (pages.saturating_mul(EFI_PAGE_SIZE) / 24) as usize;
+                self.config_table_overflow = Some((addr, cap));
+                addr
+            }
+        };
+        for (i, (g, ptr)) in self.config_tables.iter().enumerate() {
+            let mut entry = [0u8; 24];
+            entry[0..16].copy_from_slice(g);
+            entry[16..24].copy_from_slice(&ptr.to_le_bytes());
+            if bus
+                .write_phys_bytes(target_addr + (i * 24) as u64, &entry)
+                .is_err()
+            {
+                return EFI_INVALID_PARAMETER;
+            }
+        }
+        let mut st = [0u8; 120];
+        if bus
+            .read_phys_bytes(self.system_table_addr, &mut st)
+            .is_err()
+        {
+            return EFI_INVALID_PARAMETER;
+        }
+        st[0x68..0x70].copy_from_slice(&(count as u64).to_le_bytes());
+        st[0x70..0x78].copy_from_slice(&target_addr.to_le_bytes());
+        st[16..20].copy_from_slice(&0u32.to_le_bytes());
+        let crc = crate::system::boot::uefi_dispatch::efi_crc32(&st);
+        st[16..20].copy_from_slice(&crc.to_le_bytes());
+        if bus.write_phys_bytes(self.system_table_addr, &st).is_err() {
+            return EFI_INVALID_PARAMETER;
+        }
+        EFI_SUCCESS
     }
 
     /// Allocate a monotonically increasing synthetic `EFI_EVENT` handle.
@@ -413,19 +518,37 @@ impl UefiFirmware {
         true
     }
 
+    /// Bind the `EFI_EVENT` handle exposed as `EFI_SIMPLE_TEXT_INPUT_PROTOCOL->WaitForKey`.
+    pub fn set_wait_for_key_event(&mut self, handle: u64) {
+        self.wait_for_key_event = Some(handle);
+        self.sync_wait_for_key();
+    }
+
+    fn sync_wait_for_key(&mut self) {
+        if let Some(h) = self.wait_for_key_event
+            && let Some(ev) = self.events.get_mut(&h)
+        {
+            ev.signaled = !self.key_queue.is_empty();
+        }
+    }
+
     /// Push a synthetic keystroke `(scan_code, unicode_char)` into `ConIn`.
     pub fn push_key(&mut self, scan_code: u16, unicode_char: u16) {
         self.key_queue.push_back((scan_code, unicode_char));
+        self.sync_wait_for_key();
     }
 
     /// `EFI_SIMPLE_TEXT_INPUT_PROTOCOL::ReadKeyStroke`.
     pub fn read_key_stroke(&mut self) -> Result<(u16, u16), u64> {
-        self.key_queue.pop_front().ok_or(EFI_NOT_READY)
+        let key = self.key_queue.pop_front().ok_or(EFI_NOT_READY);
+        self.sync_wait_for_key();
+        key
     }
 
     /// `EFI_SIMPLE_TEXT_INPUT_PROTOCOL::Reset`.
     pub fn reset_input(&mut self) -> u64 {
         self.key_queue.clear();
+        self.sync_wait_for_key();
         EFI_SUCCESS
     }
 
@@ -603,6 +726,16 @@ impl UefiFirmware {
     /// Register a protocol interface address returned by `LocateProtocol`/`HandleProtocol`.
     pub fn register_protocol(&mut self, guid: [u8; 16], iface_addr: u64) {
         self.protocols.insert(guid, iface_addr);
+    }
+
+    pub(crate) fn open_protocol_on_handle(&self, handle: u64, guid: &[u8; 16]) -> Result<u64, u64> {
+        self.handles
+            .open_on_handle(handle, guid, self.locate_protocol(guid).ok())
+    }
+
+    pub(crate) fn locate_handles_by_protocol(&self, guid: &[u8; 16]) -> Vec<u64> {
+        self.handles
+            .locate_handles(guid, self.locate_protocol(guid).is_ok())
     }
 
     pub fn console_output(&self) -> &str {
@@ -869,12 +1002,26 @@ impl UefiFirmware {
         EFI_SUCCESS
     }
 
-    /// `EFI_RUNTIME_SERVICES::SetVariable`.
+    /// `EFI_RUNTIME_SERVICES::SetVariable` (default attributes: NV|BS|RT = `0x07`).
     pub fn set_variable(&mut self, vendor_guid: [u8; 16], name: &str, data: Vec<u8>) -> u64 {
+        self.set_variable_with_attrs(vendor_guid, name, 0x07, data)
+    }
+
+    /// `EFI_RUNTIME_SERVICES::SetVariable` preserving caller-supplied `Attributes`.
+    pub fn set_variable_with_attrs(
+        &mut self,
+        vendor_guid: [u8; 16],
+        name: &str,
+        attributes: u32,
+        data: Vec<u8>,
+    ) -> u64 {
+        let key = (vendor_guid, name.to_string());
         if data.is_empty() {
-            self.nvram.remove(&(vendor_guid, name.to_string()));
+            self.nvram.remove(&key);
+            self.nvram_attrs.remove(&key);
         } else {
-            self.nvram.insert((vendor_guid, name.to_string()), data);
+            self.nvram.insert(key.clone(), data);
+            self.nvram_attrs.insert(key, attributes);
         }
         EFI_SUCCESS
     }
@@ -885,6 +1032,22 @@ impl UefiFirmware {
             .get(&(vendor_guid, name.to_string()))
             .map(Vec::as_slice)
             .ok_or(EFI_NOT_FOUND)
+    }
+
+    /// `EFI_RUNTIME_SERVICES::GetVariable` returning both payload and stored `Attributes`.
+    pub fn get_variable_attrs(
+        &self,
+        vendor_guid: [u8; 16],
+        name: &str,
+    ) -> Result<(&[u8], u32), u64> {
+        let key = (vendor_guid, name.to_string());
+        let data = self
+            .nvram
+            .get(&key)
+            .map(Vec::as_slice)
+            .ok_or(EFI_NOT_FOUND)?;
+        let attrs = self.nvram_attrs.get(&key).copied().unwrap_or(0x07);
+        Ok((data, attrs))
     }
 
     /// `EFI_RUNTIME_SERVICES::GetNextVariableName` (UEFI 2.70 §8.2).

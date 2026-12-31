@@ -1,5 +1,6 @@
 use super::guard_implication::branch_implied_by_taken;
 use super::*;
+use fission_midend_core::ir::SsaMemoryRegion;
 
 enum LowLaneUse<'a> {
     Transform { value: &'a Varnode, known_size: u32 },
@@ -32,8 +33,58 @@ enum BlockValue {
     Known(PreHirExpr),
     /// No operation writes it: it holds what it held on entry to the block.
     Unwritten,
-    /// A call left a value in it that has no name.
+    /// It holds a value nothing at the point of the read can name: a call left
+    /// it, or it was computed from a parameter that has since been assigned.
     Clobbered,
+}
+
+/// The operations of a block that still run once its skip at `branch_idx` is
+/// taken, of those before `end_idx` and in `later`.
+fn after_skip(
+    spans: &[(usize, usize)],
+    branch_idx: usize,
+    end_idx: usize,
+    later: &[std::ops::Range<usize>],
+) -> Vec<std::ops::Range<usize>> {
+    spans
+        .iter()
+        .filter(|&&(branch, _)| branch == branch_idx)
+        .map(|&(_, target)| target..end_idx)
+        .chain(later.iter().cloned())
+        .collect()
+}
+
+/// A stretch of memory: offsets from the entry stack pointer, or addresses.
+struct MemoryRange {
+    /// `None` when nothing says where the access goes.
+    region: Option<SsaMemoryRegion>,
+    start: i128,
+    end: Option<i128>,
+}
+
+impl MemoryRange {
+    const UNKNOWN: Self = Self {
+        region: None,
+        start: 0,
+        end: None,
+    };
+
+    fn of_global(vn: &Varnode) -> Self {
+        let start = i128::from(vn.offset);
+        Self {
+            region: Some(SsaMemoryRegion::Ram),
+            start,
+            end: Some(start + i128::from(vn.size)),
+        }
+    }
+
+    fn may_overlap(&self, other: &Self) -> bool {
+        self.region.is_none()
+            || other.region.is_none()
+            || self.region == other.region
+                && other.end.is_none_or(|end| self.start < end)
+                && self.end.is_none_or(|end| other.start < end)
+    }
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -172,13 +223,18 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Whether a call can run between `definition` and `use_site` while
-    /// `vn` is memory at a fixed address -- a global.
+    /// Whether the value `definition` stored in `vn`, memory at a fixed
+    /// address -- a global --, may not be spelled in place of a read of `vn`
+    /// at `use_site`: something between the two can write `vn`, or a place
+    /// in memory the spelling of the value would read again.
     ///
     /// A call's p-code has no outputs, but the callee can write any global
     /// (Ghidra gives a call an INDIRECT effect on every address-tied
     /// storage). A store before the call is therefore not the value a load
     /// after it reads: `[g] = x; f(); y = [g]` must read `g` again, not `x`.
+    /// So must `[g] = x; *p = 1; y = [g]`, unless scalar SSA places `p` in
+    /// the frame or at another address. And `[g] = [h]; [h] = 1; y = [g]`
+    /// stored what `h` held, which `h` no longer names at the read.
     /// Registers are not memory and are left to their own rules.
     ///
     /// Which varnodes are global memory is the materializer's own answer
@@ -187,7 +243,7 @@ impl<'a> PreviewBuilder<'a> {
     /// to RAM in one and to unique space in the other. Only calls in a later
     /// instruction than the definition count: no instruction stores a global
     /// and then calls. An ordered user operation counts wherever it is.
-    pub(in crate::midend::builder) fn call_may_write_global_between(
+    pub(in crate::midend::builder) fn stored_global_is_stale_at(
         &self,
         vn: &Varnode,
         definition: LoweringSite,
@@ -205,20 +261,35 @@ impl<'a> PreviewBuilder<'a> {
         let Some(def_address) = def_ops.ops.get(definition.op_idx).map(|op| op.address) else {
             return true;
         };
+        let global = MemoryRange::of_global(vn);
+        let sources = self.memory_read_by_value_of(def_block, definition.op_idx);
         // An ordered user operation is not a call, but it may write memory,
         // within the defining instruction too (`lock xadd`).
-        let is_call = |op: &PcodeOp| {
-            matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                && op.address != def_address
-                || self.is_ordered_userop(op)
+        let changes = |block: usize, ops: std::ops::Range<usize>| {
+            ops.into_iter().any(|index| {
+                let op = &blocks[block].ops[index];
+                if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    && op.address != def_address
+                    || self.is_ordered_userop(op)
+                {
+                    return true;
+                }
+                // A direct write of `vn` is another definition of it, which
+                // the caller's reaching-definition rules see.
+                self.memory_written_by(block, index).is_some_and(|written| {
+                    op.opcode == PcodeOpcode::Store && written.may_overlap(&global)
+                        || sources.iter().any(|source| written.may_overlap(source))
+                })
+            })
         };
         if def_block == use_block && definition.op_idx < use_site.op_idx {
-            return def_ops.ops[definition.op_idx + 1..use_site.op_idx.min(def_ops.ops.len())]
-                .iter()
-                .any(is_call);
+            return changes(
+                def_block,
+                definition.op_idx + 1..use_site.op_idx.min(def_ops.ops.len()),
+            );
         }
-        if def_ops.ops.iter().skip(definition.op_idx + 1).any(is_call)
-            || use_ops.ops.iter().take(use_site.op_idx).any(is_call)
+        if changes(def_block, definition.op_idx + 1..def_ops.ops.len())
+            || changes(use_block, 0..use_site.op_idx.min(use_ops.ops.len()))
         {
             return true;
         }
@@ -254,12 +325,93 @@ impl<'a> PreviewBuilder<'a> {
             if !reaches_use[block] {
                 continue;
             }
-            if blocks[block].ops.iter().any(is_call) {
+            if changes(block, 0..blocks[block].ops.len()) {
                 return true;
             }
             work.extend(blocks[block].successors.iter().map(|s| *s as usize));
         }
         false
+    }
+
+    /// The memory one operation writes: a store through a pointer, or an
+    /// operation whose output is a global. Scalar SSA has no guard for the
+    /// store of a call's return address, which writes no variable.
+    fn memory_written_by(&self, block: usize, index: usize) -> Option<MemoryRange> {
+        let op = self.pcode.blocks.get(block)?.ops.get(index)?;
+        if op.opcode == PcodeOpcode::Store {
+            return self.memory_accessed_by(block, index);
+        }
+        op.output
+            .as_ref()
+            .filter(|output| self.output_is_mapped_global_memory(output))
+            .map(MemoryRange::of_global)
+    }
+
+    /// Where the load or store at `index` goes, as far as scalar SSA's
+    /// pointer provenance knows.
+    fn memory_accessed_by(&self, block: usize, index: usize) -> Option<MemoryRange> {
+        let guard = self.scalar_ssa.dynamic_guards.get(&SsaOpSite {
+            block: u32::try_from(block).ok()?,
+            op: u32::try_from(index).ok()?,
+        })?;
+        Some(MemoryRange {
+            region: guard.region,
+            start: guard.minimum_offset,
+            end: guard.maximum_offset_exclusive,
+        })
+    }
+
+    /// Every place in memory the operation at `index` takes its value from,
+    /// through the registers and globals the value passed on the way. A value
+    /// merged at a join has a variable of its own and is not followed.
+    fn memory_read_by_value_of(&self, block: usize, index: usize) -> Vec<MemoryRange> {
+        const MAX_OPERATIONS: usize = 64;
+        let mut read = Vec::new();
+        let mut seen = HashSet::default();
+        let mut work = vec![(block, index)];
+        while let Some((block, index)) = work.pop() {
+            if !seen.insert((block, index)) {
+                continue;
+            }
+            if seen.len() > MAX_OPERATIONS {
+                read.push(MemoryRange::UNKNOWN);
+                break;
+            }
+            let Some(op) = self
+                .pcode
+                .blocks
+                .get(block)
+                .and_then(|block| block.ops.get(index))
+            else {
+                continue;
+            };
+            if op.opcode == PcodeOpcode::Load {
+                read.push(
+                    self.memory_accessed_by(block, index)
+                        .unwrap_or(MemoryRange::UNKNOWN),
+                );
+            }
+            for (input_index, input) in op.inputs.iter().enumerate() {
+                if self.output_is_mapped_global_memory(input) {
+                    read.push(MemoryRange::of_global(input));
+                }
+                let pieces = self.scalar_ssa.operation_inputs.get(&SsaUseSite {
+                    block: block as u32,
+                    op: index as u32,
+                    input: input_index as u32,
+                });
+                for piece in pieces.into_iter().flatten() {
+                    if let Some(SsaValueDefinition::Operation(site)) = self
+                        .scalar_ssa
+                        .value(piece.value)
+                        .map(|value| &value.definition)
+                    {
+                        work.push((site.block as usize, site.op as usize));
+                    }
+                }
+            }
+        }
+        read
     }
 
     /// SSA operation identity is stronger than "the nearest dominating
@@ -1015,37 +1167,28 @@ impl<'a> PreviewBuilder<'a> {
         }))
     }
 
-    fn expr_reads_var_written_in_block(&self, expr: &PreHirExpr, block_idx: usize) -> bool {
+    fn expr_reads_var_written_in_block(&mut self, expr: &PreHirExpr, block_idx: usize) -> bool {
         let mut vars = HashSet::default();
         Self::collect_var_names_in_expr(expr, &mut vars);
         if vars.is_empty() {
             return false;
         }
-        let Some(block) = self.pcode.blocks.get(block_idx) else {
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(block_idx) else {
             return false;
         };
         let term_idx = self
             .block_terminator_index(block)
             .unwrap_or(block.ops.len());
-        block.ops.iter().take(term_idx).any(|op| {
-            let Some(out) = op.output.as_ref() else {
-                return false;
-            };
-            if let Some(name) = self
-                .materialized_vns
-                .get(&MaterializedVarnodeKey::new(out, op))
-                && vars.contains(name.as_str())
-            {
-                return true;
-            }
-            if is_register_space_id(out.space_id)
-                && let Some(hw_name) = self.sla_hw_name(out.offset, out.size)
-                && vars.contains(hw_name.as_str())
-            {
-                return true;
-            }
-            false
-        })
+        self.assigns_one_of(block_idx, 0..term_idx, &vars)
+            || block.ops.iter().take(term_idx).any(|op| {
+                op.output.as_ref().is_some_and(|out| {
+                    is_register_space_id(out.space_id)
+                        && self
+                            .sla_hw_name(out.offset, out.size)
+                            .is_some_and(|hw_name| vars.contains(hw_name.as_str()))
+                })
+            })
     }
 
     pub(in crate::midend::builder) fn find_diamond_branch_for_predecessors(
@@ -1079,18 +1222,20 @@ impl<'a> PreviewBuilder<'a> {
         let term_idx = self
             .block_terminator_index(pred_block)
             .unwrap_or(pred_block.ops.len());
-        match self.lower_block_value_before(pred_idx, term_idx, None, vn, visiting)? {
+        match self.lower_block_value_before(pred_idx, term_idx, &[], None, vn, visiting)? {
             BlockValue::Known(value) => Ok(Some(value)),
             BlockValue::Unwritten | BlockValue::Clobbered => Ok(None),
         }
     }
 
     /// What the block's own operations before `end_idx` leave in `vn`, on
-    /// the paths that take the skip at `taken` when one is given.
+    /// the paths that take the skip at `taken` when one is given. The value is
+    /// read after the operations in `later` have run too.
     fn lower_block_value_before(
         &mut self,
         block_idx: usize,
         end_idx: usize,
+        later: &[std::ops::Range<usize>],
         taken: Option<usize>,
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
@@ -1137,7 +1282,10 @@ impl<'a> PreviewBuilder<'a> {
             }
             match taken.and_then(|taken| branch_implied_by_taken(block, &spans, taken, branch_idx))
             {
-                Some(true) => return self.lower_value_at_skip(block_idx, branch_idx, vn, visiting),
+                Some(true) => {
+                    let later = after_skip(&spans, branch_idx, end_idx, later);
+                    return self.lower_value_at_skip(block_idx, branch_idx, &later, vn, visiting);
+                }
                 Some(false) => {}
                 None => skips.push(branch_idx),
             }
@@ -1149,14 +1297,24 @@ impl<'a> PreviewBuilder<'a> {
                 vn,
                 PreHirExpr::Var(name),
                 &skips,
+                end_idx,
+                later,
                 visiting,
             );
         }
         let op = &block.ops[def_idx];
-        if let Some(value) = self.in_place_skip_value(block_idx, op, &skips, vn, visiting)? {
+        if let Some(value) =
+            self.in_place_skip_value(block_idx, op, &skips, end_idx, later, vn, visiting)?
+        {
             return Ok(BlockValue::Known(value));
         }
-        let written = self.lower_def_op_at(
+        if skips.is_empty()
+            && let Some(name) = self.entry_carrier_shared_at_merge(block_idx, def_idx)
+        {
+            let value = self.project_alias_def_expr(vn, op, PreHirExpr::Var(name));
+            return Ok(BlockValue::Known(value));
+        }
+        let mut written = self.lower_def_op_at(
             LoweringSite {
                 block_idx,
                 op_idx: def_idx,
@@ -1164,8 +1322,45 @@ impl<'a> PreviewBuilder<'a> {
             op,
             visiting,
         )?;
+        let read = Self::variables_read_by(&written);
+        let since = def_idx..end_idx;
+        if self.assigned_after(block_idx, since.clone(), later, &read) {
+            if let Some(name) = self.name_kept_for_definition(block_idx, op, skips.is_empty()) {
+                written = PreHirExpr::Var(name);
+            } else if self.assigned_after(block_idx, since, later, &self.parameters_among(read)) {
+                return Ok(BlockValue::Clobbered);
+            }
+        }
         let value = self.project_alias_def_expr(vn, op, written);
-        self.wrap_value_with_cmov_skips(block_idx, block, vn, value, &skips, visiting)
+        self.wrap_value_with_cmov_skips(
+            block_idx, block, vn, value, &skips, end_idx, later, visiting,
+        )
+    }
+
+    /// The variable the statement of `op` in `block_idx` assigns, chosen now
+    /// when the block has not been lowered yet and `may_choose`.
+    pub(in crate::midend::builder) fn name_kept_for_definition(
+        &mut self,
+        block_idx: usize,
+        op: &PcodeOp,
+        may_choose: bool,
+    ) -> Option<String> {
+        let output = op.output.as_ref()?;
+        let key = MaterializedVarnodeKey::new(output, op);
+        if let Some(name) = self.materialized_vns.get(&key) {
+            return Some(name.clone());
+        }
+        // Statements already lowered have their names, and assign no other.
+        if !may_choose
+            || self
+                .lowered_block_stmts_cache
+                .contains_key(&self.pcode_block_idx(block_idx))
+        {
+            return None;
+        }
+        let binding = self.ensure_temp_binding_for_output(op, output, true);
+        self.early_named_definitions.insert(key);
+        Some(binding.name)
     }
 
     /// When a predicated instruction was already emitted as an in-place
@@ -1177,6 +1372,8 @@ impl<'a> PreviewBuilder<'a> {
         block_idx: usize,
         op: &PcodeOp,
         skips: &[usize],
+        end_idx: usize,
+        later: &[std::ops::Range<usize>],
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
@@ -1194,8 +1391,10 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        let spans = self.same_block_forward_cmov_spans(&self.pcode.blocks[block_idx]);
         for &idx in skips {
-            match self.lower_value_at_skip(block_idx, idx, vn, visiting)? {
+            let later = after_skip(&spans, idx, end_idx, later);
+            match self.lower_value_at_skip(block_idx, idx, &later, vn, visiting)? {
                 BlockValue::Known(PreHirExpr::Var(kept)) if kept == name => {}
                 _ => return Ok(None),
             }
@@ -1210,11 +1409,15 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         mut value: PreHirExpr,
         skips: &[usize],
+        end_idx: usize,
+        later: &[std::ops::Range<usize>],
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<BlockValue, MlilPreviewError> {
+        let spans = self.same_block_forward_cmov_spans(block);
         for &branch_idx in skips.iter().rev() {
+            let past_skip = after_skip(&spans, branch_idx, end_idx, later);
             let BlockValue::Known(kept) =
-                self.lower_value_at_skip(block_idx, branch_idx, vn, visiting)?
+                self.lower_value_at_skip(block_idx, branch_idx, &past_skip, vn, visiting)?
             else {
                 return Ok(BlockValue::Clobbered);
             };
@@ -1228,6 +1431,10 @@ impl<'a> PreviewBuilder<'a> {
                 },
                 |this| this.lower_varnode(cond_vn, visiting),
             )?;
+            let read = self.parameters_among(Self::variables_read_by(&cond));
+            if self.assigned_after(block_idx, branch_idx..end_idx, later, &read) {
+                return Ok(BlockValue::Clobbered);
+            }
             // The branch is taken when the write is skipped.
             value = PreHirExpr::Select {
                 cond: Box::new(cond),
@@ -1239,32 +1446,55 @@ impl<'a> PreviewBuilder<'a> {
         Ok(BlockValue::Known(value))
     }
 
-    /// What `vn` holds where the skip at `branch_idx` is taken. A register
-    /// the block has not written by then still holds the value that reached
-    /// the block, read like any other operand of the branch.
+    /// Whether an operation of `since` but its first, or one in `later`,
+    /// assigns one of `variables`.
+    fn assigned_after(
+        &mut self,
+        block_idx: usize,
+        since: std::ops::Range<usize>,
+        later: &[std::ops::Range<usize>],
+        variables: &HashSet<String>,
+    ) -> bool {
+        !variables.is_empty()
+            && std::iter::once(&(since.start + 1..since.end))
+                .chain(later)
+                .any(|span| self.assigns_one_of(block_idx, span.clone(), variables))
+    }
+
+    /// What `vn` holds where the skip at `branch_idx` is taken, read after the
+    /// operations in `later`. A register the block has not written by the skip
+    /// still holds the value that reached the block, read like any other
+    /// operand of the branch.
     fn lower_value_at_skip(
         &mut self,
         block_idx: usize,
         branch_idx: usize,
+        later: &[std::ops::Range<usize>],
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<BlockValue, MlilPreviewError> {
         match self.lower_block_value_before(
             block_idx,
             branch_idx,
+            later,
             Some(branch_idx),
             vn,
             visiting,
         )? {
-            BlockValue::Unwritten => self
-                .with_lowering_site(
+            BlockValue::Unwritten => {
+                let kept = self.with_lowering_site(
                     LoweringSite {
                         block_idx,
                         op_idx: branch_idx,
                     },
                     |this| this.lower_varnode(vn, visiting),
-                )
-                .map(BlockValue::Known),
+                )?;
+                let read = self.parameters_among(Self::variables_read_by(&kept));
+                if self.assigned_after(block_idx, branch_idx..branch_idx, later, &read) {
+                    return Ok(BlockValue::Clobbered);
+                }
+                Ok(BlockValue::Known(kept))
+            }
             value => Ok(value),
         }
     }
@@ -1632,6 +1862,27 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
+    /// Whether the operation at `op_idx` only computes a value that nothing
+    /// reads, such as a flag of an `add` before it is set again.
+    pub(in crate::midend::builder) fn op_only_computes_a_dead_value(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+    ) -> bool {
+        let Some(op) = self
+            .pcode
+            .blocks
+            .get(block_idx)
+            .and_then(|block| block.ops.get(op_idx))
+        else {
+            return false;
+        };
+        Self::is_dead_propagating_opcode(op.opcode)
+            && op.output.as_ref().is_some_and(|output| {
+                self.prove_value_is_dead(block_idx, op_idx, output, &mut HashSet::default())
+            })
+    }
+
     fn prove_value_is_dead(
         &self,
         block_idx: usize,
@@ -1897,7 +2148,7 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
-    fn last_alias_def_in_block(
+    pub(in crate::midend::builder) fn last_alias_def_in_block(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,

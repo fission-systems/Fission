@@ -34,7 +34,7 @@ pub(in crate::midend::builder) use self::contracts::MaterializeOwnerRepartition;
 use self::contracts::*;
 pub(in crate::midend::builder) use self::cross_block::ForwardDistances;
 pub(in crate::midend::builder) use self::loop_carried::{
-    BlockKeyScan, LoopCarriedDefinitionProof, PhiFlow,
+    BlockKeyScan, LoopCarriedDefinitionProof, PhiFlow, RegisterWebs,
 };
 pub(in crate::midend::builder) use self::no_consumer::{OutsideUseSummary, SpaceOpIndex};
 pub(in crate::midend::builder) use self::reaching_use::{KeyBlockEvents, ReachingUseIndex};
@@ -382,7 +382,9 @@ impl<'a> PreviewBuilder<'a> {
         if diag {
             Self::report_large_statements(block_idx, &lowered);
         }
+        let from = body.len();
         body.extend(lowered);
+        self.apply_supervisor_call_plan(block_idx, from, &mut body);
         body.extend(self.composed_exit_stmts(block_idx));
         self.append_ssa_edge_copies(block_idx, &mut body)?;
         self.append_split_join_copies(block_idx, &mut body);
@@ -1024,10 +1026,7 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    pub(in crate::midend::builder) fn output_is_mapped_global_memory(
-        &self,
-        output: &Varnode,
-    ) -> bool {
+    pub(in crate::midend) fn output_is_mapped_global_memory(&self, output: &Varnode) -> bool {
         !output.is_constant
             && output.space_id == UNIQUE_SPACE_ID
             && self.pcode_uses_runtime_space_numbering()
@@ -1182,28 +1181,7 @@ impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn operands_of_needed_phis(
         ssa: &NirScalarSsa,
     ) -> rustc_hash::FxHashSet<SsaValueId> {
-        let mut needed = rustc_hash::FxHashSet::default();
-        for pieces in ssa.operation_inputs.values() {
-            for piece in pieces {
-                needed.insert(piece.value);
-            }
-        }
-        loop {
-            let mut grew = false;
-            for phis in ssa.phis.values() {
-                for phi in phis {
-                    if !needed.contains(&phi.output) {
-                        continue;
-                    }
-                    for operand in &phi.operands {
-                        grew |= needed.insert(operand.value);
-                    }
-                }
-            }
-            if !grew {
-                break;
-            }
-        }
+        let needed = Self::values_read_through_phis(ssa, []);
         let mut operands = rustc_hash::FxHashSet::default();
         for phis in ssa.phis.values() {
             for phi in phis {
@@ -1216,6 +1194,35 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         operands
+    }
+
+    /// The values a real op reads, those in `also_read`, and the operands of
+    /// every phi whose output is one of them.
+    fn values_read_through_phis(
+        ssa: &NirScalarSsa,
+        also_read: impl IntoIterator<Item = SsaValueId>,
+    ) -> rustc_hash::FxHashSet<SsaValueId> {
+        let mut read: rustc_hash::FxHashSet<SsaValueId> = ssa
+            .operation_inputs
+            .values()
+            .flatten()
+            .map(|piece| piece.value)
+            .chain(also_read)
+            .collect();
+        loop {
+            let mut grew = false;
+            for phi in ssa.phis.values().flatten() {
+                if !read.contains(&phi.output) {
+                    continue;
+                }
+                for operand in &phi.operands {
+                    grew |= read.insert(operand.value);
+                }
+            }
+            if !grew {
+                return read;
+            }
+        }
     }
 
     /// Ghidra's `max_implied_ref` (`architecture.cc`: "2 is best"). A value
@@ -1497,12 +1504,19 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
-        let loop_carried_lhs_name = self
-            .loop_carried_output_binding_name(block, op_idx, op, output)
-            .or_else(|| {
-                self.loop_carried_passthrough_output_binding_name(block, op_idx, op, output)
-            })
-            .or_else(|| self.loop_head_phi_latch_binding_name(block, op_idx, output));
+        // It shares no name with the register's other values: none of them
+        // reaches a read of it, and one of them may index the table.
+        let computes_dispatch_target =
+            self.output_only_computes_dispatch_target(block, op_idx, terminator_index, output);
+        let loop_carried_lhs_name = if computes_dispatch_target {
+            None
+        } else {
+            self.loop_carried_output_binding_name(block, op_idx, op, output)
+                .or_else(|| {
+                    self.loop_carried_passthrough_output_binding_name(block, op_idx, op, output)
+                })
+                .or_else(|| self.loop_head_phi_latch_binding_name(block, op_idx, output))
+        };
         if loop_carried_lhs_name.is_none()
             && merged_read_claim.is_none()
             && !snapshot_required
@@ -1747,9 +1761,13 @@ impl<'a> PreviewBuilder<'a> {
                 !this.cover_proves_existing_name_claim_interferes(bi, op_idx, output, name)
             })
         };
+        let register_web_variable = block_idx_for_rhs
+            .and_then(|block_idx| self.register_web_variable(block_idx, op_idx, output));
         let mut lhs_name_is_proven_loop_carried = false;
         let mut guarded_join_widen_to: Option<u32> = None;
-        let mut lhs_name = if let Some(name) = self
+        let mut lhs_name = if computes_dispatch_target {
+            self.bind_materialized_output_to_fresh_temp(op, output, expr_type(&rhs), false)
+        } else if let Some(name) = self
             .materialized_vns
             .get(&MaterializedVarnodeKey::new(output, op))
             .filter(|_| {
@@ -1785,6 +1803,12 @@ impl<'a> PreviewBuilder<'a> {
         } else if let Some(name) = merged_read_claim.filter(|n| name_claim_is_safe(self, n)) {
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
+        } else if let Some(name) = register_web_variable {
+            // Another value of this register's web took the name because the
+            // web is kept in one variable; so is this one.
+            self.bind_materialized_output_to_existing_name(op, output, &name, true);
+            lhs_name_is_proven_loop_carried = true;
+            name
         } else if let Some((name, widen_to)) = guarded_carried_name.filter(|(n, _)| {
             name_claim_is_safe(self, n)
                 || block_idx_for_rhs.is_some_and(|bi| {
@@ -1794,7 +1818,17 @@ impl<'a> PreviewBuilder<'a> {
             guarded_join_widen_to = widen_to;
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some(name) = loop_carried_lhs_name.filter(|n| name_claim_is_safe(self, n)) {
+        } else if let Some(name) = loop_carried_lhs_name.filter(|name| {
+            name_claim_is_safe(self, name)
+                || block_idx_for_rhs.is_some_and(|block_idx| {
+                    self.register_web_can_be_kept_in(block_idx, op_idx, output, name)
+                })
+        }) {
+            if !name_claim_is_safe(self, &name)
+                && let Some(block_idx) = block_idx_for_rhs
+            {
+                self.keep_register_web_in(block_idx, op_idx, output, &name);
+            }
             self.seed_loop_carried_binding_initializer_from_edge_zero(block, output, &name);
             self.bind_materialized_output_to_existing_name(
                 op,
@@ -1899,6 +1933,20 @@ impl<'a> PreviewBuilder<'a> {
             // entry-owned register in this block. Keep the ABI parameter as
             // the sequential carrier so the fall-through path retains the
             // incoming value when the guarded write is skipped.
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
+        } else if let Some(name) = self
+            .merge_sibling_cmov_entry_register_binding_name(block, op_idx, output)
+            .filter(|n| name_claim_is_safe(self, n))
+        {
+            // Sibling arm of a guarded cmov writing the same entry-owned
+            // register into the same merge block: share the parameter carrier
+            // so the post-merge read observes both arms.
             self.bind_materialized_output_to_existing_name(
                 op,
                 output,

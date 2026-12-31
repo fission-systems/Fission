@@ -13,7 +13,7 @@
 //! The same binding-to-high-variable lookup also projects definition/use
 //! instruction addresses into recovered-variable metadata without changing IR.
 use super::*;
-use fission_midend_core::ir::{SsaHighVariableId, SsaOpSite, SsaStorageKey};
+use fission_midend_core::ir::{SsaHighVariableId, SsaOpSite, SsaStorageKey, SsaValueId};
 
 /// One case where two different (interfering) `SsaHighVariable`s ended up
 /// sharing the same rendered PreHIR binding name.
@@ -58,6 +58,22 @@ fn high_variable_at_output(
     site: LoweringSite,
     key: &VarnodeKey,
 ) -> Option<SsaHighVariableId> {
+    high_variable_of(scalar_ssa, whole_value_at_output(scalar_ssa, site, key)?)
+}
+
+fn high_variable_of(scalar_ssa: &NirScalarSsa, value: SsaValueId) -> Option<SsaHighVariableId> {
+    scalar_ssa
+        .value_high_variables
+        .get(value.0 as usize)
+        .copied()
+}
+
+/// The value an op defines at `site` when it is the whole of `key`'s storage.
+pub(super) fn whole_value_at_output(
+    scalar_ssa: &NirScalarSsa,
+    site: LoweringSite,
+    key: &VarnodeKey,
+) -> Option<SsaValueId> {
     let op_site = SsaOpSite {
         block: u32::try_from(site.block_idx).ok()?,
         op: u32::try_from(site.op_idx).ok()?,
@@ -70,13 +86,7 @@ fn high_variable_at_output(
     let pieces = scalar_ssa.operation_outputs.get(&op_site)?;
     let piece = pieces.iter().find(|p| p.byte_offset == 0)?;
     let value = scalar_ssa.values.get(piece.value.0 as usize)?;
-    if value.storage != storage {
-        return None;
-    }
-    scalar_ssa
-        .value_high_variables
-        .get(piece.value.0 as usize)
-        .copied()
+    (value.storage == storage).then_some(piece.value)
 }
 
 /// Resolve the `SsaHighVariableId` for the phi output at `block_idx` whose
@@ -87,17 +97,26 @@ fn high_variable_at_block_entry(
     block_idx: u32,
     key: &VarnodeKey,
 ) -> Option<SsaHighVariableId> {
+    high_variable_of(
+        scalar_ssa,
+        value_at_block_entry(scalar_ssa, block_idx, key)?,
+    )
+}
+
+pub(super) fn value_at_block_entry(
+    scalar_ssa: &NirScalarSsa,
+    block_idx: u32,
+    key: &VarnodeKey,
+) -> Option<SsaValueId> {
     let storage = SsaStorageKey {
         space_id: key.space_id,
         offset: key.offset,
         size: key.size,
     };
     let phis = scalar_ssa.phis.get(&block_idx)?;
-    let phi = phis.iter().find(|p| p.storage == storage)?;
-    scalar_ssa
-        .value_high_variables
-        .get(phi.output.0 as usize)
-        .copied()
+    phis.iter()
+        .find(|phi| phi.storage == storage)
+        .map(|phi| phi.output)
 }
 
 fn high_variables_interfere(
@@ -208,7 +227,7 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         candidate: &str,
     ) -> bool {
-        self.cover_proves_claim_interferes_among(block_idx, op_idx, output, candidate, |_| true)
+        self.cover_proves_claim_interferes_among(block_idx, op_idx, output, candidate, |_, _| true)
     }
 
     /// `cover_proves_existing_name_claim_interferes`, counting only claims on
@@ -221,62 +240,98 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         candidate: &str,
     ) -> bool {
-        self.cover_proves_claim_interferes_among(block_idx, op_idx, output, candidate, |other| {
-            other.space_id != output.space_id
-                || other.offset >= output.offset + u64::from(output.size)
-                || output.offset >= other.offset + u64::from(other.size)
-        })
+        self.cover_proves_claim_interferes_among(
+            block_idx,
+            op_idx,
+            output,
+            candidate,
+            |_, claimed| {
+                self.scalar_ssa.value(claimed).is_some_and(|claimed| {
+                    let other = claimed.storage;
+                    other.space_id != output.space_id
+                        || other.offset >= output.offset + u64::from(output.size)
+                        || output.offset >= other.offset + u64::from(other.size)
+                })
+            },
+        )
     }
 
+    /// `cover_proves_existing_name_claim_interferes`, not counting claims by
+    /// values that stay in one variable with the value defined here
+    /// (`RegisterWebs`): a loop's seed, its updates and the writes a branch
+    /// skips are one variable, though the cover calls them interfering. A claim
+    /// by an unrelated use of the same register still counts.
+    pub(crate) fn cover_proves_claim_outside_register_web_interferes(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+        candidate: &str,
+    ) -> bool {
+        self.cover_proves_claim_interferes_among(
+            block_idx,
+            op_idx,
+            output,
+            candidate,
+            |defined, claimed| !self.register_webs().same_variable(defined, claimed),
+        )
+    }
+
+    /// The site of each operation by its address and sequence number. Built
+    /// from the p-code alone, so once per function rather than once per
+    /// definition whose candidate name is already claimed.
+    pub(super) fn sites_by_address(&self) -> &HashMap<(u64, u32), LoweringSite> {
+        self.addr_seq_index
+            .get_or_init(|| build_addr_seq_index(self.pcode))
+    }
+
+    /// The claims on `candidate` that interfere with the value defined at the
+    /// site, among those `counts` accepts: it is given that value and the one
+    /// the claim was made for.
     fn cover_proves_claim_interferes_among(
         &self,
         block_idx: usize,
         op_idx: usize,
         output: &Varnode,
         candidate: &str,
-        counts: impl Fn(&VarnodeKey) -> bool,
+        counts: impl Fn(SsaValueId, SsaValueId) -> bool,
     ) -> bool {
+        let ssa = &self.scalar_ssa;
         let site = LoweringSite { block_idx, op_idx };
-        let Some(high_a) =
-            high_variable_at_output(&self.scalar_ssa, site, &VarnodeKey::from(output))
+        let Some((defined, high_a)) = whole_value_at_output(ssa, site, &VarnodeKey::from(output))
+            .and_then(|value| Some((value, high_variable_of(ssa, value)?)))
         else {
             return false;
         };
+        let conflicts = |claimed: SsaValueId| {
+            counts(defined, claimed)
+                && high_variable_of(ssa, claimed).is_some_and(|high_b| {
+                    high_a != high_b && high_variables_interfere(ssa, high_a, high_b)
+                })
+        };
         for (key, name) in &self.materialized_vns {
-            if name != candidate || !counts(&key.varnode) {
+            if name != candidate {
                 continue;
             }
-            // Built from the p-code alone, so once per function rather than
-            // once per definition whose candidate name is already claimed.
-            let index = self
-                .addr_seq_index
-                .get_or_init(|| build_addr_seq_index(self.pcode));
-            let Some(&other_site) = index.get(&(key.def_addr, key.def_seq)) else {
+            let Some(&other_site) = self.sites_by_address().get(&(key.def_addr, key.def_seq))
+            else {
                 continue;
             };
             if other_site == site {
                 continue;
             }
-            let Some(high_b) = high_variable_at_output(&self.scalar_ssa, other_site, &key.varnode)
-            else {
-                continue;
-            };
-            if high_a != high_b && high_variables_interfere(&self.scalar_ssa, high_a, high_b) {
+            if whole_value_at_output(ssa, other_site, &key.varnode).is_some_and(&conflicts) {
                 return true;
             }
         }
         for ((other_block_idx, key), name) in &self.explicit_merge_bindings {
-            if name != candidate || !counts(key) {
+            if name != candidate {
                 continue;
             }
             let Ok(other_block_idx) = u32::try_from(*other_block_idx) else {
                 continue;
             };
-            let Some(high_b) = high_variable_at_block_entry(&self.scalar_ssa, other_block_idx, key)
-            else {
-                continue;
-            };
-            if high_a != high_b && high_variables_interfere(&self.scalar_ssa, high_a, high_b) {
+            if value_at_block_entry(ssa, other_block_idx, key).is_some_and(&conflicts) {
                 return true;
             }
         }

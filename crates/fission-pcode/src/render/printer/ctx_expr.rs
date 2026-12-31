@@ -192,9 +192,20 @@ pub(super) fn print_expr_prec_ctx(
     print_typed(expr, depth, ctx).into_at(parent_prec)
 }
 
-/// An expression tested against zero: an `if`, a loop test or a `switch`.
+/// An expression tested against zero: an `if` or a loop test.
 pub(super) fn print_tested_expr(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
     print_typed(expr, 0, ctx).for_value().into_at(0)
+}
+
+/// The quantity of a `switch`. It has to be an integer, whatever the value was
+/// recovered as; C refuses a pointer there, unlike in the other tests.
+pub(super) fn print_switch_quantity(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
+    if !ctx.operand_prints_as_pointer(expr) {
+        return print_tested_expr(expr, ctx);
+    }
+    let integer = ctx.pointer_integer_type();
+    let pointer = print_typed(expr, 0, ctx).for_value().into_at(110);
+    format!("({integer}){pointer}")
 }
 
 /// An address or a subscript: C extends it to pointer width by its own type.

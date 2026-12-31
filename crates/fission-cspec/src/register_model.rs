@@ -1135,10 +1135,45 @@ impl RegisterNamer {
             CallingConvention::Arm32 => ["r0", "r1"],
             _ => return Vec::new(),
         };
+        self.lifted_registers(&names)
+    }
+
+    /// The registers the kernel reads at the supervisor call `userop`: the
+    /// call number, then the arguments in order. Empty where the convention's
+    /// table is not modeled.
+    ///
+    /// `syscall` under System V takes the fourth argument in `r10`, because
+    /// the instruction itself overwrites `rcx`. `sysenter` and `int 0x80`
+    /// enter through the 32-bit table and are not this list.
+    pub fn supervisor_call_argument_registers(&self, userop: &str) -> Vec<Varnode> {
+        match (self.abi, userop) {
+            (CallingConvention::SystemVAmd64, "syscall") => {
+                self.lifted_registers(&["rax", "rdi", "rsi", "rdx", "r10", "r8", "r9"])
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The registers that no longer hold their value after the supervisor
+    /// call `userop`: the result, and the two `syscall` saves the return
+    /// address and the flags in. The kernel hands every other register back,
+    /// the arguments included, so the next call may reuse them.
+    pub fn supervisor_call_clobbered_registers(&self, userop: &str) -> Vec<Varnode> {
+        match (self.abi, userop) {
+            (CallingConvention::SystemVAmd64, "syscall") => {
+                self.lifted_registers(&["rax", "rcx", "r11"])
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The full-width registers called `names`, in the register space a lift
+    /// numbers them in; empty unless the register map has every one.
+    fn lifted_registers(&self, names: &[&str]) -> Vec<Varnode> {
         let Some(map) = self.sla_map.as_ref() else {
             return Vec::new();
         };
-        let mut out = Vec::with_capacity(2);
+        let mut out = Vec::with_capacity(names.len());
         for name in names {
             let Some((&(offset, size), _)) = map.iter().find(|((_, size), candidate)| {
                 *size == self.pointer_size && candidate.eq_ignore_ascii_case(name)
@@ -2405,6 +2440,45 @@ mod preparation_cache_tests {
         };
         assert_eq!(namer.hw_name(&single).as_deref(), Some("f0"));
         assert!(namer.is_float_return_register(&single));
+    }
+
+    #[test]
+    fn supervisor_call_registers_are_the_kernels_table() {
+        let named = |convention, userop: &str| {
+            let mut options = crate::NirRenderOptions {
+                calling_convention: convention,
+                format: "ELF64".to_string(),
+                is_64bit: true,
+                pointer_size: 8,
+                ..Default::default()
+            };
+            crate::test_maps::sync_preview_cspec(&mut options);
+            let namer = RegisterNamer::from_options(&options);
+            [
+                namer.supervisor_call_argument_registers(userop),
+                namer.supervisor_call_clobbered_registers(userop),
+            ]
+            .map(|registers| {
+                registers
+                    .iter()
+                    .filter_map(|register| namer.hw_name(register))
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        };
+        assert_eq!(
+            named(CallingConvention::SystemVAmd64, "syscall"),
+            ["rax rdi rsi rdx r10 r8 r9", "rax rcx r11"]
+        );
+        for (convention, userop) in [
+            (CallingConvention::SystemVAmd64, "sysenter"),
+            (CallingConvention::SystemVAmd64, "swi"),
+            (CallingConvention::WindowsX64, "syscall"),
+            (CallingConvention::AArch64, "syscall"),
+        ] {
+            assert_eq!(named(convention, userop), ["", ""], "{convention:?}");
+        }
     }
 
     #[test]

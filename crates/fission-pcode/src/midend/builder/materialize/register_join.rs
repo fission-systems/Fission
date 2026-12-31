@@ -103,11 +103,206 @@ impl<'a> PreviewBuilder<'a> {
                 .explicit_merge_bindings
                 .get(&(merge_block, VarnodeKey::from(output)))
                 .cloned()
-                .or_else(|| self.dominating_register_write_name(block_idx, op_idx, output)),
+                .or_else(|| self.dominating_register_write_name(block_idx, op_idx, output))
+                .or_else(|| {
+                    let name = self.merged_register_read_name(merge_block, output)?;
+                    // The register's own name is a local's from here on. The
+                    // parameter it carried on entry is still declared: without
+                    // it the ones after it would move down one register.
+                    self.register_param_for_write(output);
+                    // The writes lowered after this one feed the same reads.
+                    if self.register_web_can_be_kept_in(block_idx, op_idx, output, &name) {
+                        self.keep_register_web_in(block_idx, op_idx, output, &name);
+                    }
+                    Some(name)
+                }),
             ReachingRegisterCarrier::DominatingWrite => {
                 self.dominating_register_write_name(block_idx, op_idx, output)
             }
         }
+    }
+
+    /// When this unconditional write to an entry-owned register flows directly
+    /// into a multi-predecessor merge block whose sibling predecessor updates
+    /// the same register via a guarded same-block cmov (bound to its entry
+    /// parameter carrier), reuse that same parameter carrier here so the merge
+    /// block observes this arm's write instead of dropping it.
+    pub(super) fn merge_sibling_cmov_entry_register_binding_name(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<String> {
+        if output.is_constant || !is_register_space_id(output.space_id) {
+            return None;
+        }
+        if !self
+            .register_namer()
+            .register_name_with_param_owned(output.offset, output.size)
+            .is_some_and(|(_, index)| index.is_some())
+        {
+            return None;
+        }
+        let block_idx = self.lowering_block_index(block);
+        let term_idx = self
+            .block_terminator_index(block)
+            .unwrap_or(block.ops.len());
+        if self.last_alias_def_in_block(block, term_idx, output) != Some(op_idx) {
+            return None;
+        }
+        if !matches!(
+            self.register_value_reaching_block_entry(block_idx, output),
+            Some(ReachingRegisterCarrier::Entry)
+        ) {
+            return None;
+        }
+        let succs = self.heritage_successors.get(block_idx)?;
+        if succs.len() != 1 {
+            return None;
+        }
+        let merge_idx = succs[0];
+        let preds = self.predecessors.get(merge_idx)?;
+        if preds.len() < 2 {
+            return None;
+        }
+        let has_cmov_entry_sibling = preds.iter().copied().any(|pred_idx| {
+            if pred_idx == block_idx {
+                return false;
+            }
+            let Some(pred_block) = self.pcode.blocks.get(pred_idx) else {
+                return false;
+            };
+            let pred_term = self
+                .block_terminator_index(pred_block)
+                .unwrap_or(pred_block.ops.len());
+            let Some(def_idx) = self.last_alias_def_in_block(pred_block, pred_term, output) else {
+                return false;
+            };
+            if !self.op_is_inside_same_block_forward_cmov_body(pred_block, def_idx) {
+                return false;
+            }
+            let Some(pred_out) = pred_block.ops[def_idx].output.as_ref() else {
+                return false;
+            };
+            if pred_out.offset != output.offset || pred_out.size != output.size {
+                return false;
+            }
+            // No earlier write to `output` in the sibling: its cmov carrier
+            // is the same entry parameter.
+            !pred_block.ops[..def_idx].iter().any(|prior_op| {
+                prior_op
+                    .output
+                    .as_ref()
+                    .is_some_and(|prior_out| self.varnode_aliases_value(prior_out, output))
+            }) && matches!(
+                self.register_value_reaching_block_entry(pred_idx, output),
+                Some(ReachingRegisterCarrier::Entry)
+            )
+        });
+        if !has_cmov_entry_sibling {
+            return None;
+        }
+        self.register_param_for_write(output)
+    }
+
+    /// The parameter variable the write at `def_idx` shares with a guarded
+    /// write in a sibling of its block
+    /// (`merge_sibling_cmov_entry_register_binding_name`), for a read at their
+    /// merge. The statement has updated the parameter by then, so the read is
+    /// the variable; expanding the write again would apply `c -= a` twice.
+    ///
+    /// The merge can be lowered before the write. The write is then given the
+    /// name here, which its statement takes.
+    pub(in crate::midend::builder) fn entry_carrier_shared_at_merge(
+        &mut self,
+        block_idx: usize,
+        def_idx: usize,
+    ) -> Option<String> {
+        let pcode = self.pcode;
+        let block = pcode.blocks.get(block_idx)?;
+        let op = block.ops.get(def_idx)?;
+        let output = op.output.as_ref()?;
+        // Only a write some read takes through the merge is sure to keep its
+        // statement.
+        if !self.output_is_read_by_phi(Some(block_idx), def_idx)
+            || self.ssa_emitted_definition(block_idx, def_idx).is_some()
+        {
+            return None;
+        }
+        let carrier =
+            self.merge_sibling_cmov_entry_register_binding_name(block, def_idx, output)?;
+        let key = MaterializedVarnodeKey::new(output, op);
+        if let Some(name) = self.materialized_vns.get(&key) {
+            return (*name == carrier).then_some(carrier);
+        }
+        if self
+            .merged_read_name_claims
+            .get(&key)
+            .is_some_and(|claimed| *claimed != carrier)
+            || self
+                .cover_proves_existing_name_claim_interferes(block_idx, def_idx, output, &carrier)
+        {
+            return None;
+        }
+        self.bind_materialized_output_to_existing_name(op, output, &carrier, true);
+        self.early_named_definitions.insert(key);
+        Some(carrier)
+    }
+
+    /// The variables `expr` reads.
+    pub(in crate::midend::builder) fn variables_read_by(expr: &PreHirExpr) -> HashSet<String> {
+        let mut read = HashSet::default();
+        Self::collect_var_names_in_expr(expr, &mut read);
+        read
+    }
+
+    /// Those of `variables` that are parameters. Guarded writes and the arms
+    /// beside them update a parameter in place, so its variable still holds the
+    /// register at the merge; no other variable is known to.
+    pub(in crate::midend::builder) fn parameters_among(
+        &self,
+        mut variables: HashSet<String>,
+    ) -> HashSet<String> {
+        variables.retain(|name| self.params.values().any(|param| param.name == *name));
+        variables
+    }
+
+    /// Whether a write in `span` of the block assigns one of `variables`. A
+    /// write not lowered yet counts when it is known to update a parameter in
+    /// place: under a guard, or as the other arm of one
+    /// (`entry_carrier_shared_at_merge`).
+    pub(in crate::midend::builder) fn assigns_one_of(
+        &mut self,
+        block_idx: usize,
+        span: std::ops::Range<usize>,
+        variables: &HashSet<String>,
+    ) -> bool {
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(block_idx) else {
+            return false;
+        };
+        (span.start..span.end.min(block.ops.len())).any(|op_idx| {
+            let op = &block.ops[op_idx];
+            let Some(output) = op.output.as_ref() else {
+                return false;
+            };
+            if let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(output, op))
+            {
+                return variables.contains(name);
+            }
+            let updates_parameter = self
+                .register_namer()
+                .register_name_with_param_owned(output.offset, output.size)
+                .is_some_and(|(name, index)| index.is_some() && variables.contains(&name))
+                && is_register_space_id(output.space_id);
+            updates_parameter
+                && (self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+                    || self
+                        .entry_carrier_shared_at_merge(block_idx, op_idx)
+                        .is_some_and(|carrier| variables.contains(&carrier)))
+        })
     }
 
     /// The materialized name of the nearest write of `output` that dominates
@@ -1087,7 +1282,29 @@ impl<'a> PreviewBuilder<'a> {
         {
             return self.sla_hw_name(output.offset, 4).map(|name| (name, 4));
         }
-        if live_register_loop_carried {
+        let safe_non_loop_register_copy_join = live_register_join
+            && !live_register_loop_carried
+            && op.opcode == PcodeOpcode::Copy
+            && matches!(rhs, PreHirExpr::Var(_))
+            && output.size == self.options.pointer_size
+            && !self.register_namer().is_primary_return_register(output)
+            && !self
+                .abi_state()
+                .param_slot_for_varnode(output)
+                .is_some_and(|slot| slot < self.named_entry_param_arity())
+            && !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+            && !self.previous_value_computed_again_after(
+                LoweringSite {
+                    block_idx: definition_block_idx,
+                    op_idx,
+                },
+                output,
+            )
+            && !self
+                .dom_tree
+                .dominates(definition_block_idx, merge_block_idx)
+            && !self.block_can_reach(merge_block_idx, definition_block_idx, merge_block_idx);
+        if live_register_loop_carried || safe_non_loop_register_copy_join {
             // A missing loop-header incoming value can be the ABI-owned entry
             // state rather than an unowned scratch register. When entry-use
             // inference has already proved this slot is a formal parameter,
@@ -1096,7 +1313,8 @@ impl<'a> PreviewBuilder<'a> {
             // use their hardware identity below; prior-definition cases are
             // likewise handled by the existing loop-carrier proof before this
             // missing-merge fallback.
-            if let Some(param_index) = self.abi_state().param_slot_for_varnode(output)
+            if live_register_loop_carried
+                && let Some(param_index) = self.abi_state().param_slot_for_varnode(output)
                 && param_index < self.named_entry_param_arity()
             {
                 let name = self.abi_state().param_name(param_index);

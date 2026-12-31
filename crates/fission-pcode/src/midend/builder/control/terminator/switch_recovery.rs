@@ -42,6 +42,36 @@ impl<'a> PreviewBuilder<'a> {
         targets.contains(&fallthrough).then_some(fallthrough)
     }
 
+    /// The terminator of `idx`, for a guard probe that reads conditionals only.
+    ///
+    /// Only a block that ends in a conditional branch lowers to a `Cond`. Any
+    /// other block is still lowered the first time, because lowering it records
+    /// bindings and type evidence that the output reflects, but not again: a
+    /// dispatch probes its own predecessors in turn and its result is not
+    /// always cached, so a chain of dispatches was lowered a number of times
+    /// exponential in its length.
+    fn lower_guard_terminator(&mut self, idx: usize) -> Option<LoweredTerminator> {
+        if !self.terminator_cache.contains_key(&idx)
+            && !self.ends_in_conditional_branch(idx)
+            && !self.dispatch.lowered_guards.insert(idx)
+        {
+            return None;
+        }
+        self.lower_block_terminator(idx).ok()
+    }
+
+    fn ends_in_conditional_branch(&self, idx: usize) -> bool {
+        let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(idx)) else {
+            return false;
+        };
+        self.block_terminator_index(block)
+            .and_then(|term| block.ops.get(term))
+            .is_some_and(|op| {
+                matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                    && op.inputs.len() >= 2
+            })
+    }
+
     /// The one block every guarding conditional sends the selector to
     /// instead of the dispatch block `idx`, if there is exactly one.
     ///
@@ -72,7 +102,7 @@ impl<'a> PreviewBuilder<'a> {
                 true_target,
                 false_target,
                 ..
-            } = self.lower_block_terminator(pred_idx).ok()?
+            } = self.lower_guard_terminator(pred_idx)?
             else {
                 return None;
             };
@@ -515,8 +545,43 @@ impl<'a> PreviewBuilder<'a> {
             } else {
                 ByteOrder::Little
             };
+            let callee_saved_ranges = if self.options.cspec_unaffected_offsets.is_empty() {
+                Vec::new()
+            } else {
+                let mut reg_spaces: Vec<u64> = Vec::new();
+                for op in self.pcode.blocks.iter().flat_map(|b| &b.ops) {
+                    for vn in op.output.iter().chain(&op.inputs) {
+                        if !vn.is_constant
+                            && fission_pcode_ir::space::is_register_space_id(vn.space_id)
+                            && !reg_spaces.contains(&vn.space_id)
+                        {
+                            reg_spaces.push(vn.space_id);
+                        }
+                    }
+                }
+                let word = self.options.pointer_size.max(1);
+                let mut ranges = Vec::new();
+                for &offset in &self.options.cspec_unaffected_offsets {
+                    let size = self
+                        .options
+                        .sla_register_map
+                        .as_ref()
+                        .and_then(|map| {
+                            map.keys()
+                                .filter(|&&(off, _)| off == offset)
+                                .map(|&(_, sz)| sz)
+                                .max()
+                        })
+                        .unwrap_or(word);
+                    for &space_id in &reg_spaces {
+                        ranges.push((space_id, offset, size));
+                    }
+                }
+                ranges
+            };
             let facts = ConditionalConstantAnalysis::new(ConditionalConstConfig {
                 byte_order,
+                callee_saved_ranges,
                 ..ConditionalConstConfig::default()
             })
             .analyze(self.pcode);
@@ -667,7 +732,21 @@ impl<'a> PreviewBuilder<'a> {
             return lower_at_use(self, visiting);
         };
         let def = block.ops[def_idx].clone();
-        // A partial write of the storage read here is not an expression of it.
+        // The register read here may be the low part of a wider one that was
+        // written by extending it: x86-64 `mov eax, [table + idx*4]` writes
+        // `rax`, and the `cdqe` after it reads `eax`. The value is the one
+        // extended.
+        if let Some(extended) = extended_low_part(&def, vn, self.options.is_big_endian) {
+            return self.rebuild_dispatch_value(
+                pcode_idx,
+                def_idx,
+                extended,
+                entry_constants,
+                visiting,
+                depth + 1,
+            );
+        }
+        // Any other partial write of the storage is not an expression of it.
         if def.output.as_ref() != Some(vn) {
             return lower_at_use(self, visiting);
         }
@@ -1809,7 +1888,7 @@ impl<'a> PreviewBuilder<'a> {
                 true_target,
                 false_target,
                 ..
-            } = self.lower_block_terminator(pred_idx).ok()?
+            } = self.lower_guard_terminator(pred_idx)?
             else {
                 return None;
             };
@@ -2251,6 +2330,28 @@ fn combine_and_bounds(lhs: Option<u64>, rhs: Option<u64>, conjunction: bool) -> 
             _ => None,
         }
     }
+}
+
+/// The operand of the extension `def`, when `read` is the part of its output
+/// that holds the operand as it was.
+fn extended_low_part<'op>(
+    def: &'op PcodeOp,
+    read: &Varnode,
+    is_big_endian: bool,
+) -> Option<&'op Varnode> {
+    if !matches!(def.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt) {
+        return None;
+    }
+    let ([operand], Some(output)) = (def.inputs.as_slice(), def.output.as_ref()) else {
+        return None;
+    };
+    let above = u64::from(output.size.checked_sub(read.size)?);
+    let low_part = output.offset + if is_big_endian { above } else { 0 };
+    (above > 0
+        && operand.size == read.size
+        && output.space_id == read.space_id
+        && read.offset == low_part)
+        .then_some(operand)
 }
 
 /// Whether two varnodes share a byte of storage.

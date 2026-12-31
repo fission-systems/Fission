@@ -178,7 +178,7 @@ fn instruction_at(ops: &[PcodeOp], at: usize) -> (&[PcodeOp], &[PcodeOp]) {
     (&ops[start..end], &ops[..start])
 }
 
-fn overlaps(a: &Varnode, b: &Varnode) -> bool {
+pub(in crate::midend::builder) fn overlaps(a: &Varnode, b: &Varnode) -> bool {
     // `register` is named in the ABI's register space and lifted ops in
     // Sleigh's, so two registers are compared by their offsets alone.
     let same_space = |a: &Varnode, b: &Varnode| {
@@ -238,7 +238,7 @@ fn defining_op(ops: &[PcodeOp], at: usize) -> &PcodeOp {
     def
 }
 
-fn is_argument_definition(ops: &[PcodeOp], at: usize) -> bool {
+pub(in crate::midend::builder) fn is_argument_definition(ops: &[PcodeOp], at: usize) -> bool {
     // A copy, a load or address arithmetic puts an argument there. A user
     // operation's result, or what a multiply or divide leaves behind, may sit
     // in the register for no call at all.

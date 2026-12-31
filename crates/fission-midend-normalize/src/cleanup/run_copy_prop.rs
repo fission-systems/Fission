@@ -33,6 +33,7 @@
 //! single-read temps that a first pass could not see.
 use crate::analysis::defuse::collect_expr_vars;
 use crate::cleanup::expr_reads_memory;
+use crate::memory::{AliasAnalysisContext, MemoryAddressSpace};
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 
@@ -67,6 +68,7 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         .collect();
 
     let addr_taken = crate::analysis::exposure::exposed_locals(func);
+    let globals = Globals::named_in(func);
     let types: HashMap<String, NirType> = func
         .params
         .iter()
@@ -83,6 +85,7 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
             &scratch,
             &foldable,
             &addr_taken,
+            globals.as_ref(),
             &reads,
             &types,
             &mut changed,
@@ -107,6 +110,47 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         });
     }
     any
+}
+
+/// The globals a function names. A read of one is spelled like a read of a
+/// local, but it is a load: `x = g; *p = v; return x;` returns what `g` held
+/// before a store that may have been to `g`.
+struct Globals {
+    names: HashSet<String>,
+    accesses: AliasAnalysisContext,
+}
+
+impl Globals {
+    /// `None` when `func` names no global.
+    fn named_in(func: &PreHirFunction) -> Option<Self> {
+        let names: HashSet<String> = crate::pipeline::storage_named_in(&func.body)
+            .into_iter()
+            .collect();
+        (!names.is_empty()).then(|| Self {
+            names,
+            accesses: AliasAnalysisContext::for_function(func),
+        })
+    }
+
+    /// Whether `stmt` stores through a pointer, other than into the frame.
+    fn may_be_written_by(&self, stmt: &PreHirStmt) -> bool {
+        let PreHirStmt::Assign { lhs, .. } = stmt else {
+            return false;
+        };
+        let access = match lhs {
+            PreHirLValue::Var(_) => return false,
+            PreHirLValue::Deref { ptr, ty } => self.accesses.describe_deref(ptr, ty),
+            PreHirLValue::Index {
+                base,
+                index,
+                elem_ty,
+            } => self.accesses.describe_index_access(base, index, elem_ty),
+            PreHirLValue::FieldAccess {
+                base, offset, ty, ..
+            } => self.accesses.describe_field_access(base, *offset, ty),
+        };
+        access.address_space != MemoryAddressSpace::StackFrame
+    }
 }
 
 /// Whole-function rvalue read counts. A fold needs the *global* count: a temp
@@ -908,6 +952,7 @@ fn run(
     scratch: &HashSet<String>,
     foldable: &HashSet<String>,
     addr_taken: &HashSet<String>,
+    globals: Option<&Globals>,
     reads: &HashMap<String, usize>,
     types: &HashMap<String, NirType>,
     changed: &mut bool,
@@ -925,6 +970,7 @@ fn run(
                     scratch,
                     foldable,
                     addr_taken,
+                    globals,
                     reads,
                     types,
                     changed,
@@ -934,6 +980,7 @@ fn run(
                     scratch,
                     foldable,
                     addr_taken,
+                    globals,
                     reads,
                     types,
                     changed,
@@ -948,6 +995,7 @@ fn run(
                     scratch,
                     foldable,
                     addr_taken,
+                    globals,
                     reads,
                     types,
                     changed,
@@ -960,6 +1008,7 @@ fn run(
                         scratch,
                         foldable,
                         addr_taken,
+                        globals,
                         reads,
                         types,
                         changed,
@@ -970,6 +1019,7 @@ fn run(
                     scratch,
                     foldable,
                     addr_taken,
+                    globals,
                     reads,
                     types,
                     changed,
@@ -1031,6 +1081,7 @@ fn run(
         let mut written = HashSet::default();
         writes_of(&stmts[i], &mut written);
         let writes_mem = stmt_writes_memory(&stmts[i]);
+        let written_globals = globals.filter(|globals| globals.may_be_written_by(&stmts[i]));
         if !written.is_empty() || writes_mem {
             map.retain(|dst, src| {
                 if written.contains(dst) {
@@ -1039,6 +1090,11 @@ fn run(
                 let mut names = HashSet::default();
                 collect_expr_vars(src, &mut names);
                 if !names.is_disjoint(&written) {
+                    return false;
+                }
+                if written_globals.is_some_and(|globals| {
+                    globals.names.contains(dst) || !names.is_disjoint(&globals.names)
+                }) {
                     return false;
                 }
                 if writes_mem {
@@ -2200,6 +2256,50 @@ mod tests {
             "memory load must not fold past intervening store: {}",
             render(&f)
         );
+    }
+
+    /// `x = g; *to = 1; y = x;`: a pointer from elsewhere may point at the
+    /// global `g`, so `y` gets what `g` held before the store. The frame holds
+    /// no global, and nothing reaches a local whose address was not taken.
+    #[test]
+    fn a_store_through_a_pointer_ends_an_alias_of_a_global() {
+        let frame = || PreHirExpr::AddressOfLocal("slot".into());
+        for (g_is_global, to, reader) in [
+            (true, var("p"), "xVar1"),
+            (true, frame(), "g"),
+            (false, var("p"), "g"),
+        ] {
+            let mut f = func(
+                vec![
+                    temp("xVar1"),
+                    local("p"),
+                    local("slot"),
+                    local("g"),
+                    local("y"),
+                ],
+                vec![
+                    set("xVar1", var("g")),
+                    PreHirStmt::Assign {
+                        origin: Default::default(),
+                        lhs: PreHirLValue::Deref {
+                            ptr: Box::new(to.clone()),
+                            ty: ty(),
+                        },
+                        rhs: k(1),
+                    },
+                    set("y", var("xVar1")),
+                ],
+            );
+            crate::pipeline::with_storage_context(g_is_global, false, || {
+                propagate_copies_in_runs(&mut f)
+            });
+            assert_eq!(
+                f.body.last(),
+                Some(&set("y", var(reader))),
+                "g_is_global={g_is_global}, to={to:?}: {}",
+                render(&f)
+            );
+        }
     }
 
     #[test]

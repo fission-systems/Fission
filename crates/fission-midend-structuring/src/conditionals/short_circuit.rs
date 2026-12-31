@@ -46,15 +46,13 @@ struct FirstShortCircuitBlock {
 fn prepare_first_short_circuit_block(
     host: &mut impl StructuringHost,
     idx: usize,
-    reject_bumps: usize,
+    _reject_bumps: usize,
 ) -> Result<Option<FirstShortCircuitBlock>, MlilPreviewError> {
+    // The entry block's own statements always run unconditionally before
+    // `cond` and are emitted verbatim in front of the folded `if` by
+    // `wrap_first_prefix`. Only subsequent chain blocks run conditionally and
+    // must be restricted to pure prefix expressions.
     let prefix = host.lower_block_stmts(idx)?;
-    if !prefix.iter().all(is_trivial_structuring_stmt) {
-        for _ in 0..reject_bumps {
-            host.bump_condition_fold_rejected_side_effect();
-        }
-        return Ok(None);
-    }
     let LoweredTerminator::Cond {
         cond,
         true_target,
@@ -104,19 +102,24 @@ pub fn try_lower_short_circuit_if(
     host: &mut impl StructuringHost,
     idx: usize,
 ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
-    let Some(first) = prepare_first_short_circuit_block(host, idx, 3)? else {
-        return Ok(None);
-    };
-    if let Some(lowered) = try_lower_short_circuit_or_with_first(host, idx, first)? {
-        return Ok(Some(lowered));
-    }
-    if let Some(lowered) = try_lower_short_circuit_and_else(host, idx)? {
-        return Ok(Some(lowered));
-    }
-    if let Some(lowered) = try_lower_short_circuit_and(host, idx)? {
-        return Ok(Some(lowered));
-    }
-    Ok(None)
+    // Speculative short-circuit probes call `lower_block_stmts` /
+    // `lower_block_terminator` on successor blocks; isolate them so a declined
+    // chain cannot perturb the host's materialization or merge state.
+    host.lower_isolated(|isolated| {
+        let Some(first) = prepare_first_short_circuit_block(isolated, idx, 3)? else {
+            return Ok(None);
+        };
+        if let Some(lowered) = try_lower_short_circuit_or_with_first(isolated, idx, first)? {
+            return Ok(Some(lowered));
+        }
+        if let Some(lowered) = try_lower_short_circuit_and_else(isolated, idx)? {
+            return Ok(Some(lowered));
+        }
+        if let Some(lowered) = try_lower_short_circuit_and(isolated, idx)? {
+            return Ok(Some(lowered));
+        }
+        Ok(None)
+    })
 }
 
 /// Chain of `if (!c0) goto join; if (!c1) goto join; ... body` → `if (c0 && c1 && ...) body`.
@@ -135,10 +138,6 @@ pub fn try_lower_short_circuit_and(
         let cond_prefix = host.lower_block_stmts(current_idx)?;
         let mut chain_prefix: Vec<PreHirStmt> = Vec::new();
         if current_idx == idx {
-            if !cond_prefix.iter().all(is_trivial_structuring_stmt) {
-                host.bump_condition_fold_rejected_side_effect();
-                return Ok(None);
-            }
             first_prefix = cond_prefix;
         } else if !cond_prefix.is_empty() {
             // Not automatically fatal: statements that only define this
@@ -196,6 +195,9 @@ pub fn try_lower_short_circuit_and(
             continue;
         }
 
+        if conds.len() < 2 {
+            return Ok(None);
+        }
         let Some(join_idx) = join_idx else {
             return Ok(None);
         };
@@ -205,9 +207,6 @@ pub fn try_lower_short_circuit_and(
         else {
             return Ok(None);
         };
-        if conds.len() < 2 {
-            return Ok(None);
-        }
 
         host.bump_condition_fold_and(conds.len() - 1);
 
@@ -238,10 +237,6 @@ pub fn try_lower_short_circuit_and_else(
         let cond_prefix = host.lower_block_stmts(current_idx)?;
         let mut chain_prefix: Vec<PreHirStmt> = Vec::new();
         if current_idx == idx {
-            if !cond_prefix.iter().all(is_trivial_structuring_stmt) {
-                host.bump_condition_fold_rejected_side_effect();
-                return Ok(None);
-            }
             first_prefix = cond_prefix;
         } else if !cond_prefix.is_empty() {
             if !cond_prefix.iter().all(is_trivial_structuring_stmt) {
@@ -295,6 +290,9 @@ pub fn try_lower_short_circuit_and_else(
             continue;
         }
 
+        if conds.len() < 2 {
+            return Ok(None);
+        }
         let Some(else_idx) = else_idx else {
             return Ok(None);
         };
@@ -310,9 +308,6 @@ pub fn try_lower_short_circuit_and_else(
         let Some((else_body, else_skip)) = host.lower_linear_body(else_idx, exit)? else {
             return Ok(None);
         };
-        if conds.len() < 2 {
-            return Ok(None);
-        }
         let skip_to = match exit {
             LinearExit::Join(join_idx) => join_idx,
             LinearExit::Return | LinearExit::End => then_skip.max(else_skip),
@@ -352,13 +347,27 @@ fn try_lower_short_circuit_or_with_first(
     let mut next_idx = first.next_idx;
     let mut conds = vec![first.cond];
     loop {
+        let next_term = host.lower_block_terminator(next_idx)?;
+        // Never speculatively run `lower_linear_body` over an unresolved
+        // indirect branch or switch block: re-lowering it can perturb cached
+        // switch recovery state in the host, and it is not a short-circuit arm.
+        if matches!(
+            next_term,
+            LoweredTerminator::Unsupported { .. } | LoweredTerminator::Switch { .. }
+        ) {
+            return Ok(None);
+        }
         let is_conditional_chain = matches!(
-            host.lower_block_terminator(next_idx)?,
+            &next_term,
             LoweredTerminator::Cond { true_target, .. }
-                if host.find_block_index_by_address(true_target) == Some(body_idx)
+                if host.find_block_index_by_address(*true_target) == Some(body_idx)
         );
         if !is_conditional_chain {
-            let false_entry_idx = next_idx;
+            let Some(false_entry_idx) =
+                finish_or_test(host, next_term, body_idx, next_idx, &mut conds)?
+            else {
+                return Ok(None);
+            };
             if conds.len() == 1
                 && let Some(LinearExit::Join(join_idx)) = host.linear_exit(body_idx)?
                 && join_idx > idx
@@ -391,8 +400,22 @@ fn try_lower_short_circuit_or_with_first(
 
                 return Ok(Some(wrap_first_prefix(first.prefix, stmt, skip_to)));
             }
-            let Some(exit) = shared_forward_linear_exit(host, idx, body_idx, false_entry_idx)?
-            else {
+            // Only the `or_single_guarded_body` shape above handles a single
+            // condition (`conds.len() == 1`); otherwise there is no short-circuit
+            // chain here, so defer directly to `try_lower_if_else` / `try_lower_if`
+            // without speculatively re-lowering the non-conditional arm.
+            if conds.len() < 2 {
+                return Ok(None);
+            }
+            let exit = if let Some(LinearExit::Join(join_idx)) = host.linear_exit(body_idx)?
+                && join_idx == false_entry_idx
+            {
+                LinearExit::Join(join_idx)
+            } else if let Some(exit) =
+                shared_forward_linear_exit(host, idx, body_idx, false_entry_idx)?
+            {
+                exit
+            } else {
                 return Ok(None);
             };
             log_short_circuit_cache(host, diag, "or", false_entry_idx, exit);
@@ -400,9 +423,6 @@ fn try_lower_short_circuit_or_with_first(
             else {
                 return Ok(None);
             };
-            if !false_body.is_empty() {
-                return Ok(None);
-            }
             log_short_circuit_cache(host, diag, "or", body_idx, exit);
             let Some((then_body, then_skip)) = host.lower_linear_body(body_idx, exit)? else {
                 return Ok(None);
@@ -417,7 +437,7 @@ fn try_lower_short_circuit_or_with_first(
                 origin,
                 cond: simplify_logical_expr(fold_logical_chain(conds, PreHirBinaryOp::LogicalOr)),
                 then_body,
-                else_body: std::rc::Rc::new(Vec::new()),
+                else_body: false_body,
             };
 
             return Ok(Some(wrap_first_prefix(first.prefix, stmt, skip_to)));
@@ -431,7 +451,7 @@ fn try_lower_short_circuit_or_with_first(
 
         let LoweredTerminator::Cond {
             cond, false_target, ..
-        } = host.lower_block_terminator(next_idx)?
+        } = next_term
         else {
             return Ok(None);
         };
@@ -1268,4 +1288,202 @@ mod tests {
             "must reject or fold when body reads t"
         );
     }
+
+    #[test]
+    fn short_circuit_or_preserves_entry_store_folds_inverted_tail_and_skips_unsupported() {
+        // Entry block has a Deref store (always runs before cond0), then:
+        // block 0: if (a) goto body(2); else fallthrough block 1
+        // block 1: if (b) goto join(3); else fallthrough body(2)
+        // block 2: out = 1; fallthrough join(3)
+        // block 3: return;
+        let entry_store = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Deref {
+                ptr: Box::new(var("dst")),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+            rhs: PreHirExpr::Const(
+                9,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            ),
+        };
+        let mut inverted = MockShortCircuitHost::new(
+            vec![0x1000, 0x1010, 0x1020, 0x1030],
+            vec![vec![2, 1], vec![3, 2], vec![3], vec![]],
+            vec![
+                vec![entry_store.clone()],
+                Vec::new(),
+                vec![assign_var("out", PreHirExpr::Const(1, NirType::Bool))],
+                Vec::new(),
+            ],
+            vec![
+                LoweredTerminator::Cond {
+                    origin: Default::default(),
+                    cond: nz(var("a")),
+                    true_target: 0x1020,
+                    false_target: Some(0x1010),
+                },
+                LoweredTerminator::Cond {
+                    origin: Default::default(),
+                    cond: nz(var("b")),
+                    true_target: 0x1030,
+                    false_target: Some(0x1020),
+                },
+                LoweredTerminator::Fallthrough(Some(0x1030)),
+                LoweredTerminator::Return(None, Default::default()),
+            ],
+            std::collections::BTreeMap::from([((2, 3), LinearExit::Join(3))]),
+        );
+        let (stmt, skip_to) = try_lower_short_circuit_or(&mut inverted, 0)
+            .unwrap()
+            .expect("should fold inverted-tail OR with entry store");
+        assert_eq!(skip_to, 3);
+        let PreHirStmt::Block(stmts) = stmt else {
+            panic!("expected entry store wrapped ahead of if, got {stmt:?}");
+        };
+        assert_eq!(stmts[0], entry_store);
+        assert!(matches!(
+            &stmts[1],
+            PreHirStmt::If {
+                cond: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::LogicalOr,
+                    ..
+                },
+                else_body,
+                ..
+            } if else_body.is_empty()
+        ));
+
+        // Non-empty else arm on a 2-condition OR chain is kept intact.
+        let mut with_else = MockShortCircuitHost::new(
+            vec![0x1000, 0x1010, 0x1020, 0x1030, 0x1040],
+            vec![vec![3, 1], vec![3, 2], vec![4], vec![4], vec![]],
+            vec![
+                Vec::new(),
+                Vec::new(),
+                vec![assign_var("fallback", PreHirExpr::Const(0, NirType::Bool))],
+                vec![assign_var("ok", PreHirExpr::Const(1, NirType::Bool))],
+                Vec::new(),
+            ],
+            vec![
+                LoweredTerminator::Cond {
+                    origin: Default::default(),
+                    cond: nz(var("a")),
+                    true_target: 0x1030,
+                    false_target: Some(0x1010),
+                },
+                LoweredTerminator::Cond {
+                    origin: Default::default(),
+                    cond: nz(var("b")),
+                    true_target: 0x1030,
+                    false_target: Some(0x1020),
+                },
+                LoweredTerminator::Fallthrough(Some(0x1040)),
+                LoweredTerminator::Goto(0x1040),
+                LoweredTerminator::Return(None, Default::default()),
+            ],
+            std::collections::BTreeMap::from([((3, 2), LinearExit::Join(4))]),
+        );
+        let (else_stmt, _) = try_lower_short_circuit_or(&mut with_else, 0)
+            .unwrap()
+            .expect("should fold 2-condition OR with else body");
+        assert!(matches!(
+            else_stmt,
+            PreHirStmt::If {
+                cond: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::LogicalOr,
+                    ..
+                },
+                else_body,
+                ..
+            } if !else_body.is_empty()
+        ));
+
+        // Must never speculatively lower an Unsupported (unresolved BranchInd) successor.
+        let mut unsupported = MockShortCircuitHost::new(
+            vec![0x1000, 0x1010, 0x1020],
+            vec![vec![2, 1], vec![], vec![]],
+            vec![Vec::new(), Vec::new(), Vec::new()],
+            vec![
+                LoweredTerminator::Cond {
+                    origin: Default::default(),
+                    cond: nz(var("a")),
+                    true_target: 0x1020,
+                    false_target: Some(0x1010),
+                },
+                LoweredTerminator::Unsupported {
+                    evidence: fission_midend_core::ir::UnsupportedControlEvidence {
+                        opcode: "BranchInd".to_string(),
+                        source_block: Some(0x1010),
+                        target_expr: None,
+                        successor_targets: Vec::new(),
+                        failure_family:
+                            fission_midend_core::ir::UnsupportedControlFamily::ExternalTarget,
+                        surface: fission_midend_core::ir::IndirectControlSurface::BranchInd,
+                        confidence: 0,
+                    },
+                    target_expr: None,
+                },
+                LoweredTerminator::Return(
+                    Some(PreHirExpr::Const(
+                        0,
+                        NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    )),
+                    Default::default(),
+                ),
+            ],
+            std::collections::BTreeMap::from([((2, 1), LinearExit::Return)]),
+        );
+        assert!(
+            try_lower_short_circuit_or(&mut unsupported, 0)
+                .unwrap()
+                .is_none(),
+            "must bail out before lowering an unsupported indirect-branch block"
+        );
+    }
+}
+
+fn finish_or_test(
+    host: &mut impl StructuringHost,
+    next_term: LoweredTerminator,
+    body_idx: usize,
+    next_idx: usize,
+    conds: &mut Vec<PreHirExpr>,
+) -> Result<Option<usize>, MlilPreviewError> {
+    let mut false_entry_idx = next_idx;
+    // The final test of an `if (c0 || c1) { body }` chain often jumps
+    // *over* `body` on its taken edge and falls through into `body`
+    // (`cmp a, k1; beq body; cmp a, k2; bne join; body:`).
+    if let LoweredTerminator::Cond {
+        cond,
+        true_target,
+        false_target,
+        ..
+    } = next_term
+        && false_target == Some(host.block_target_key(body_idx))
+        && let Some(alt_idx) = host
+            .find_block_index_by_address(true_target)
+            .filter(|&alt_idx| alt_idx > next_idx)
+    {
+        let next_prefix = host.lower_block_stmts(next_idx)?;
+        if !next_prefix.is_empty() && !next_prefix.iter().all(is_trivial_structuring_stmt) {
+            host.bump_condition_fold_rejected_side_effect();
+            return Ok(None);
+        }
+        let Some(cond) = fold_checked_condition_prefix(host, next_idx, &next_prefix, cond)? else {
+            return Ok(None);
+        };
+        conds.push(negate_expr(cond));
+        false_entry_idx = alt_idx;
+    }
+    Ok(Some(false_entry_idx))
 }

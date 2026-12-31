@@ -6323,6 +6323,78 @@ fn a_global_read_after_storing_it_reads_memory_not_the_stored_expression() {
     );
 }
 
+/// Renders `ops; eax = [g]; ret`, one instruction per operation, with `h` the
+/// global after `g`.
+fn render_then_read_g(ops: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>) -> String {
+    let (eax, rax) = (register(0, 4), register(0, 8));
+    let read = [
+        (PcodeOpcode::Copy, Some(eax.clone()), vec![mapped_global(4)]),
+        (PcodeOpcode::IntZExt, Some(rax), vec![eax]),
+    ];
+    let mut ops: Vec<PcodeOp> = (0u32..)
+        .zip(ops.into_iter().chain(read))
+        .map(|(seq_num, (opcode, output, inputs))| PcodeOp {
+            seq_num,
+            opcode,
+            address: 0x1000 + 4 * u64::from(seq_num),
+            output,
+            inputs,
+            asm_mnemonic: None,
+        })
+        .collect();
+    ops.extend(ret_ops(ops.len() as u32, 0x1040));
+    let mut options = global_test_options();
+    options.global_names.insert(0x1400_1804, "h".to_string());
+    options.global_sizes.insert(0x1400_1804, 4);
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    render_mlil_preview(&pcode, "reads_g", 0x1000, &options).expect("render")
+}
+
+/// `g = a; *p = 1; return g;`: `p` may point at `g`, so the read is a load of
+/// it. A store into the frame is not one of `g`, and `a` still is its value.
+#[test]
+fn a_global_read_after_a_store_through_a_pointer_is_a_load() {
+    let stored = |pointer: Vec<Varnode>| {
+        let to = register(0x90, 8);
+        render_then_read_g(vec![
+            (
+                PcodeOpcode::Copy,
+                Some(mapped_global(4)),
+                vec![register(0x38, 4)],
+            ),
+            (PcodeOpcode::IntAdd, Some(to.clone()), pointer),
+            (
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), to, constant_sized(1, 4)],
+            ),
+        ])
+    };
+    let through_argument = stored(vec![register(0x30, 8), constant(8)]);
+    assert!(through_argument.contains("return g;"), "{through_argument}");
+    let into_frame = stored(vec![register(0x20, 8), constant(-8)]);
+    assert!(into_frame.contains("g = "), "{into_frame}");
+    assert!(!into_frame.contains("return g;"), "{into_frame}");
+}
+
+/// `g = h; h = a; return g;`: `g` holds what `h` held, which `h` no longer
+/// does.
+#[test]
+fn a_global_stored_from_a_global_written_since_is_read_from_memory() {
+    let h = Varnode {
+        offset: 0x1400_1804,
+        ..mapped_global(4)
+    };
+    let ecx = register(0x8, 4);
+    let code = render_then_read_g(vec![
+        (PcodeOpcode::Copy, Some(ecx.clone()), vec![h.clone()]),
+        (PcodeOpcode::Copy, Some(mapped_global(4)), vec![ecx]),
+        (PcodeOpcode::Copy, Some(h), vec![register(0x38, 4)]),
+    ]);
+    assert!(code.contains("g = h;"), "{code}");
+    assert!(code.contains("return g;"), "{code}");
+}
+
 #[test]
 fn systemv_amd64_call_clobbers_rdi_and_rsi_unlike_win64() {
     let pcode = pcode_function(vec![block_at(
@@ -9670,6 +9742,211 @@ fn partial_big_endian_register_param_read_names_the_parameter_lane() {
             }),
         }
     );
+}
+
+/// `eax = rbx - 4; if (c) eax = 7; else eax = -3; return eax;`: blocks 0 to 3.
+fn rax_overwritten_on_both_arms() -> PcodeFunction {
+    let rax = register(0x00, 8);
+    let rbx = register(0x18, 8);
+    let cnd = varnode(0x100);
+    PcodeFunction {
+        blocks: vec![
+            // block 0: rax_1 = rbx - 4 (dominates block 3, killed on both arms)
+            crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                ops: vec![
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 1,
+                        opcode: PcodeOpcode::IntSub,
+                        address: 0x1000,
+                        output: Some(rax.clone()),
+                        inputs: vec![rbx, constant(4)],
+                    },
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 2,
+                        opcode: PcodeOpcode::CBranch,
+                        address: 0x1004,
+                        output: None,
+                        inputs: vec![constant(0x1020), cnd],
+                    },
+                ],
+                successors: vec![0x1010, 0x1020],
+            },
+            // block 1: rax = 7 -> block 3
+            crate::pcode::PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1010,
+                ops: vec![
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 3,
+                        opcode: PcodeOpcode::Copy,
+                        address: 0x1010,
+                        output: Some(rax.clone()),
+                        inputs: vec![constant(7)],
+                    },
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 4,
+                        opcode: PcodeOpcode::Branch,
+                        address: 0x1014,
+                        output: None,
+                        inputs: vec![constant(0x1030)],
+                    },
+                ],
+                successors: vec![0x1030],
+            },
+            // block 2: rax = -3 -> block 3
+            crate::pcode::PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1020,
+                ops: vec![
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 5,
+                        opcode: PcodeOpcode::Copy,
+                        address: 0x1020,
+                        output: Some(rax.clone()),
+                        inputs: vec![constant(-3)],
+                    },
+                    PcodeOp {
+                        asm_mnemonic: None,
+                        seq_num: 6,
+                        opcode: PcodeOpcode::Branch,
+                        address: 0x1024,
+                        output: None,
+                        inputs: vec![constant(0x1030)],
+                    },
+                ],
+                successors: vec![0x1030],
+            },
+            // block 3: return
+            crate::pcode::PcodeBasicBlock {
+                index: 3,
+                start_address: 0x1030,
+                ops: vec![PcodeOp {
+                    asm_mnemonic: None,
+                    seq_num: 7,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1030,
+                    output: None,
+                    inputs: vec![constant(0)],
+                }],
+                successors: vec![],
+            },
+        ],
+    }
+}
+
+/// `eax = a; if (c) eax = 0; else eax = -3; return eax;`: both arms overwrite
+/// the write that dominates the return, so the return reads the variable the
+/// arms are emitted under, whether or not they have been lowered yet.
+#[test]
+fn merged_read_takes_the_name_of_the_writes_that_replace_the_dominating_one() {
+    let rax = register(0x00, 8);
+    let pcode = rax_overwritten_on_both_arms();
+    let mut options = MlilPreviewOptions::default();
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+    let key = |block: usize| MaterializedVarnodeKey::new(&rax, &pcode.blocks[block].ops[0]);
+    let read_with = |arms: [Option<&str>; 2], lowered: bool| {
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.materialized_vns.insert(key(0), "first".to_string());
+        for (block, name) in [1, 2].into_iter().zip(arms) {
+            if let Some(name) = name {
+                builder
+                    .materialized_vns
+                    .insert(key(block), name.to_string());
+            }
+            if lowered {
+                builder
+                    .lowered_block_stmts_cache
+                    .insert(block, Default::default());
+            }
+        }
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 3,
+            op_idx: 0,
+        });
+        let read = builder
+            .lower_varnode(&rax, &mut HashSet::default())
+            .expect("the read lowers");
+        let claims = [1, 2].map(|block| builder.merged_read_name_claims.get(&key(block)).cloned());
+        (read, claims)
+    };
+    let var = |name: &str| PreHirExpr::Var(name.to_string());
+    let claim = |name: &str| Some(name.to_string());
+
+    assert_eq!(
+        read_with([Some("rax"), Some("rax")], true),
+        (var("rax"), [None, None])
+    );
+    // The arm lowered later is told the name the read has printed.
+    assert_eq!(
+        read_with([Some("result"), None], false),
+        (var("result"), [None, claim("result")])
+    );
+    assert_eq!(
+        read_with([None, None], false),
+        (var("rax"), [claim("rax"), claim("rax")])
+    );
+    // No one name holds the value on every path: the read keeps the answer it
+    // had, and claims nothing.
+    assert_eq!(
+        read_with([Some("rax"), Some("other")], true),
+        (var("first"), [None, None])
+    );
+    assert_eq!(
+        read_with([Some("rax"), None], true),
+        (var("first"), [None, None])
+    );
+}
+
+/// The structurer lowers a branch's arms on a fork and commits it when it takes
+/// the shape. A read there names writes of blocks lowered after the commit, so
+/// the claim must reach them: without it the write took a name of its own, and
+/// the read's variable was never assigned.
+#[test]
+fn an_accepted_isolated_lowering_keeps_the_names_its_reads_gave() {
+    use fission_midend_structuring::StructuringHost;
+    let rax = register(0x00, 8);
+    let pcode = rax_overwritten_on_both_arms();
+    let mut options = MlilPreviewOptions::default();
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+    let key = |block: usize| MaterializedVarnodeKey::new(&rax, &pcode.blocks[block].ops[0]);
+    let claims_after = |accepted: bool| {
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.materialized_vns.insert(key(0), "first".to_string());
+        let read = builder
+            .lower_isolated(|fork| {
+                fork.current_lowering_site = Some(LoweringSite {
+                    block_idx: 3,
+                    op_idx: 0,
+                });
+                let read = fork.lower_varnode(&rax, &mut HashSet::default())?;
+                Ok(accepted.then_some(read))
+            })
+            .expect("the read lowers");
+        assert_eq!(
+            read,
+            accepted.then(|| PreHirExpr::Var("rax".to_string())),
+            "the read names the writes that reach it"
+        );
+        [1, 2].map(|block| builder.merged_read_name_claims.get(&key(block)).cloned())
+    };
+    assert_eq!(
+        claims_after(true),
+        [Some("rax".to_string()), Some("rax".to_string())]
+    );
+    assert_eq!(claims_after(false), [None, None]);
 }
 
 /// `u.w = 0x44332211; return u.b[1];` reads a byte of the stored dword, not a

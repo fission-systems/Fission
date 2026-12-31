@@ -353,9 +353,236 @@ pub(super) fn with_landing_pad_entry_definitions(
     Some((prepared, options))
 }
 
+/// Whether the address `call` goes to is the import named `target`.
+///
+/// Decided by that address alone. Another address in the same binary carrying
+/// the import says nothing about this one: a program can link the library's
+/// `error` and define a static `error` of its own.
+fn is_import_locked_call_target(
+    call: &crate::pcode::PcodeOp,
+    target: &str,
+    type_context: Option<&PreviewTypeContext>,
+) -> bool {
+    let (Some(ctx), Some(target_vn)) = (type_context, call.inputs.first()) else {
+        return false;
+    };
+    let addr = if target_vn.is_constant {
+        target_vn.constant_val as u64
+    } else {
+        target_vn.offset
+    };
+    ctx.call_target_refs
+        .get(&addr)
+        .or_else(|| ctx.iat_target_refs.get(&addr))
+        .is_some_and(|target_ref| target_ref.symbol == target && target_ref.is_import_locked())
+}
+
+fn status_constant(
+    op: &PcodeOp,
+    output: &Varnode,
+    consts: &HashMap<(u64, u32), u64>,
+) -> Option<u64> {
+    let value = |vn: &Varnode| status_operand(vn, consts);
+    match (op.opcode, op.inputs.as_slice()) {
+        (PcodeOpcode::Copy | PcodeOpcode::IntZExt, [src]) => {
+            Some(status_width(value(src)?, output.size))
+        }
+        (PcodeOpcode::IntSExt, [src]) => {
+            let raw = value(src)?;
+            let signed = match src.size {
+                1..=7 => {
+                    let shift = 64 - src.size * 8;
+                    (((raw << shift) as i64) >> shift) as u64
+                }
+                _ => raw,
+            };
+            Some(status_width(signed, output.size))
+        }
+        (PcodeOpcode::IntXor, [lhs, rhs])
+            if !lhs.is_constant
+                && lhs.space_id == rhs.space_id
+                && lhs.offset == rhs.offset
+                && lhs.size == rhs.size =>
+        {
+            Some(0)
+        }
+        (PcodeOpcode::IntXor, [lhs, rhs]) => Some(value(lhs)? ^ value(rhs)?),
+        _ => None,
+    }
+}
+
+fn status_operand(vn: &Varnode, consts: &HashMap<(u64, u32), u64>) -> Option<u64> {
+    if vn.is_constant {
+        return Some(vn.constant_val as u64);
+    }
+    if !crate::midend::is_register_space_id(vn.space_id) {
+        return None;
+    }
+    consts.get(&(vn.offset, vn.size)).copied()
+}
+
+fn status_width(value: u64, size: u32) -> u64 {
+    if size < 8 {
+        value & ((1u64 << (size * 8)) - 1)
+    } else {
+        value
+    }
+}
+
+fn register_int_status_arg_constant_before_call(
+    block: &crate::pcode::PcodeBasicBlock,
+    call_idx: usize,
+    options: &MlilPreviewOptions,
+) -> Option<u32> {
+    let slot0_offset = fission_midend_core::abi_param::AbiState::new_with_cspec(
+        options.calling_convention,
+        options.is_64bit,
+        options.pointer_size,
+        0,
+        options.cspec_param_offsets.clone(),
+        None,
+        None,
+    )
+    .effective_param_offsets()
+    .first()
+    .copied()?;
+
+    // Track exact intra-block register constants keyed by `(offset, size)`.
+    let mut consts: HashMap<(u64, u32), u64> = HashMap::default();
+    let clear_overlapping = |map: &mut HashMap<(u64, u32), u64>, offset: u64, size: u32| {
+        let end = offset.saturating_add(u64::from(size));
+        map.retain(|&(k_off, k_size), _| {
+            let k_end = k_off.saturating_add(u64::from(k_size));
+            k_end <= offset || k_off >= end
+        });
+    };
+    // The instruction that has branched inside itself: what it writes from
+    // there on is written on one path only (`cmovne edi, edx`, `movne r0, #1`).
+    let mut branched_at = None;
+    for op in &block.ops[..call_idx] {
+        if op.opcode.is_call() || op.opcode == PcodeOpcode::CallOther {
+            consts.clear();
+            continue;
+        }
+        if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            branched_at = Some(op.address);
+            continue;
+        }
+        let Some(output) = op.output.as_ref() else {
+            continue;
+        };
+        if !crate::midend::is_register_space_id(output.space_id) {
+            continue;
+        }
+        let value = if branched_at == Some(op.address) {
+            None
+        } else {
+            status_constant(op, output, &consts)
+        };
+        clear_overlapping(&mut consts, output.offset, output.size);
+        if let Some(val) = value {
+            consts.insert((output.offset, output.size), val);
+        }
+    }
+
+    consts
+        .iter()
+        .find_map(|(&(off, size), &val)| (off == slot0_offset && size >= 4).then_some(val as u32))
+}
+
+/// True when `block.ops[call_idx]` is a direct call to an imported glibc
+/// conditional-noreturn function (`error`, `error_at_line`) whose `int status`
+/// argument (ABI slot 0) is proven constant non-zero earlier in the same block.
+///
+/// `binary` says which library the import is bound to. Without it nothing is
+/// proven: another library's `error` may return.
+pub(super) fn block_op_proven_conditional_noreturn_call(
+    block: &crate::pcode::PcodeBasicBlock,
+    call_idx: usize,
+    options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
+    type_context: Option<&PreviewTypeContext>,
+) -> bool {
+    let Some(call) = block.ops.get(call_idx) else {
+        return false;
+    };
+    if call.opcode != PcodeOpcode::Call {
+        return false;
+    }
+    let Some(target) =
+        super::builder::resolve_lifted_direct_call_target(call, options, type_context)
+    else {
+        return false;
+    };
+    if !binary.is_some_and(|binary| binary.import_exits_on_nonzero_status(&target))
+        || !is_import_locked_call_target(call, &target, type_context)
+    {
+        return false;
+    }
+    // A predicated call (`blne error`) leaves only when its condition holds.
+    let predicated = block.ops[..call_idx]
+        .iter()
+        .rev()
+        .take_while(|op| op.address == call.address)
+        .any(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch));
+    if predicated {
+        return false;
+    }
+    register_int_status_arg_constant_before_call(block, call_idx, options)
+        .is_some_and(|status| status != 0)
+}
+
+/// The instruction addresses of the calls that rule proves, for the layout
+/// cleanup: it drops the `return` a lifter emits behind a call that leaves.
+pub(super) fn proven_conditional_noreturn_call_sites(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
+    type_context: Option<&PreviewTypeContext>,
+) -> HashSet<u64> {
+    let mut sites = HashSet::default();
+    for block in &pcode.blocks {
+        sites.extend((0..block.ops.len()).filter_map(|idx| {
+            block_op_proven_conditional_noreturn_call(block, idx, options, binary, type_context)
+                .then(|| block.ops[idx].address)
+        }));
+    }
+    sites
+}
+
+/// Truncate blocks at the first proven conditional-noreturn call (e.g.
+/// `error(1, ...)`), removing dead fallthrough instructions and outgoing edges.
+pub(super) fn truncate_blocks_at_proven_conditional_noreturn_calls(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
+    type_context: Option<&PreviewTypeContext>,
+) -> Option<PcodeFunction> {
+    let mut out: Option<PcodeFunction> = None;
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        let Some(call_idx) = (0..block.ops.len()).find(|&idx| {
+            block_op_proven_conditional_noreturn_call(block, idx, options, binary, type_context)
+        }) else {
+            continue;
+        };
+        let call_addr = block.ops[call_idx].address;
+        let mut keep_len = call_idx + 1;
+        while keep_len < block.ops.len() && block.ops[keep_len].address == call_addr {
+            keep_len += 1;
+        }
+        if keep_len < block.ops.len() || !block.successors.is_empty() {
+            let target = out.get_or_insert_with(|| pcode.clone());
+            target.blocks[block_idx].ops.truncate(keep_len);
+            target.blocks[block_idx].successors.clear();
+        }
+    }
+    out
+}
+
 pub(super) fn block_ends_in_proven_noreturn_call(
     block: &crate::pcode::PcodeBasicBlock,
     options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) -> bool {
     // This repairs only the builder's synthetic lexical fallthrough. If the
@@ -369,15 +596,19 @@ pub(super) fn block_ends_in_proven_noreturn_call(
     if block_terminator_op(block).is_some_and(|terminator| terminator.address == last_addr) {
         return false;
     }
-    let Some(call) = block
+    let Some((call_idx, call)) = block
         .ops
         .iter()
+        .enumerate()
         .rev()
-        .take_while(|op| op.address == last_addr)
-        .find(|op| op.opcode == PcodeOpcode::Call)
+        .take_while(|(_, op)| op.address == last_addr)
+        .find(|(_, op)| op.opcode == PcodeOpcode::Call)
     else {
         return false;
     };
+    if block_op_proven_conditional_noreturn_call(block, call_idx, options, binary, type_context) {
+        return true;
+    }
     let Some(target) =
         super::builder::resolve_lifted_direct_call_target(call, options, type_context)
     else {
@@ -395,10 +626,11 @@ pub(super) fn prune_proven_noreturn_successors(
     pcode: &PcodeFunction,
     successors: &mut [Vec<usize>],
     options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
 ) {
     for (idx, block) in pcode.blocks.iter().enumerate() {
-        if block_ends_in_proven_noreturn_call(block, options, type_context)
+        if block_ends_in_proven_noreturn_call(block, options, binary, type_context)
             && let Some(block_successors) = successors.get_mut(idx)
         {
             block_successors.clear();
@@ -1706,9 +1938,10 @@ mod lsda_extra_edges_tests {
         assert!(block_ends_in_proven_noreturn_call(
             &pcode.blocks[0],
             &options,
+            None,
             Some(&context),
         ));
-        prune_proven_noreturn_successors(&pcode, &mut successors, &options, Some(&context));
+        prune_proven_noreturn_successors(&pcode, &mut successors, &options, None, Some(&context));
 
         assert_eq!(successors, vec![Vec::<usize>::new(), Vec::<usize>::new()]);
     }
@@ -1730,9 +1963,10 @@ mod lsda_extra_edges_tests {
         assert!(!block_ends_in_proven_noreturn_call(
             &pcode.blocks[0],
             &options,
+            None,
             Some(&context),
         ));
-        prune_proven_noreturn_successors(&pcode, &mut successors, &options, Some(&context));
+        prune_proven_noreturn_successors(&pcode, &mut successors, &options, None, Some(&context));
 
         assert_eq!(successors, vec![vec![1], vec![]]);
     }
@@ -1757,11 +1991,281 @@ mod lsda_extra_edges_tests {
         assert!(!block_ends_in_proven_noreturn_call(
             &pcode.blocks[0],
             &options,
+            None,
             Some(&context),
         ));
-        prune_proven_noreturn_successors(&pcode, &mut successors, &options, Some(&context));
+        prune_proven_noreturn_successors(&pcode, &mut successors, &options, None, Some(&context));
 
         assert_eq!(successors, vec![vec![1], vec![]]);
+    }
+
+    #[test]
+    fn conditional_noreturn_error_truncates_only_for_nonzero_constant_status() {
+        let call_addr = 0x1010;
+        let target_addr = 0x5000;
+        let edi = Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x38,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let rdi = Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x38,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let make_fn = |status_val: Option<i64>| {
+            let mut ops = Vec::new();
+            if let Some(status) = status_val {
+                ops.push(PcodeOp {
+                    asm_mnemonic: None,
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1008,
+                    output: Some(edi.clone()),
+                    inputs: vec![Varnode {
+                        space_id: 0,
+                        offset: 0,
+                        size: 4,
+                        is_constant: true,
+                        constant_val: status,
+                    }],
+                });
+                ops.push(PcodeOp {
+                    asm_mnemonic: None,
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntZExt,
+                    address: 0x1008,
+                    output: Some(rdi.clone()),
+                    inputs: vec![edi.clone()],
+                });
+            }
+            ops.push(PcodeOp {
+                asm_mnemonic: None,
+                seq_num: 3,
+                opcode: PcodeOpcode::Call,
+                address: call_addr,
+                output: None,
+                inputs: vec![Varnode {
+                    space_id: 0,
+                    offset: target_addr,
+                    size: 8,
+                    is_constant: true,
+                    constant_val: target_addr as i64,
+                }],
+            });
+            // Trailing dead instruction after `error(...)`.
+            ops.push(PcodeOp {
+                asm_mnemonic: None,
+                seq_num: 4,
+                opcode: PcodeOpcode::Copy,
+                address: 0x1018,
+                output: Some(edi.clone()),
+                inputs: vec![Varnode {
+                    space_id: 0,
+                    offset: 0,
+                    size: 4,
+                    is_constant: true,
+                    constant_val: 99,
+                }],
+            });
+            PcodeFunction {
+                blocks: vec![
+                    crate::pcode::PcodeBasicBlock {
+                        index: 0,
+                        start_address: 0x1008,
+                        ops,
+                        successors: vec![0x1020],
+                    },
+                    empty_block(0x1020),
+                ],
+            }
+        };
+        let mut options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: crate::midend::support::CallingConvention::SystemVAmd64,
+            ..Default::default()
+        };
+        options.cspec_param_offsets = Some(vec![0x38, 0x30, 0x10, 0x08, 0x80, 0x88]);
+        let mut import_ctx = PreviewTypeContext::default();
+        import_ctx
+            .call_targets
+            .insert(target_addr, "error".to_string());
+        import_ctx.call_target_refs.insert(
+            target_addr,
+            fission_midend_core::ir::CallTargetRef {
+                address: Some(target_addr),
+                symbol: "error".to_string(),
+                provenance: fission_midend_core::ir::CallTargetProvenance::Import,
+                edge_kind: fission_midend_core::ir::CallEdgeKind::Import,
+                confidence: 100,
+            },
+        );
+
+        let importing = |version: Option<&str>| {
+            let names = version.map(|version| ("error".to_string(), version.to_string()));
+            LoadedBinaryBuilder::new("status_exit".to_string(), DataBuffer::Heap(vec![]))
+                .format("ELF64")
+                .arch_spec("x86:LE:64:default")
+                .is_64bit(true)
+                .add_symbol_version_names(names.into_iter().collect())
+                .build()
+                .expect("build test LoadedBinary")
+        };
+        let glibc = importing(Some("GLIBC_2.2.5"));
+
+        let nonzero = make_fn(Some(1));
+        let truncated = truncate_blocks_at_proven_conditional_noreturn_calls(
+            &nonzero,
+            &options,
+            Some(&glibc),
+            Some(&import_ctx),
+        )
+        .expect("error(1, ...) must truncate dead fallthrough");
+        assert!(truncated.blocks[0].successors.is_empty());
+        assert_eq!(
+            truncated.blocks[0].ops.last().unwrap().opcode,
+            PcodeOpcode::Call
+        );
+        assert!(block_ends_in_proven_noreturn_call(
+            &truncated.blocks[0],
+            &options,
+            Some(&glibc),
+            Some(&import_ctx),
+        ));
+
+        let zero = make_fn(Some(0));
+        assert!(
+            truncate_blocks_at_proven_conditional_noreturn_calls(
+                &zero,
+                &options,
+                Some(&glibc),
+                Some(&import_ctx)
+            )
+            .is_none(),
+            "error(0, ...) returns normally and must not be truncated"
+        );
+
+        let dynamic = make_fn(None);
+        assert!(
+            truncate_blocks_at_proven_conditional_noreturn_calls(
+                &dynamic,
+                &options,
+                Some(&glibc),
+                Some(&import_ctx)
+            )
+            .is_none(),
+            "error(status, ...) with unknown status must not be truncated"
+        );
+
+        // Another library may export an `error` that returns. An unversioned
+        // import, or one bound to that library's version, is no glibc `error`.
+        for other in [importing(None), importing(Some("LIBERR_1.0"))] {
+            assert!(
+                truncate_blocks_at_proven_conditional_noreturn_calls(
+                    &nonzero,
+                    &options,
+                    Some(&other),
+                    Some(&import_ctx)
+                )
+                .is_none(),
+                "an import not bound to glibc must not be treated as its error()"
+            );
+        }
+
+        let mut local_ctx = import_ctx.clone();
+        local_ctx
+            .call_target_refs
+            .get_mut(&target_addr)
+            .unwrap()
+            .provenance = fission_midend_core::ir::CallTargetProvenance::Direct;
+        assert!(
+            truncate_blocks_at_proven_conditional_noreturn_calls(
+                &nonzero,
+                &options,
+                Some(&glibc),
+                Some(&local_ctx)
+            )
+            .is_none(),
+            "non-import function named error must not be treated as glibc error()"
+        );
+
+        // The program links the library's `error` too, at another address.
+        // This call goes to its own, known here by name only.
+        let mut both_ctx = import_ctx.clone();
+        let mut elsewhere = both_ctx.call_target_refs.remove(&target_addr).unwrap();
+        elsewhere.address = Some(0x6000);
+        both_ctx.call_target_refs.insert(0x6000, elsewhere);
+        assert!(
+            truncate_blocks_at_proven_conditional_noreturn_calls(
+                &nonzero,
+                &options,
+                Some(&glibc),
+                Some(&both_ctx)
+            )
+            .is_none(),
+            "an import at another address says nothing about this call"
+        );
+
+        let skip = |address: u64, seq_num: u32| PcodeOp {
+            asm_mnemonic: None,
+            seq_num,
+            opcode: PcodeOpcode::CBranch,
+            address,
+            output: None,
+            inputs: vec![
+                Varnode::constant(1, 8),
+                Varnode {
+                    space_id: 1,
+                    offset: 0x80,
+                    size: 1,
+                    is_constant: false,
+                    constant_val: 0,
+                },
+            ],
+        };
+        // `mov edi, 0; cmovne edi, <1>`: the status is 1 on one path only.
+        let mut selected = make_fn(Some(1));
+        let mut cleared = selected.blocks[0].ops[0].clone();
+        cleared.address = 0x1000;
+        cleared.inputs[0].constant_val = 0;
+        let ops = &mut selected.blocks[0].ops;
+        ops.splice(0..0, [cleared, skip(0x1008, 1)]);
+        assert!(
+            truncate_blocks_at_proven_conditional_noreturn_calls(
+                &selected,
+                &options,
+                Some(&glibc),
+                Some(&import_ctx)
+            )
+            .is_none(),
+            "a status written under a condition is not a constant"
+        );
+
+        // `blne error`: the call itself happens on one path only.
+        let mut predicated = make_fn(Some(1));
+        let call_idx = predicated.blocks[0]
+            .ops
+            .iter()
+            .position(|op| op.opcode == PcodeOpcode::Call)
+            .unwrap();
+        predicated.blocks[0]
+            .ops
+            .insert(call_idx, skip(call_addr, 2));
+        assert!(
+            truncate_blocks_at_proven_conditional_noreturn_calls(
+                &predicated,
+                &options,
+                Some(&glibc),
+                Some(&import_ctx)
+            )
+            .is_none(),
+            "a predicated call falls through when its condition is false"
+        );
     }
 
     fn eh_options() -> MlilPreviewOptions {

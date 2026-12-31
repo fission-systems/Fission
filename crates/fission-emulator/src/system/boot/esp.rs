@@ -206,30 +206,31 @@ impl Fat32Volume {
         start_cluster: u32,
         max_bytes: Option<usize>,
     ) -> Result<Vec<u8>, EspError> {
+        const MAX_FAT32_READ_BYTES: usize = 256 * 1024 * 1024;
+        const MAX_FAT32_DIR_BYTES: usize = 16 * 1024 * 1024;
+        let cap = match max_bytes {
+            Some(n) if n > MAX_FAT32_READ_BYTES => return Err(EspError::BadClusterChain),
+            Some(n) => n,
+            None => MAX_FAT32_DIR_BYTES,
+        };
         let mut out = Vec::new();
+        let mut visited = std::collections::HashSet::new();
         let mut cur = start_cluster;
         let mut tmp = vec![0u8; self.cluster_bytes()];
         for _ in 0..65_536 {
-            if cur < 2 {
+            if cur < 2 || !visited.insert(cur) {
                 return Err(EspError::BadClusterChain);
             }
             disk.read_sectors(self.cluster_lba(cur), &mut tmp)
                 .map_err(EspError::Io)?;
             out.extend_from_slice(&tmp);
-            if let Some(limit) = max_bytes
-                && out.len() >= limit
-            {
-                out.truncate(limit);
+            if out.len() >= cap {
+                out.truncate(cap);
                 return Ok(out);
             }
             match self.next_cluster(disk, cur)? {
                 Some(next) => cur = next,
-                None => {
-                    if let Some(limit) = max_bytes {
-                        out.truncate(limit);
-                    }
-                    return Ok(out);
-                }
+                None => return Ok(out),
             }
         }
         Err(EspError::BadClusterChain)
@@ -409,6 +410,23 @@ pub fn prepare_uefi_disk_boot(
         u64::from(image.size_of_image),
     )
     .map_err(|_| EspError::Io("failed to install LoadedImage"))?;
+    let part_num = parse_gpt(disk.as_ref())?
+        .iter()
+        .position(|p| p.first_lba == esp.first_lba && p.unique_guid == esp.unique_guid)
+        .map_or(1u32, |idx| (idx + 1) as u32);
+    crate::system::boot::attach_esp_device_paths(
+        &mut firmware,
+        bus,
+        proto_base,
+        proto_base + 0x300,
+        proto_base + 0x380,
+        part_num,
+        esp.first_lba,
+        esp.last_lba.saturating_sub(esp.first_lba).saturating_add(1),
+        esp.unique_guid,
+        &boot_path,
+    )
+    .map_err(|_| EspError::Io("failed to install ESP device paths"))?;
     crate::system::boot::install_simple_fs_protocol(
         &mut firmware,
         bus,
@@ -864,5 +882,36 @@ mod tests {
         hdr[84..88].copy_from_slice(&u32::MAX.to_le_bytes());
         let mem = MemoryDisk::from_bytes(disk);
         assert!(matches!(parse_gpt(&mem), Err(EspError::BadFat32(_))));
+    }
+
+    #[test]
+    fn fat32_read_chain_rejects_cycles_and_oversized_reads() {
+        let sec = |n: usize| n * SECTOR_SIZE;
+        let mut disk = vec![0u8; sec(6)];
+        let bpb = &mut disk[0..SECTOR_SIZE];
+        bpb[11..13].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
+        bpb[13] = 1; // 1 sector per cluster
+        bpb[14..16].copy_from_slice(&1u16.to_le_bytes()); // reserved
+        bpb[16] = 1; // 1 FAT
+        bpb[36..40].copy_from_slice(&1u32.to_le_bytes()); // FAT size
+        bpb[44..48].copy_from_slice(&2u32.to_le_bytes()); // root cluster = 2
+        bpb[510] = 0x55;
+        bpb[511] = 0xAA;
+
+        // Cyclic FAT chain: cluster 2 -> 3 -> 2.
+        let fat = &mut disk[sec(1)..sec(2)];
+        fat[8..12].copy_from_slice(&3u32.to_le_bytes());
+        fat[12..16].copy_from_slice(&2u32.to_le_bytes());
+
+        let mem = MemoryDisk::from_bytes(disk);
+        let vol = Fat32Volume::mount(&mem, 0).unwrap();
+        assert!(matches!(
+            vol.read_chain(&mem, 2, None),
+            Err(EspError::BadClusterChain)
+        ));
+        assert!(matches!(
+            vol.read_chain(&mem, 2, Some(usize::MAX)),
+            Err(EspError::BadClusterChain)
+        ));
     }
 }

@@ -36,12 +36,27 @@ fn commit_isolated_semantic_identities<'a>(
     for (key, name) in isolated.materialized_vns {
         target.materialized_vns.insert_if_absent(key, name);
     }
+    // A write lowered later keeps the name a read in the accepted body gave it.
+    for (key, name) in isolated.merged_read_name_claims {
+        target.merged_read_name_claims.entry(key).or_insert(name);
+    }
     target
         .load_address_bindings
         .extend(isolated.load_address_bindings);
     target
         .load_value_bindings
         .extend(isolated.load_value_bindings);
+    for (web, name) in isolated.register_web_variables {
+        target.register_web_variables.entry(web).or_insert(name);
+    }
+    for (value, names) in isolated.merged_register_reads {
+        let known = target.merged_register_reads.entry(value).or_default();
+        for name in names {
+            if !known.contains(&name) {
+                known.push(name);
+            }
+        }
+    }
     for (key, name) in isolated.explicit_merge_bindings {
         target.explicit_merge_bindings.entry(key).or_insert(name);
     }
@@ -1030,21 +1045,7 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
         ty: fission_midend_core::ir::NirType,
         origin: Option<fission_midend_core::ir::NirBindingOrigin>,
     ) -> String {
-        use fission_midend_core::ir::NirType;
-        let prefix = match &ty {
-            NirType::Bool => "bVar",
-            NirType::Int {
-                bits: 32,
-                signed: true,
-            } => "iVar",
-            NirType::Int {
-                bits: 32,
-                signed: false,
-            } => "uVar",
-            _ => "xVar",
-        };
-        let name = format!("{prefix}{}", self.temp_next_id);
-        self.temp_next_id = self.temp_next_id.saturating_add(1);
+        let name = self.next_unused_temp_binding_name(&ty);
         self.temps.insert(
             name.clone(),
             fission_midend_prehir::ir::PreHirBinding {
@@ -1202,4 +1203,26 @@ fn gt_record_guarded_tail_blockgraph_proof(
     legality_reason: fission_midend_structuring::regions::BlockGraphLegalityReason,
 ) {
     builder.record_guarded_tail_blockgraph_proof_impl(candidate_idx, witness, legality_reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_temporary_has_a_name_of_its_own() {
+        let pcode = crate::PcodeFunction { blocks: Vec::new() };
+        let options = crate::midend::ir::MlilPreviewOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        // A rebuild gives names out of turn.
+        let first = builder.alloc_temp_binding(NirType::Unknown, None);
+        builder.temp_next_id = 0;
+        let second = builder.alloc_temp_binding(NirType::Unknown, None);
+        assert_ne!(first, second);
+        assert!(
+            [first, second]
+                .iter()
+                .all(|name| builder.temps.contains_key(name))
+        );
+    }
 }

@@ -255,6 +255,7 @@ impl<'a> PreviewBuilder<'a> {
         let mut lowered = if crate::midend::cfg::block_ends_in_proven_noreturn_call(
             block,
             self.options,
+            self.binary,
             self.type_context,
         ) || fission_pcode_ir::block_cfg::block_ends_in_terminal_userop(
             self.pcode, block,
