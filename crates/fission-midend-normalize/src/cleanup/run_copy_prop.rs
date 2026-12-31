@@ -66,7 +66,7 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         .map(|b| b.name.clone())
         .collect();
 
-    let addr_taken = crate::analysis::exposure::exposed_locals(func);
+    let changed_by_memory = crate::pipeline::names_memory_may_change(func);
     let types: HashMap<String, NirType> = func
         .params
         .iter()
@@ -82,7 +82,7 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
             &mut func.body,
             &scratch,
             &foldable,
-            &addr_taken,
+            &changed_by_memory,
             &reads,
             &types,
             &mut changed,
@@ -101,7 +101,7 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         func.locals.retain(|b| {
             !scratch.contains(&b.name)
                 || init_reads.contains(&b.name)
-                || addr_taken.contains(&b.name)
+                || changed_by_memory.contains(&b.name)
                 || uses.use_count.contains_key(&b.name)
                 || uses.def_count.contains_key(&b.name)
         });
@@ -907,7 +907,7 @@ fn run(
     stmts: &mut Vec<PreHirStmt>,
     scratch: &HashSet<String>,
     foldable: &HashSet<String>,
-    addr_taken: &HashSet<String>,
+    changed_by_memory: &HashSet<String>,
     reads: &HashMap<String, usize>,
     types: &HashMap<String, NirType>,
     changed: &mut bool,
@@ -924,7 +924,7 @@ fn run(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     scratch,
                     foldable,
-                    addr_taken,
+                    changed_by_memory,
                     reads,
                     types,
                     changed,
@@ -933,7 +933,7 @@ fn run(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     scratch,
                     foldable,
-                    addr_taken,
+                    changed_by_memory,
                     reads,
                     types,
                     changed,
@@ -947,7 +947,7 @@ fn run(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     scratch,
                     foldable,
-                    addr_taken,
+                    changed_by_memory,
                     reads,
                     types,
                     changed,
@@ -959,7 +959,7 @@ fn run(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut c.body),
                         scratch,
                         foldable,
-                        addr_taken,
+                        changed_by_memory,
                         reads,
                         types,
                         changed,
@@ -969,7 +969,7 @@ fn run(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     scratch,
                     foldable,
-                    addr_taken,
+                    changed_by_memory,
                     reads,
                     types,
                     changed,
@@ -1043,8 +1043,8 @@ fn run(
                 }
                 if writes_mem {
                     if expr_reads_memory(src)
-                        || addr_taken.contains(dst)
-                        || !names.is_disjoint(addr_taken)
+                        || changed_by_memory.contains(dst)
+                        || !names.is_disjoint(changed_by_memory)
                     {
                         return false;
                     }
@@ -1107,7 +1107,7 @@ fn run(
         else {
             continue;
         };
-        if !scratch.contains(dst) || addr_taken.contains(dst) || expr_has_call(rhs) {
+        if !scratch.contains(dst) || changed_by_memory.contains(dst) || expr_has_call(rhs) {
             continue;
         }
         // A `for` header reads names defined in its body -- `for (; ; p = t)`
@@ -1173,7 +1173,7 @@ fn run(
             // reads may still be read by an enclosing `for` header, so the
             // whole-function count has to agree that it is dead.
             !(scratch.contains(dst)
-                && !addr_taken.contains(dst)
+                && !changed_by_memory.contains(dst)
                 && after.get(dst).copied().unwrap_or(0) == 0
                 && reads.get(dst).copied().unwrap_or(0) <= run_reads.get(dst).copied().unwrap_or(0)
                 && !expr_has_call(rhs))
@@ -2121,6 +2121,34 @@ mod tests {
         );
         assert!(!propagate_copies_in_runs(&mut f));
         assert!(render(&f).contains("result_sink"), "{}", render(&f));
+    }
+
+    #[test]
+    fn keeps_a_global_read_before_a_potentially_aliasing_store() {
+        let mut f = func(
+            vec![temp("xVar1"), local("param_1")],
+            vec![
+                set("xVar1", var("g")),
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Deref {
+                        ptr: Box::new(var("param_1")),
+                        ty: ty(),
+                    },
+                    rhs: k(0),
+                },
+                PreHirStmt::Return(Some(var("xVar1")), Default::default()),
+            ],
+        );
+        crate::pipeline::with_storage_context(true, true, || propagate_copies_in_runs(&mut f));
+        assert!(
+            matches!(
+                f.body.last(),
+                Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)) if name == "xVar1"
+            ),
+            "{}",
+            render(&f)
+        );
     }
 
     #[test]
