@@ -13,7 +13,8 @@ HuC6280: ADC/SBC honour decimal mode, PHP pushes bit 4 set.
 
 65816: CMP/CPX/CPY set carry by unsigned comparison; XBA swaps; JMP/JML/JSR/JSL
 branch to their target instead of the offset of a temporary; the program bank of a
-return or an indirect jump is the bank of the instruction; PHP/BRK/COP push M and X
+return or an indirect jump, and the one a native BRK/COP pushes, is the bank of the
+instruction; PHP/BRK/COP push M and X
 as decoded (both set in emulation mode); a native PLP/RTI that keeps the decoded
 widths no longer needs the unmodelled userop.
 
@@ -386,6 +387,13 @@ JMP_OP: MemAbsIndJmp    is op=0x6c; MemAbsIndJmp  { export MemAbsIndJmp; }
     text = sub(text, "    push_status_native();\n    IF = 1;", "    push_status_native(WidthBits);\n    IF = 1;", 2)
     text = sub(text, ":BRK $unused8    is (ctx_EF=0 & op=0x00); unused8\n", ":BRK $unused8    is (ctx_EF=0 & op=0x00) & WidthBits; unused8\n")
     text = sub(text, ":COP $unused8    is (ctx_EF=0 & op=0x02); unused8\n", ":COP $unused8    is (ctx_EF=0 & op=0x02) & WidthBits; unused8\n")
+    # A native interrupt pushes the program bank, which RTI pulls.
+    for head in [":BRK $unused8    is (ctx_EF=0", ":COP $unused8    is (ctx_EF=0"]:
+        start = text.index(head)
+        end = text.index("\n}\n", start)
+        body = sub(text[start:end], "push8_native(PBR);", "push8_native(bank);")
+        body = sub(body, "{\n", "{\n    local here:3 = inst_start;\n    local bank:1 = here(2);\n")
+        text = text[:start] + body + text[end:]
     text = sub(
         text,
         ":PHP    is (ctx_EF=0 & op=0x08)\n{\n    push_status_native();",

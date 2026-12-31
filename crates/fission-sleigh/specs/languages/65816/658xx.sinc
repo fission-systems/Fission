@@ -408,11 +408,13 @@ WidthBits: is ctx_MF=1 & ctx_XF=1  { export 0x30:1; }
 # BRK native.
 :BRK $unused8    is (ctx_EF=0 & op=0x00) & WidthBits; unused8
 {
+    local here:3 = inst_start;
+    local bank:1 = here(2);
     local this_pc_full:3 = inst_start;
     local this_pc:2 = this_pc_full:2;
     local pc_inc:2 = this_pc + 2;
 
-    push8_native(PBR);
+    push8_native(bank);
     push16_native(pc_inc);
     push_status_native(WidthBits);
     IF = 1;
@@ -506,11 +508,13 @@ WidthBits: is ctx_MF=1 & ctx_XF=1  { export 0x30:1; }
 # COP native.
 :COP $unused8    is (ctx_EF=0 & op=0x02) & WidthBits; unused8
 {
+    local here:3 = inst_start;
+    local bank:1 = here(2);
     local this_pc_full:3 = inst_start;
     local this_pc:2 = this_pc_full:2;
     local pc_inc:2 = this_pc + 2;
 
-    push8_native(PBR);
+    push8_native(bank);
     push16_native(pc_inc);
     push_status_native(WidthBits);
     IF = 1;
