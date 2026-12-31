@@ -71,6 +71,8 @@ struct TlbKey {
 #[derive(Clone, Copy, Debug)]
 struct TlbEntry {
     phys_base: u64,
+    /// Number of 4 KiB pages spanned by the backing leaf entry (1, 512, 1024, or 262144).
+    span_pages: u64,
     writable: bool,
     user: bool,
     executable: bool,
@@ -91,9 +93,14 @@ impl X86Mmu {
         Self::default()
     }
 
+    /// Invalidate every TLB entry whose backing 4 KiB / 2 MiB / 4 MiB / 1 GiB
+    /// page contains `linear_addr` (Intel SDM Vol. 3A §4.10.4.1).
     pub fn invlpg(&mut self, linear_addr: u64) {
         let vpn = linear_addr >> 12;
-        self.tlb.retain(|k, _| k.vpn != vpn);
+        self.tlb.retain(|k, v| {
+            let mask = !(v.span_pages.saturating_sub(1));
+            (k.vpn & mask) != (vpn & mask)
+        });
     }
 
     /// Flush cached translations; keeps global entries unless `include_global` is set.
@@ -191,11 +198,13 @@ impl X86Mmu {
             walk_legacy32(cpu, bus, linear_addr, access, is_user, current_rflags)?
         };
 
-        // Insert 4 KiB TLB slice. Preserve `dirty = true` once a write has set `PTE_D`.
+        // Insert 4 KiB TLB slice carrying backing huge-page span for exact INVLPG.
+        // Preserve `dirty = true` once a write has set `PTE_D`.
         self.tlb.insert(
             key,
             TlbEntry {
                 phys_base: res.phys_addr & !0x0FFF,
+                span_pages: (res.page_size / 4096).max(1),
                 writable: res.writable,
                 user: res.user,
                 executable: res.executable,
@@ -777,5 +786,45 @@ mod tests {
             fault2.error_code,
             pf_err::PRESENT | pf_err::RSVD | pf_err::USER | pf_err::FETCH
         );
+    }
+
+    #[test]
+    fn invlpg_evicts_all_cached_slices_of_2m_huge_page() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x0060_0000).unwrap();
+        let cpu = X86SystemState::long_mode_flat(0x1000);
+        // Map VA 0x0020_0000..0x0040_0000 -> PA 0x0020_0000 (2 MiB huge page).
+        // Map VA 0x0040_0000..0x0060_0000 -> PA 0x0040_0000 (adjacent 2 MiB huge page).
+        bus.write_phys_u64(0x1000, 0x2000 | PTE_P | PTE_W);
+        bus.write_phys_u64(0x2000, 0x3000 | PTE_P | PTE_W);
+        bus.write_phys_u64(0x3008, 0x0020_0000 | PTE_P | PTE_W | PTE_PS);
+        bus.write_phys_u64(0x3010, 0x0040_0000 | PTE_P | PTE_W | PTE_PS);
+
+        let mut mmu = X86Mmu::new();
+        // Cache two distant 4 KiB slices of the first 2 MiB page plus one slice of the second.
+        mmu.translate(&cpu, &mut bus, 0x0020_0000, AccessType::Read, 0)
+            .unwrap();
+        mmu.translate(&cpu, &mut bus, 0x003F_F000, AccessType::Read, 0)
+            .unwrap();
+        mmu.translate(&cpu, &mut bus, 0x0040_0000, AccessType::Read, 0)
+            .unwrap();
+        assert_eq!(mmu.tlb_misses, 3);
+
+        // Remap the first 2 MiB huge page to PA 0x0040_0000 and INVLPG only its start.
+        bus.write_phys_u64(0x3008, 0x0040_0000 | PTE_P | PTE_W | PTE_PS);
+        mmu.invlpg(0x0020_0000);
+
+        // The distant slice 0x003F_F000 MUST have been invalidated and pick up the new PA.
+        let t_remapped = mmu
+            .translate(&cpu, &mut bus, 0x003F_F010, AccessType::Read, 0)
+            .unwrap();
+        assert_eq!(t_remapped.phys_addr, 0x005F_F010);
+        assert_eq!(mmu.tlb_misses, 4);
+
+        // The adjacent 2 MiB page slice MUST still be a TLB hit.
+        let hits_before = mmu.tlb_hits;
+        mmu.translate(&cpu, &mut bus, 0x0040_0020, AccessType::Read, 0)
+            .unwrap();
+        assert_eq!(mmu.tlb_hits, hits_before + 1);
     }
 }
