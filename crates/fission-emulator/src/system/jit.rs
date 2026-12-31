@@ -6,7 +6,7 @@
 //!
 //! Strictly bypassed whenever shadow/concolic mode or observers are active.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fission_jit::context::{MAX_JIT_REGS, MAX_JIT_UNIQUES};
 use fission_jit::{JitContext, JitEngine, JitEngineError, JitExitReason, JitIoBus};
@@ -49,6 +49,8 @@ pub struct PagedJitState<'a> {
 pub struct SystemBusJitIo<'a> {
     pub bus: &'a mut SystemBus,
     code_bounds: Option<(u64, u64)>,
+    code_pages: Option<&'a HashSet<u64>>,
+    pending_range: Option<(u64, u64)>,
     pub smc_detected: bool,
     pub paging: Option<PagedJitState<'a>>,
     pub undo_log: Option<&'a mut Vec<(u64, [u8; 8], u8)>>,
@@ -60,6 +62,8 @@ impl<'a> SystemBusJitIo<'a> {
         Self {
             bus,
             code_bounds: None,
+            code_pages: None,
+            pending_range: None,
             smc_detected: false,
             paging: None,
             undo_log: None,
@@ -71,6 +75,8 @@ impl<'a> SystemBusJitIo<'a> {
         Self {
             bus,
             code_bounds,
+            code_pages: None,
+            pending_range: None,
             smc_detected: false,
             paging: None,
             undo_log: None,
@@ -86,6 +92,8 @@ impl<'a> SystemBusJitIo<'a> {
         Self {
             bus,
             code_bounds,
+            code_pages: None,
+            pending_range: None,
             smc_detected: false,
             paging: None,
             undo_log: Some(undo_log),
@@ -101,6 +109,8 @@ impl<'a> SystemBusJitIo<'a> {
         Self {
             bus,
             code_bounds,
+            code_pages: None,
+            pending_range: None,
             smc_detected: false,
             paging: Some(paging),
             undo_log: None,
@@ -108,13 +118,61 @@ impl<'a> SystemBusJitIo<'a> {
         }
     }
 
+    /// Attach an exact 4 KiB code-page filter (plus an optional range for the
+    /// block being installed right now) so data writes inside a wide `[lo, hi)`
+    /// bounding box do not trigger false SMC flushes.
+    pub fn with_code_pages(
+        mut self,
+        pages: &'a HashSet<u64>,
+        pending_range: Option<(u64, u64)>,
+    ) -> Self {
+        self.code_pages = Some(pages);
+        self.pending_range = pending_range;
+        self
+    }
+
+    #[inline]
+    fn overlaps_code_page(
+        bounds: Option<(u64, u64)>,
+        pages: Option<&HashSet<u64>>,
+        pending: Option<(u64, u64)>,
+        phys_addr: u64,
+        size: u8,
+    ) -> bool {
+        if size == 0 {
+            return false;
+        }
+        let end = phys_addr.saturating_add(u64::from(size));
+        if let Some((plo, phi)) = pending
+            && phys_addr < phi
+            && end > plo
+        {
+            return true;
+        }
+        let Some((lo, hi)) = bounds else {
+            return false;
+        };
+        if phys_addr >= hi || end <= lo {
+            return false;
+        }
+        let Some(page_set) = pages else {
+            return true;
+        };
+        let first_page = phys_addr >> 12;
+        let last_page = end.saturating_sub(1) >> 12;
+        (first_page..=last_page).any(|p| page_set.contains(&p))
+    }
+
     #[inline]
     fn check_smc(&mut self, phys_addr: u64, size: u8) {
-        if let Some((lo, hi)) = self.code_bounds {
-            let end = phys_addr.saturating_add(u64::from(size));
-            if phys_addr < hi && end > lo {
-                self.smc_detected = true;
-            }
+        if Self::overlaps_code_page(
+            self.code_bounds,
+            self.code_pages,
+            self.pending_range,
+            phys_addr,
+            size,
+        ) {
+            self.smc_detected = true;
         }
     }
 }
@@ -237,12 +295,11 @@ impl JitIoBus for SystemBusJitIo<'_> {
         let bytes = value.to_le_bytes();
         let mut smc = false;
         let bounds = self.code_bounds;
+        let pages = self.code_pages;
+        let pending = self.pending_range;
         for &(pa, chunk, src_off) in &plan[..plan_len] {
-            if let Some((lo, hi)) = bounds {
-                let end = pa.saturating_add(u64::from(chunk));
-                if pa < hi && end > lo {
-                    smc = true;
-                }
+            if Self::overlaps_code_page(bounds, pages, pending, pa, chunk) {
+                smc = true;
             }
             if self.bus.is_ram_range(pa, u64::from(chunk)) {
                 let mut old = [0u8; 8];
@@ -479,8 +536,12 @@ pub struct JitSession {
     tb_meta: HashMap<u64, (u64, u64)>,
     /// Bounding guest physical/virtual range `[lo, hi)` of installed TBs for O(1) SMC checks.
     code_bounds: Option<(u64, u64)>,
+    /// Exact 4 KiB pages covered by `code_bounds` (eliminates false flushes on data writes).
+    code_pages: HashSet<u64>,
     /// Bounding guest physical range `[lo, hi)` of installed paged TBs (catches aliased SMC).
     phys_code_bounds: Option<(u64, u64)>,
+    /// Exact 4 KiB physical pages covered by `phys_code_bounds`.
+    phys_code_pages: HashSet<u64>,
     /// Reusable per-burst undo buffer for rolling back RAM writes on a mid-TB `#PF`.
     undo_log: Vec<(u64, [u8; 8], u8)>,
     /// Entry PCs known to hit JIT `Fallback` (skipped until `flush_all()`).
@@ -515,7 +576,9 @@ impl JitSession {
             unique_maps: HashMap::new(),
             tb_meta: HashMap::new(),
             code_bounds: None,
+            code_pages: HashSet::new(),
             phys_code_bounds: None,
+            phys_code_pages: HashSet::new(),
             undo_log: Vec::new(),
             fallback_pcs: std::collections::HashSet::new(),
             fallback_exits: 0,
@@ -686,6 +749,16 @@ impl JitSession {
         Ok(next_pc)
     }
 
+    fn insert_pages(pages: &mut HashSet<u64>, lo: u64, hi: u64) {
+        if hi > lo {
+            let first = lo >> 12;
+            let last = hi.saturating_sub(1) >> 12;
+            for p in first..=last {
+                pages.insert(p);
+            }
+        }
+    }
+
     /// Record `(fallthrough_pc, insn_count)` for an installed translation block.
     pub fn record_tb_meta(&mut self, entry_pc: u64, fallthrough_pc: u64, insn_count: u64) {
         self.tb_meta.insert(entry_pc, (fallthrough_pc, insn_count));
@@ -694,6 +767,7 @@ impl JitSession {
                 Some((lo, hi)) => (lo.min(entry_pc), hi.max(fallthrough_pc)),
                 None => (entry_pc, fallthrough_pc),
             });
+            Self::insert_pages(&mut self.code_pages, entry_pc, fallthrough_pc);
         }
     }
 
@@ -704,6 +778,7 @@ impl JitSession {
                 Some((lo, hi)) => (lo.min(phys_lo), hi.max(phys_hi)),
                 None => (phys_lo, phys_hi),
             });
+            Self::insert_pages(&mut self.phys_code_pages, phys_lo, phys_hi);
         }
     }
 
@@ -747,7 +822,8 @@ impl JitSession {
             mmio_written: false,
             undo_log: &mut self.undo_log,
         };
-        let mut io = SystemBusJitIo::with_paging(bus, self.phys_code_bounds, paging);
+        let mut io = SystemBusJitIo::with_paging(bus, self.phys_code_bounds, paging)
+            .with_code_pages(&self.phys_code_pages, None);
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
@@ -840,11 +916,6 @@ impl JitSession {
         ctx.remaining_cycles = cycle_budget;
         self.sync_regs_to_ctx(state, &mut ctx);
         self.undo_log.clear();
-        let bounds = match (self.phys_code_bounds, phys_range) {
-            (Some((lo, hi)), Some((plo, phi))) if phi > plo => Some((lo.min(plo), hi.max(phi))),
-            (None, Some((plo, phi))) if phi > plo => Some((plo, phi)),
-            (existing, _) => existing,
-        };
         let paging = PagedJitState {
             cpu,
             mmu,
@@ -853,7 +924,11 @@ impl JitSession {
             mmio_written: false,
             undo_log: &mut self.undo_log,
         };
-        let mut io = SystemBusJitIo::with_paging(bus, bounds, paging);
+        let mut io = SystemBusJitIo::with_paging(bus, self.phys_code_bounds, paging)
+            .with_code_pages(
+                &self.phys_code_pages,
+                phys_range.filter(|&(lo, hi)| hi > lo),
+            );
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
@@ -936,7 +1011,8 @@ impl JitSession {
         self.sync_regs_to_ctx(state, &mut ctx);
         self.undo_log.clear();
         let mut io =
-            SystemBusJitIo::with_code_bounds_and_undo(bus, self.code_bounds, &mut self.undo_log);
+            SystemBusJitIo::with_code_bounds_and_undo(bus, self.code_bounds, &mut self.undo_log)
+                .with_code_pages(&self.code_pages, None);
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
@@ -1003,13 +1079,11 @@ impl JitSession {
         let mut ctx = JitContext::new();
         ctx.remaining_cycles = cycle_budget;
         self.sync_regs_to_ctx(state, &mut ctx);
-        let bounds = match (self.code_bounds, fallthrough_pc > entry_pc) {
-            (Some((lo, hi)), true) => Some((lo.min(entry_pc), hi.max(fallthrough_pc))),
-            (None, true) => Some((entry_pc, fallthrough_pc)),
-            (existing, false) => existing,
-        };
         self.undo_log.clear();
-        let mut io = SystemBusJitIo::with_code_bounds_and_undo(bus, bounds, &mut self.undo_log);
+        let pending = (fallthrough_pc > entry_pc).then_some((entry_pc, fallthrough_pc));
+        let mut io =
+            SystemBusJitIo::with_code_bounds_and_undo(bus, self.code_bounds, &mut self.undo_log)
+                .with_code_pages(&self.code_pages, pending);
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
@@ -1135,7 +1209,9 @@ impl JitSession {
         self.unique_maps.clear();
         self.tb_meta.clear();
         self.code_bounds = None;
+        self.code_pages.clear();
         self.phys_code_bounds = None;
+        self.phys_code_pages.clear();
         self.undo_log.clear();
         self.fallback_pcs.clear();
         self.engine.flush_all()?;
@@ -1675,5 +1751,40 @@ mod tests {
         assert_eq!(state.read_space_u64(reg_sp, 8, 8).unwrap(), 123);
         assert_eq!(bus.read_phys_u64(0x1008), 123);
         assert!(session.engine.has_block(0x100));
+    }
+
+    #[test]
+    fn code_page_smc_filter_ignores_data_writes_inside_wide_bounding_box() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_000).unwrap();
+        let mut pages = HashSet::new();
+        // Code lives on page 0x1 (0x1000..0x2000) and page 0x8 (0x8000..0x9000).
+        pages.insert(0x1);
+        pages.insert(0x8);
+        let mut undo_log = Vec::new();
+        let mut io = SystemBusJitIo::with_code_bounds_and_undo(
+            &mut bus,
+            Some((0x1000, 0x9000)),
+            &mut undo_log,
+        )
+        .with_code_pages(&pages, Some((0xA000, 0xA020)));
+
+        // Writing data on page 0x4 (inside [0x1000, 0x9000)) must NOT trigger SMC.
+        io.mmio_write(0x4000, 8, 0xDEAD_BEEF);
+        assert!(!io.smc_detected);
+
+        // Writing into a compiled code page MUST trigger SMC.
+        io.mmio_write(0x8010, 4, 0x9090_9090);
+        assert!(io.smc_detected);
+
+        // Writing into the pending (not-yet-recorded) block range MUST trigger SMC.
+        io.smc_detected = false;
+        io.mmio_write(0xA004, 1, 0xCC);
+        assert!(io.smc_detected);
+
+        // Cross-page write ending inside a compiled code page MUST trigger SMC.
+        io.smc_detected = false;
+        io.mmio_write(0x0FFE, 4, 0x1234_5678);
+        assert!(io.smc_detected);
     }
 }
