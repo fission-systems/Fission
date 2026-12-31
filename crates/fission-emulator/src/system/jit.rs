@@ -390,8 +390,16 @@ impl JitSession {
         *count >= self.hot_threshold
     }
 
-    /// Copy the first [`MAX_JIT_REGS`] 8-byte register slots from `state` into `ctx`.
+    /// Copy the first [`MAX_JIT_REGS`] 8-byte register slots from `state` into `ctx`
+    /// in a single contiguous read (falling back per-slot only if unavailable).
     pub fn sync_regs_to_ctx(&self, state: &mut MachineState, ctx: &mut JitContext) {
+        let mut buf = [0u8; MAX_JIT_REGS * 8];
+        if state.read_into(self.reg_space, 0, &mut buf).is_ok() {
+            for (slot, chunk) in ctx.regs.iter_mut().zip(buf.chunks_exact(8)) {
+                *slot = u64::from_le_bytes(chunk.try_into().expect("8-byte chunk"));
+            }
+            return;
+        }
         for i in 0..MAX_JIT_REGS {
             ctx.regs[i] = state
                 .read_space_u64(self.reg_space, (i * 8) as u64, 8)
@@ -399,11 +407,14 @@ impl JitSession {
         }
     }
 
-    /// Copy the first [`MAX_JIT_REGS`] 8-byte register slots from `ctx` back into `state`.
+    /// Copy the first [`MAX_JIT_REGS`] 8-byte register slots from `ctx` back into `state`
+    /// in a single contiguous write.
     pub fn sync_ctx_to_regs(&self, ctx: &JitContext, state: &mut MachineState) {
-        for i in 0..MAX_JIT_REGS {
-            let _ = state.write_space(self.reg_space, (i * 8) as u64, &ctx.regs[i].to_le_bytes());
+        let mut buf = [0u8; MAX_JIT_REGS * 8];
+        for (chunk, &val) in buf.chunks_exact_mut(8).zip(ctx.regs.iter()) {
+            chunk.copy_from_slice(&val.to_le_bytes());
         }
+        let _ = state.write_space(self.reg_space, 0, &buf);
     }
 
     /// Compile and run one translation block against `state`, updating exit stats.
@@ -1323,5 +1334,26 @@ mod tests {
         io.mmio_write(0, 16, 0xCC);
         assert!(!io.smc_detected);
         assert!(undo_log.is_empty());
+    }
+
+    #[test]
+    fn bulk_register_sync_roundtrips_all_jit_reg_slots() {
+        let mut state = MachineState::new();
+        let reg_sp = state.register_space();
+        let session = JitSession::from_machine_state(&state, 64 * 1024, 1).unwrap();
+        let mut src = JitContext::new();
+        for i in 0..MAX_JIT_REGS {
+            src.regs[i] = (i as u64).wrapping_mul(0x0123_4567_89AB_CDEF) ^ 0xA5A5_5A5A_1234_5678;
+        }
+        session.sync_ctx_to_regs(&src, &mut state);
+        let mut dst = JitContext::new();
+        session.sync_regs_to_ctx(&mut state, &mut dst);
+        assert_eq!(dst.regs, src.regs);
+        assert_eq!(
+            state
+                .read_space_u64(reg_sp, ((MAX_JIT_REGS - 1) * 8) as u64, 8)
+                .unwrap(),
+            src.regs[MAX_JIT_REGS - 1]
+        );
     }
 }
