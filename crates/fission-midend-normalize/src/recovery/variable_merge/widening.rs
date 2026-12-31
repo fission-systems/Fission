@@ -14,8 +14,8 @@
 //!   ([`Need`]): nothing (a modular operation whose result is no wider than
 //!   `n`, a narrowing cast, a store), only that the value is some extension of
 //!   its `n` low bits (a truth test), a particular extension (an ordered
-//!   compare, a `>>`), or something that cannot be preserved (a widening cast
-//!   of `N` itself, an index, a flag intrinsic);
+//!   compare, a `>>`, a widening cast), or something that cannot be preserved
+//!   (an index, a flag intrinsic);
 //! * the needs of all reads must agree on one extension;
 //! * the widening is then allowed, and every assignment into `N` is made to
 //!   produce that extension explicitly ([`plan_extension_casts`]), so the
@@ -46,8 +46,12 @@ enum Need {
     Free,
     /// A consumer that truncates to `min_bits`: free when the variable is at
     /// least that wide, otherwise it reads the extension the variable's own
-    /// declared type gives it (a widening cast, a copy into a wider variable).
+    /// declared type gives it (a copy into a wider variable).
     Narrowing,
+    /// A cast to `min_bits`: free when the variable is at least that wide,
+    /// otherwise it reads the extension of the cast's own type, whatever type
+    /// recovery made of the variable (`canonicalize_extension_binding_casts`).
+    Cast(Ext),
     /// A bare read whose consumer depends on the variable's width (a flag
     /// intrinsic): the read is rewritten to a cast to the declared type.
     ReadCast,
@@ -176,7 +180,8 @@ impl WideningFacts {
         let mut read_cast = None;
         for read in self.uses.get(name).map(Vec::as_slice).unwrap_or_default() {
             let need = match read.need {
-                Need::Narrowing if from_bits >= read.min_bits => Need::Free,
+                Need::Narrowing | Need::Cast(_) if from_bits >= read.min_bits => Need::Free,
+                Need::Cast(ext) => Need::Extended(ext),
                 Need::Narrowing => match self.types.get(name) {
                     // The pass is semantics-preserving on the IR as typed
                     // now: the read sees the extension the declared type
@@ -199,7 +204,9 @@ impl WideningFacts {
                 }
             }
             requirement = match (requirement, need) {
-                (_, Need::Exact | Need::Narrowing | Need::ReadCast) => return None,
+                (_, Need::Exact | Need::Narrowing | Need::Cast(_) | Need::ReadCast) => {
+                    return None;
+                }
                 (current, Need::Free) => current,
                 (Requirement::None, Need::Normalized) => Requirement::Normalized,
                 (current, Need::Normalized) => current,
@@ -323,7 +330,16 @@ impl WideningFacts {
             PreHirExpr::Var(name) => self.record(name, at),
             PreHirExpr::AddressOfLocal(name) => self.record(name, EXACT),
             PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(_, _) => {}
-            PreHirExpr::Cast { ty, expr } => self.visit_expr(expr, narrowing_use(ty)),
+            PreHirExpr::Cast { ty, expr } => {
+                let read = match (ty, expr.as_ref()) {
+                    (NirType::Int { bits, signed }, PreHirExpr::Var(_)) => ReadUse {
+                        need: Need::Cast(if *signed { Ext::Sign } else { Ext::Zero }),
+                        min_bits: *bits,
+                    },
+                    _ => narrowing_use(ty),
+                };
+                self.visit_expr(expr, read);
+            }
             PreHirExpr::Unary { op, expr, ty } => {
                 let inner = match op {
                     PreHirUnaryOp::Not => NORMALIZED,

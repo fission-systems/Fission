@@ -752,12 +752,7 @@ impl<'a> PreviewBuilder<'a> {
                 });
                 if marked && recovered[slot].is_none() && skip_param != Some(slot) {
                     let size = param_slots[slot].1;
-                    recovered[slot] = Some(PreHirExpr::Call {
-                        origin: None,
-                        target: UNRECOVERED_ARGUMENT.to_string(),
-                        args: Vec::new(),
-                        ty: type_from_size(size, false),
-                    });
+                    recovered[slot] = Some(unrecovered_argument(size));
                 }
             }
         }

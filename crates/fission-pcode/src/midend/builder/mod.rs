@@ -36,6 +36,7 @@ mod ssa_observed_bytes;
 #[cfg(test)]
 mod ssa_test_support;
 mod stale_reads;
+mod supervisor_calls;
 mod userop_effects;
 // SSA analyses live in `fission-midend-ssa` (ADR 0035); the builder reaches them under
 // their historical module names.
@@ -279,7 +280,7 @@ impl<'a> PreviewBuilder<'a> {
         self.temps.contains_key(name) || self.used_param_local_names.contains(name)
     }
 
-    fn next_unused_temp_binding_name(&mut self, ty: &NirType) -> String {
+    pub(in crate::midend) fn next_unused_temp_binding_name(&mut self, ty: &NirType) -> String {
         loop {
             let before_id = self.temp_next_id;
             let candidate = next_temp_name(ty, &mut self.temp_next_id);
@@ -701,14 +702,15 @@ impl<'a> PreviewBuilder<'a> {
 
     /// One full lowering of the function. When the function can have a join
     /// web, `checkpoint` receives the builder as it stands once the prelude is
-    /// done, so a rebuild can resume there; when register reads are followed,
-    /// `stale_reads` receives it too, for the repair of stale ones.
+    /// done, so a rebuild can resume there; when register reads are followed
+    /// or the function makes a supervisor call, `prelude` receives it too, for
+    /// the repair of stale reads and the arguments of the calls.
     fn build_hir_pass_with_checkpoint(
         &mut self,
         name: &str,
         address: u64,
         checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
-        stale_reads: &mut Option<stale_reads::PreludeResume<'a>>,
+        prelude: &mut Option<stale_reads::PreludeResume<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         let _build = trace_span!(
             "preview_build_hir",
@@ -721,9 +723,9 @@ impl<'a> PreviewBuilder<'a> {
         let units = || meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
         let units_before = units();
         self.run_prelude(name, address)?;
-        if self.join_web.follows_reads {
+        if self.join_web.records_reads() {
             let charged = units() - units_before;
-            *stale_reads = Some(stale_reads::PreludeResume::new(self, charged));
+            *prelude = Some(stale_reads::PreludeResume::new(self, charged));
         }
         if self.join_web.seed.is_none()
             && !self.join_web.repair_disabled
@@ -770,6 +772,7 @@ impl<'a> PreviewBuilder<'a> {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
         MlilPreviewError::work_budget_checkpoint()?;
+        self.widen_supervisor_call_parameters();
         self.prime_call_result_bindings();
         self.prepare_checked_ssa_emission(scalar_ssa_checked);
         self.decide_pair_returns();

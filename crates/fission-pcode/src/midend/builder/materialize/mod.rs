@@ -382,7 +382,9 @@ impl<'a> PreviewBuilder<'a> {
         if diag {
             Self::report_large_statements(block_idx, &lowered);
         }
+        let from = body.len();
         body.extend(lowered);
+        self.apply_supervisor_call_plan(block_idx, from, &mut body);
         body.extend(self.composed_exit_stmts(block_idx));
         self.append_ssa_edge_copies(block_idx, &mut body)?;
         self.append_split_join_copies(block_idx, &mut body);

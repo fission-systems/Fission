@@ -302,32 +302,60 @@ fn a_flag_intrinsic_keeps_computing_at_the_narrow_width() {
 }
 
 #[test]
-fn a_widening_cast_reads_the_extension_the_declared_type_gives() {
-    // `(long long)narrow` extends by the declared (unsigned) type of the
-    // narrow variable. The signed 32-bit table read assigned to it would be
-    // sign-extended in the wide storage, so the assignment is made explicit.
+fn a_widening_cast_reads_the_extension_it_names() {
+    // `(long long)narrow` is a sign extension also when type recovery made
+    // `narrow` unsigned: apart from a merge, it ends as `(long long)(int)narrow`.
+    // The unsigned table read assigned to it has to be sign-extended in the
+    // wide storage.
+    let extend = |narrow: PreHirExpr| PreHirExpr::Cast {
+        ty: int(64, true),
+        expr: Box::new(narrow),
+    };
+    let mut func = function_with_reader(int(32, true), |narrow, _| {
+        compare(
+            PreHirBinaryOp::Ne,
+            extend(narrow),
+            PreHirExpr::Const(0, int(64, true)),
+        )
+    });
+    let mut unmerged = func.clone();
+    crate::cleanup::canonicalize_extension_binding_casts(&mut unmerged);
+    let Some(PreHirStmt::If { cond, .. }) = unmerged.body.last() else {
+        panic!("{:?}", unmerged.body.last());
+    };
+    let view = PreHirExpr::Cast {
+        ty: int(32, true),
+        expr: Box::new(var("temp_narrow")),
+    };
+    assert!(
+        matches!(cond, PreHirExpr::Binary { lhs, .. } if **lhs == extend(view)),
+        "{cond:?}"
+    );
+
+    assert!(apply_variable_merge_pass(&mut func));
+    assert_eq!(func.locals.len(), 1);
+    let rhs = narrow_assign(&func);
+    assert!(
+        matches!(rhs, PreHirExpr::Cast { ty, .. } if *ty == int(32, true)),
+        "{rhs:?}"
+    );
+}
+
+#[test]
+fn a_zero_extending_cast_of_a_signed_name_is_kept() {
+    // `(ulong)narrow` with a signed `narrow` is a zero extension.
     let mut func = function_with_reader(int(32, true), |narrow, _| {
         compare(
             PreHirBinaryOp::Ne,
             PreHirExpr::Cast {
-                ty: int(64, true),
+                ty: int(64, false),
                 expr: Box::new(narrow),
             },
-            PreHirExpr::Const(0, int(64, true)),
+            PreHirExpr::Const(0, int(64, false)),
         )
     });
-    for stmt in &mut func.body {
-        if let PreHirStmt::Assign {
-            lhs: PreHirLValue::Var(name),
-            rhs,
-            ..
-        } = stmt
-        {
-            if name == "temp_narrow" {
-                *rhs = load(int(32, true));
-            }
-        }
-    }
+    func.locals[1].ty = int(32, true);
+    func.body[2] = assign("temp_narrow", load(int(32, true)));
     assert!(apply_variable_merge_pass(&mut func));
     assert_eq!(func.locals.len(), 1);
     let rhs = narrow_assign(&func);
