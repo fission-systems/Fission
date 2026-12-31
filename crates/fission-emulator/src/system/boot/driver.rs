@@ -237,6 +237,8 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
                 ram_bytes,
             )?;
             machine.cpu = X86SystemState::long_mode_flat(plan.cr3);
+            machine.cpu.gdtr.base = plan.gdt_base;
+            machine.cpu.gdtr.limit = plan.gdt_limit;
             (
                 plan.entry_rip,
                 "x86:LE:64:default",
@@ -377,17 +379,26 @@ mod tests {
 
     #[test]
     fn driver_boots_linux_bzimage_and_multiboot1_end_to_end() {
-        // 1) Linux bzImage (64-bit, CR0.PG=1 2 MiB huge pages): print 'L' to COM1 & power off.
-        let mut payload = vec![0x90u8; 0x240];
+        // 1) Linux bzImage (64-bit, CR0.PG=1 2 MiB huge pages): verify SGDT exposes the
+        //    boot GDT (base=0x500, limit=31), print 'L' (or 'E' on mismatch), & power off.
+        let mut payload = vec![0x90u8; 0x260];
         #[rustfmt::skip]
         let code64: &[u8] = &[
-            0x66, 0xBA, 0xF8, 0x03, // mov dx, 0x3F8
-            0xB0, b'L',             // mov al, 'L'
-            0xEE,                   // out dx, al
-            0x66, 0xBA, 0x04, 0x06, // mov dx, 0x604
-            0x66, 0xB8, 0x00, 0x20, // mov ax, 0x2000
-            0x66, 0xEF,             // out dx, ax
-            0xF4,                   // hlt
+            0x48, 0x83, 0xEC, 0x10,       // sub rsp, 16
+            0x0F, 0x01, 0x04, 0x24,       // sgdt [rsp]
+            0xB0, b'E',                   // mov al, 'E'
+            0x66, 0x83, 0x3C, 0x24, 0x1F, // cmp word [rsp], 0x1F
+            0x75, 0x0D,                   // jne out_char
+            0x48, 0x81, 0x7C, 0x24, 0x02, 0x00, 0x05, 0x00, 0x00, // cmp qword [rsp+2], 0x500
+            0x75, 0x02,                   // jne out_char
+            0xB0, b'L',                   // mov al, 'L'
+            // out_char:
+            0x66, 0xBA, 0xF8, 0x03,       // mov dx, 0x3F8
+            0xEE,                         // out dx, al
+            0x66, 0xBA, 0x04, 0x06,       // mov dx, 0x604
+            0x66, 0xB8, 0x00, 0x20,       // mov ax, 0x2000
+            0x66, 0xEF,                   // out dx, ax
+            0xF4,                         // hlt
         ];
         payload[0x200..0x200 + code64.len()].copy_from_slice(code64);
         let setup_sects = 4u8;
