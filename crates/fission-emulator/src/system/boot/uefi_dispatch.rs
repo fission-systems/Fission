@@ -410,10 +410,15 @@ pub fn install_uefi_dispatch_env(
     co[0x48..0x50].copy_from_slice(&con_out_mode.to_le_bytes());
     bus.load_phys_bytes(con_out, &co)?;
 
-    // EFI_SIMPLE_TEXT_INPUT_PROTOCOL (Reset +0x00, ReadKeyStroke +0x08).
+    let mut fw = UefiFirmware::new(heap_base, heap_size, gop, gop_protocol);
+    let wait_for_key = fw.create_event_typed(0);
+    fw.set_wait_for_key_event(wait_for_key);
+
+    // EFI_SIMPLE_TEXT_INPUT_PROTOCOL (Reset +0x00, ReadKeyStroke +0x08, WaitForKey +0x10).
     let mut ci = [0u8; 32];
     ci[0x00..0x08].copy_from_slice(&UefiServiceId::ConInReset.trap_addr().to_le_bytes());
     ci[0x08..0x10].copy_from_slice(&UefiServiceId::ConInReadKeyStroke.trap_addr().to_le_bytes());
+    ci[0x10..0x18].copy_from_slice(&wait_for_key.to_le_bytes());
     bus.load_phys_bytes(con_in, &ci)?;
 
     // EFI_BOOT_SERVICES (376 bytes covering up to SetMem at +0x168).
@@ -543,7 +548,6 @@ pub fn install_uefi_dispatch_env(
         config_table,
         gop_protocol,
     };
-    let fw = UefiFirmware::new(heap_base, heap_size, gop, gop_protocol);
     Ok((env, fw))
 }
 
@@ -820,16 +824,26 @@ pub fn dispatch_uefi_call(
             if bus.read_phys_bytes(rdx, &mut guid).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
+            let attr_ptr = r8;
             let data_size_ptr = r9;
+            if data_size_ptr == 0 {
+                return EFI_INVALID_PARAMETER;
+            }
             let data_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
-            match fw.get_variable(guid, &name) {
-                Ok(bytes) => {
+            match fw.get_variable_attrs(guid, &name) {
+                Ok((bytes, attrs)) => {
                     let cap = bus.read_phys_u64(data_size_ptr) as usize;
                     let _ =
                         bus.write_phys_bytes(data_size_ptr, &(bytes.len() as u64).to_le_bytes());
                     if cap < bytes.len() {
                         crate::system::boot::uefi_services::EFI_BUFFER_TOO_SMALL
                     } else {
+                        if attr_ptr != 0 {
+                            let _ = bus.write_phys_bytes(attr_ptr, &attrs.to_le_bytes());
+                        }
+                        if !bytes.is_empty() && data_ptr == 0 {
+                            return EFI_INVALID_PARAMETER;
+                        }
                         let _ = bus.write_phys_bytes(data_ptr, bytes);
                         EFI_SUCCESS
                     }
@@ -861,7 +875,7 @@ pub fn dispatch_uefi_call(
             if data_size > 0 && bus.read_phys_bytes(data_ptr, &mut data).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
-            fw.set_variable(guid, &name, data)
+            fw.set_variable_with_attrs(guid, &name, r8 as u32, data)
         }
         UefiServiceId::BsHandleProtocol => {
             let mut guid = [0u8; 16];
@@ -3628,5 +3642,82 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
             dispatch_uefi_call(&mut fw, &mut bus, blt, env.gop_protocol, 0, 0, 0, 0),
             crate::system::boot::uefi_services::EFI_UNSUPPORTED
         );
+    }
+
+    #[test]
+    fn uefi_nvram_roundtrips_attributes_and_conin_wait_for_key_tracks_queue() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x0040_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, mut fw) =
+            install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+
+        // 1) ConIn->WaitForKey (+0x10) is a valid non-null event tracking key_queue.
+        let con_in = bus.read_phys_u64(env.system_table + 0x30);
+        let wait_ev = bus.read_phys_u64(con_in + 0x10);
+        assert_ne!(wait_ev, 0);
+        let not_ready = crate::system::boot::uefi_services::EFI_NOT_READY;
+        assert_eq!(fw.check_event(wait_ev), not_ready);
+        fw.push_key(0, b'A' as u16);
+        assert_eq!(fw.check_event(wait_ev), EFI_SUCCESS);
+        assert_eq!(fw.read_key_stroke(), Ok((0, b'A' as u16)));
+        assert_eq!(fw.check_event(wait_ev), not_ready);
+        fw.push_key(0, b'B' as u16);
+        assert_eq!(fw.wait_for_event(&[wait_ev]), Ok(0));
+        assert_eq!(fw.reset_input(), EFI_SUCCESS);
+        assert_eq!(fw.check_event(wait_ev), not_ready);
+
+        // 2) SetVariable stores attributes (r8) and GetVariable writes them back (r8).
+        let name_ptr = 0x12_0000u64;
+        let guid_ptr = 0x12_0040u64;
+        let data_in = 0x12_0080u64;
+        let attrs_out = 0x12_0090u64;
+        let size_ptr = 0x12_00A0u64;
+        let data_out = 0x12_00B0u64;
+        let rsp = 0x12_0100u64;
+        let name_u16: Vec<u8> = "BootOrder\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let guid = [0x61u8; 16];
+        bus.write_phys_bytes(name_ptr, &name_u16).unwrap();
+        bus.write_phys_bytes(guid_ptr, &guid).unwrap();
+        bus.write_phys_bytes(data_in, &[0x01, 0x02]).unwrap();
+        bus.write_phys_u64(rsp + 0x28, data_in);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsSetVariable,
+                name_ptr,
+                guid_ptr,
+                0x06, // EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS
+                2,
+                rsp
+            ),
+            EFI_SUCCESS
+        );
+        bus.write_phys_u32(attrs_out, 0xDEAD_BEEF);
+        bus.write_phys_u64(size_ptr, 8);
+        bus.write_phys_u64(rsp + 0x28, data_out);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsGetVariable,
+                name_ptr,
+                guid_ptr,
+                attrs_out,
+                size_ptr,
+                rsp
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u32(attrs_out), 0x06);
+        assert_eq!(bus.read_phys_u64(size_ptr), 2);
+        let mut got = [0u8; 2];
+        bus.read_phys_bytes(data_out, &mut got).unwrap();
+        assert_eq!(got, [0x01, 0x02]);
     }
 }
