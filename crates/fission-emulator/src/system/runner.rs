@@ -76,32 +76,19 @@ fn sync_machine_control_regs(
     let g_cr4 = emu.read_register_u64("CR4").ok();
     let mut flush_jit = false;
     let mut m = machine.lock().expect("PcMachine lock poisoned");
-    if let Some(v) = g_cr4
-        && v != 0
-        && v != m.cpu.cr4
-    {
+    if let Some(v) = g_cr4.filter(|&v| v != 0 && v != m.cpu.cr4) {
         let flush_global = ((v ^ m.cpu.cr4) & crate::system::x86::cr4::PGE) != 0;
         m.cpu.cr4 = v;
         m.mmu.flush_tlb(flush_global);
-        if flush_global {
-            flush_jit = true;
-        }
+        flush_jit |= flush_global;
     }
-    if let Some(v) = g_cr0
-        && v != 0
-        && v != m.cpu.cr0
-    {
+    if let Some(v) = g_cr0.filter(|&v| v != 0 && v != m.cpu.cr0) {
         let mode_changed =
             ((v ^ m.cpu.cr0) & (crate::system::x86::cr0::PG | crate::system::x86::cr0::PE)) != 0;
         m.cpu.write_cr0(v);
-        if mode_changed {
-            flush_jit = true;
-        }
+        flush_jit |= mode_changed;
     }
-    if let Some(v) = g_cr3
-        && v != 0
-        && v != m.cpu.cr3
-    {
+    if let Some(v) = g_cr3.filter(|&v| v != 0 && v != m.cpu.cr3) {
         m.cpu.cr3 = v;
         m.mmu.flush_tlb(false);
         flush_jit = true;
@@ -205,6 +192,55 @@ fn deliver_ap_lapic_irq(
     deliver_ap_vector(machine, emu, mode, vec, emu.pc, None, false, stats)
 }
 
+fn exec_ap_instruction(
+    machine: &Arc<Mutex<PcMachine>>,
+    emu: &mut Emulator,
+    ms: &mut ModeSwitcher,
+    mode: X86Mode,
+    is_sti: bool,
+    stats: &mut SystemRunStats,
+) -> Result<()> {
+    let fault_pc = emu.pc;
+    let rf = pack_live_rflags(emu);
+    {
+        let mut m = machine.lock().expect("PcMachine lock poisoned");
+        m.last_page_fault = None;
+        m.current_rflags = rf;
+    }
+    if let Err(err) = emu.step_single_instruction() {
+        let fault = machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .last_page_fault
+            .take();
+        let Some(fault) = fault else {
+            return Err(err);
+        };
+        let _ = deliver_ap_vector(
+            machine,
+            emu,
+            mode,
+            vector::PAGE_FAULT,
+            fault_pc,
+            Some(fault.error_code),
+            true,
+            stats,
+        );
+        return Ok(());
+    }
+    if is_sti {
+        machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .cpu
+            .interrupt_shadow = true;
+    }
+    let (new_mode, _) = sync_machine_control_regs(machine, emu);
+    let _ = ms.ensure_mode(emu, new_mode)?;
+    stats.instructions = stats.instructions.saturating_add(1);
+    Ok(())
+}
+
 fn step_swapped_ap(
     machine: &Arc<Mutex<PcMachine>>,
     ap_idx: usize,
@@ -254,65 +290,23 @@ fn step_swapped_ap(
     if is_iretq || is_iret_short {
         let sp = read_stack_ptr(emu, mode);
         let live_rf = pack_live_rflags(emu);
-        let ret = {
+        let (out, new_base) = {
             let mut m = machine.lock().expect("PcMachine lock poisoned");
             let out = unwind_iret(&mut m, mode, sp, live_rf)?;
-            let new_base = if mode == X86Mode::Real {
+            let base = if mode == X86Mode::Real {
                 m.cpu.cs.base
             } else {
                 0
             };
-            (out, new_base)
+            (out, base)
         };
-        emu.pc = ret.1.wrapping_add(ret.0.rip);
-        write_stack_ptr(emu, mode, ret.0.rsp);
-        unpack_live_rflags(emu, ret.0.rflags);
+        emu.pc = new_base.wrapping_add(out.rip);
+        write_stack_ptr(emu, mode, out.rsp);
+        unpack_live_rflags(emu, out.rflags);
         stats.instructions = stats.instructions.saturating_add(1);
         return Ok(());
     }
-    let fault_pc = emu.pc;
-    let rf = pack_live_rflags(emu);
-    {
-        let mut m = machine.lock().expect("PcMachine lock poisoned");
-        m.last_page_fault = None;
-        m.current_rflags = rf;
-    }
-    match emu.step_single_instruction() {
-        Ok(_) => {
-            if is_sti {
-                machine
-                    .lock()
-                    .expect("PcMachine lock poisoned")
-                    .cpu
-                    .interrupt_shadow = true;
-            }
-            let (new_mode, _) = sync_machine_control_regs(machine, emu);
-            let _ = ms.ensure_mode(emu, new_mode)?;
-            stats.instructions = stats.instructions.saturating_add(1);
-            Ok(())
-        }
-        Err(err) => {
-            let fault = machine
-                .lock()
-                .expect("PcMachine lock poisoned")
-                .last_page_fault
-                .take();
-            let Some(fault) = fault else {
-                return Err(err);
-            };
-            let _ = deliver_ap_vector(
-                machine,
-                emu,
-                mode,
-                vector::PAGE_FAULT,
-                fault_pc,
-                Some(fault.error_code),
-                true,
-                stats,
-            );
-            Ok(())
-        }
-    }
+    exec_ap_instruction(machine, emu, ms, mode, is_sti, stats)
 }
 
 fn read_stack_ptr(emu: &mut Emulator, mode: X86Mode) -> u64 {
