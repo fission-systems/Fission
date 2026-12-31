@@ -1,4 +1,5 @@
 use super::*;
+use crate::midend::builder::entry_float_reads::CopiedFloatUse;
 
 impl<'a> PreviewBuilder<'a> {
     /// Load element type: float when same-block non-copy consumers are
@@ -125,11 +126,14 @@ impl<'a> PreviewBuilder<'a> {
                 let input = &op.inputs[0];
                 let expr = self.lower_varnode(input, visiting)?;
                 // An integer view of a `float` converts it; an operand of a
-                // floating-point operation is the number.
-                if self.copy_feeds_float_operation(op)
+                // floating-point operation is the number, and so is what one
+                // floating-point register hands to the next.
+                if let Some(number) = self.copied_float_use(op)
                     && self.names_float_register_of_width(&expr, input.size * 8)
                 {
-                    self.note_operand_metatypes(PcodeOpcode::FloatNeg, &[&expr]);
+                    if number == CopiedFloatUse::Operand {
+                        self.note_operand_metatypes(PcodeOpcode::FloatNeg, &[&expr]);
+                    }
                     return Ok(expr);
                 }
                 Ok(self.coerce_varnode_storage_view(expr, input, false))

@@ -113,3 +113,39 @@ fn riscv_single_precision_operands_are_not_converted_to_integers() {
         }
     }
 }
+
+/// `fmv.s` and `fsw` move the number through the same kind of copy. A `(uint)`
+/// there returned `min(0.5, 2.0)` as 0.
+#[test]
+fn riscv_single_precision_moves_are_not_converted_to_integers() {
+    let cases: [(&str, &[u32], &str); 2] = [
+        // fmv.s fa5, fa0; fmv.s fa0, fa1; flt.s a5, fa5, fa1; beqz a5, .+8; fmv.s fa0, fa5
+        (
+            "min_moves",
+            &[
+                0x20a5_07d3,
+                0x20b5_8553,
+                0xa0b7_97d3,
+                0x0007_8463,
+                0x20f7_8553,
+            ],
+            " = fa1;",
+        ),
+        // fadd.s fa0, fa0, fa0; fsw fa0, 0(a0)
+        (
+            "store_sum",
+            &[0x00a5_7553, 0x00a5_2027],
+            "*(float *)(a0) = ",
+        ),
+    ];
+    for (name, insns, text) in cases {
+        let bytes: Vec<u8> = insns
+            .iter()
+            .chain(&[0x0000_8067]) // ret
+            .flat_map(|insn| insn.to_le_bytes())
+            .collect();
+        let code = decompile(name, &bytes);
+        assert!(!code.contains("(uint)"), "{name}: `(uint)` in:\n{code}");
+        assert!(code.contains(text), "{name}: no `{text}`:\n{code}");
+    }
+}
