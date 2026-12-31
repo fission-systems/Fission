@@ -671,19 +671,20 @@ impl SystemRunner {
                 let r8 = emu.read_register_u64("R8").unwrap_or(0);
                 let r9 = emu.read_register_u64("R9").unwrap_or(0);
                 let rsp = emu.read_register_u64("RSP").unwrap_or(0);
-                let (status, ret_addr, reset_req) = {
+                let (status, ret_addr, reset_req, exit_req) = {
                     let mut m = self.machine.lock().expect("PcMachine lock poisoned");
                     let mut fw = fw_arc.lock().expect("UefiFirmware lock poisoned");
                     let st =
                         dispatch_uefi_call(&mut fw, &mut m.bus, service, rcx, rdx, r8, r9, rsp);
                     let rr = fw.reset_request.take();
+                    let er = fw.exit_request.take();
                     let mut ret_bytes = [0u8; 8];
                     let ret = if m.read_virt_bytes(rsp, &mut ret_bytes, 0).is_ok() {
                         u64::from_le_bytes(ret_bytes)
                     } else {
                         m.bus.read_phys_u64(rsp)
                     };
-                    (st, ret, rr)
+                    (st, ret, rr, er)
                 };
                 let _ = emu.write_register_u64("RAX", status);
                 let _ = emu.write_register_u64("RSP", rsp.wrapping_add(8));
@@ -697,6 +698,9 @@ impl SystemRunner {
                         // EfiResetCold / EfiResetWarm / EfiResetPlatformSpecific
                         stats.reset_requested = true;
                     }
+                    break;
+                }
+                if exit_req.is_some() {
                     break;
                 }
                 continue;
