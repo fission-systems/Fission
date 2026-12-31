@@ -223,6 +223,7 @@ pub struct UefiFirmware {
     gop_addr: u64,
     pub gop: GopMode,
     protocols: BTreeMap<[u8; 16], u64>,
+    pub handles: crate::system::boot::uefi_handles::HandleRegistry,
     pub virtual_address_map_set: bool,
     virtual_mappings: Vec<(u64, u64, u64)>, // (phys_start, phys_end, virt_start)
     pub reset_request: Option<u32>,
@@ -256,6 +257,7 @@ impl UefiFirmware {
             gop_addr,
             gop,
             protocols: BTreeMap::new(),
+            handles: crate::system::boot::uefi_handles::HandleRegistry::default(),
             virtual_address_map_set: false,
             virtual_mappings: Vec::new(),
             reset_request: None,
@@ -724,6 +726,16 @@ impl UefiFirmware {
     /// Register a protocol interface address returned by `LocateProtocol`/`HandleProtocol`.
     pub fn register_protocol(&mut self, guid: [u8; 16], iface_addr: u64) {
         self.protocols.insert(guid, iface_addr);
+    }
+
+    pub(crate) fn open_protocol_on_handle(&self, handle: u64, guid: &[u8; 16]) -> Result<u64, u64> {
+        self.handles
+            .open_on_handle(handle, guid, self.locate_protocol(guid).ok())
+    }
+
+    pub(crate) fn locate_handles_by_protocol(&self, guid: &[u8; 16]) -> Vec<u64> {
+        self.handles
+            .locate_handles(guid, self.locate_protocol(guid).is_ok())
     }
 
     pub fn console_output(&self) -> &str {
