@@ -144,6 +144,58 @@ impl<'a> PreviewBuilder<'a> {
         reached
     }
 
+    /// Whether `expr` is the variable of a floating-point register, bound at
+    /// `bits` bits.
+    pub(super) fn names_float_register_of_width(&self, expr: &PreHirExpr, bits: u32) -> bool {
+        matches!(
+            self.lookup_expr_source_type(expr),
+            NirType::Int { bits: bound, .. } | NirType::Float { bits: bound } if bound == bits
+        ) && matches!(expr, PreHirExpr::Var(name)
+            if self.float_bank_abi().is_float_register(name))
+    }
+
+    /// Whether a floating-point operation of the same instruction reads the
+    /// temporary that `copy`, the operation at the current site, writes. RV64
+    /// reads the operands of `flt.s` through such copies, and `fmin.s` makes
+    /// several of one operand.
+    pub(super) fn copy_feeds_float_operation(&self, copy: &PcodeOp) -> bool {
+        let (Some(site), Some(output)) = (self.current_lowering_site, copy.output.as_ref()) else {
+            return false;
+        };
+        if !is_unique_space_id(output.space_id) {
+            return false;
+        }
+        let block_idx = self.pcode_block_idx(site.block_idx);
+        let blocks = &self.pcode.blocks;
+        let Some([at_site, rest @ ..]) = blocks[block_idx].ops.get(site.op_idx..) else {
+            return false;
+        };
+        if at_site.seq_num != copy.seq_num || at_site.output != copy.output {
+            return false;
+        }
+        // The blocks of a split instruction follow each other.
+        let instruction = rest
+            .iter()
+            .chain(blocks[block_idx + 1..].iter().flat_map(|block| &block.ops))
+            .take_while(|op| op.address == copy.address);
+        let mut copies = vec![VarnodeKey::from(output)];
+        for op in instruction {
+            let written = op.output.as_ref().map(VarnodeKey::from);
+            let reads_copy =
+                (op.inputs.iter()).any(|input| copies.contains(&VarnodeKey::from(input)));
+            if reads_copy && is_float_operation(op.opcode) {
+                return true;
+            }
+            if let Some(written) = written {
+                copies.retain(|copy| *copy != written);
+                if reads_copy && op.opcode == PcodeOpcode::Copy {
+                    copies.push(written);
+                }
+            }
+        }
+        false
+    }
+
     /// Whether `op` uses the bits of `vn` rather than its value: it computes
     /// with them as an integer, or moves them out of the float registers.
     fn reads_as_bits(

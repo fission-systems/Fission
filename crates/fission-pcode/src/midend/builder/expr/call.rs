@@ -376,9 +376,9 @@ impl<'a> PreviewBuilder<'a> {
             let c = it.next().unwrap();
             let (a, b, c) = if op.inputs.len() == 4 {
                 (
-                    self.float_operand(a, &op.inputs[1]),
-                    self.float_operand(b, &op.inputs[2]),
-                    self.float_operand(c, &op.inputs[3]),
+                    super::op_lowering::coerce_float_const_operand(a, &op.inputs[1]),
+                    super::op_lowering::coerce_float_const_operand(b, &op.inputs[2]),
+                    super::op_lowering::coerce_float_const_operand(c, &op.inputs[3]),
                 )
             } else {
                 (a, b, c)
@@ -442,7 +442,7 @@ impl<'a> PreviewBuilder<'a> {
             .map(|input| {
                 let expr = self.lower_varnode(input, visiting)?;
                 Ok(if is_float_input {
-                    self.float_operand(expr, input)
+                    super::op_lowering::coerce_float_const_operand(expr, input)
                 } else {
                     expr
                 })
