@@ -342,10 +342,14 @@ pub(super) fn is_generic_void_pointer_type_name(type_name: &str) -> bool {
 }
 
 /// Passing a `float` to a `double` parameter converts the value, so the
-/// parameter's type says nothing about how the argument was declared. Neither
-/// does it when the argument is known only by its width, and that is another
-/// one: the 4-byte `x` of `__isnan((long double)x)` is not a `double`.
+/// parameter's type says nothing about how the argument was declared.
 fn converts_float_width(ty: &NirType, declared: &str) -> bool {
+    matches!(ty, NirType::Float { .. }) && is_of_another_float_width(ty, declared)
+}
+
+/// Whether `ty`, a number or a word of that many bits, is not as wide as the
+/// floating-point type `declared`.
+pub(super) fn is_of_another_float_width(ty: &NirType, declared: &str) -> bool {
     let (NirType::Float { bits } | NirType::Int { bits, .. }) = ty else {
         return false;
     };
