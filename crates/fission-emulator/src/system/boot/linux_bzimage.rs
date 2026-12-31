@@ -137,6 +137,25 @@ pub struct LinuxBootPlan {
     pub initrd_addr: Option<u64>,
 }
 
+/// Install 4-level identity-mapped page tables covering `0..4 GiB`:
+/// - `PDPT[0]` -> `PD` (512 × 2 MiB huge pages for `0..1 GiB`)
+/// - `PDPT[1..4]` -> 1 GiB huge pages covering `1..4 GiB` (ECAM, GOP, IOAPIC, HPET, LAPIC)
+pub fn install_identity_4g_page_tables(
+    bus: &mut SystemBus,
+    pml4_addr: u64,
+    pdpt_addr: u64,
+    pd_addr: u64,
+) {
+    bus.write_phys_u64(pml4_addr, pdpt_addr | 0x03);
+    bus.write_phys_u64(pdpt_addr, pd_addr | 0x03);
+    for gi in 1..4u64 {
+        bus.write_phys_u64(pdpt_addr + gi * 8, (gi << 30) | 0x83);
+    }
+    for i in 0..512u64 {
+        bus.write_phys_u64(pd_addr + i * 8, (i << 21) | 0x83);
+    }
+}
+
 /// Load a Linux `bzImage` (plus optional `cmdline` and `initrd`) into `bus`.
 ///
 /// Sets up:
@@ -235,19 +254,8 @@ pub fn load_linux_bzimage(
         bus.write_phys_u64(GDT_ADDR + (i as u64) * 8, desc);
     }
 
-    // 64-bit identity map covering the full 4 GiB address space:
-    // - PDPT[0] -> PD (512 × 2 MiB pages for 0..1 GiB)
-    // - PDPT[1..4] -> 1 GiB huge pages covering 1..4 GiB (ECAM, GOP, IOAPIC, HPET, LAPIC)
     let _ = SegmentCache::flat_64_code(0x10, 0);
-    bus.write_phys_u64(PML4_ADDR, PDPT_ADDR | 0x03);
-    bus.write_phys_u64(PDPT_ADDR, PD_ADDR | 0x03);
-    for gi in 1..4u64 {
-        bus.write_phys_u64(PDPT_ADDR + gi * 8, (gi << 30) | 0x83);
-    }
-    for i in 0..512u64 {
-        let phys = i << 21;
-        bus.write_phys_u64(PD_ADDR + i * 8, phys | 0x83);
-    }
+    install_identity_4g_page_tables(bus, PML4_ADDR, PDPT_ADDR, PD_ADDR);
 
     // Per Linux 64-bit boot protocol, startup_64 sits at kernel_addr + 0x200.
     let entry_rip = kernel_addr
