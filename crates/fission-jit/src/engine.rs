@@ -312,12 +312,16 @@ impl JitEngine {
         let Some(offset) = self.registry.slab_offset(guest_pc) else {
             return Err(JitEngineError::BlockNotFound(guest_pc));
         };
+        let has_ram = !ram.is_empty();
         self.registry.finalize_executable()?;
-        self.tlb.flush_all();
+        if has_ram {
+            self.tlb.flush_all();
+        }
 
         struct ScopedRamGuard<'a> {
             ctx: &'a mut JitContext,
             tlb: &'a mut SoftTlb,
+            flush_tlb: bool,
             prev_load: crate::context::SlowLoadFn,
             prev_store: crate::context::SlowStoreFn,
         }
@@ -332,13 +336,16 @@ impl JitEngine {
                 self.ctx.io_write = None;
                 self.ctx.slow_load = self.prev_load;
                 self.ctx.slow_store = self.prev_store;
-                self.tlb.flush_all();
+                if self.flush_tlb {
+                    self.tlb.flush_all();
+                }
             }
         }
 
         let guard = ScopedRamGuard {
             prev_load: ctx.slow_load,
             prev_store: ctx.slow_store,
+            flush_tlb: has_ram,
             ctx,
             tlb: &mut self.tlb,
         };
@@ -664,5 +671,48 @@ mod tests {
         assert!(ctx.io_ptr.is_null());
         assert!(ctx.io_read.is_none());
         assert!(ctx.io_write.is_none());
+    }
+
+    #[test]
+    fn empty_ram_io_call_routes_all_loads_through_io_after_ram_call() {
+        #[derive(Default)]
+        struct CountingIo(u64);
+        impl JitIoBus for CountingIo {
+            fn mmio_read(&mut self, addr: u64, _size: u8) -> u64 {
+                self.0 += 1;
+                addr ^ 0xA5A5
+            }
+            fn mmio_write(&mut self, _addr: u64, _size: u8, _value: u64) {}
+        }
+        let mut engine = JitEngine::new(64 * 1024, 2, 1, 3).unwrap();
+        let ops = vec![PcodeOp {
+            opcode: PcodeOpcode::Load,
+            inputs: vec![Varnode::constant(3, 4), Varnode::constant(0, 8)],
+            output: Some(reg_vn(0, 8)),
+            address: 0x4000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        }];
+        engine.compile_and_install(0x4000, &ops, 0x4004, 1).unwrap();
+
+        // First call uses non-empty RAM (populates and flushes SoftTlb on exit).
+        let mut ram = vec![0x11u8; 4096];
+        let mut io = CountingIo::default();
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = 16;
+        engine
+            .run_block_with_ram_and_io(0x4000, &mut ctx, &mut ram, &mut io)
+            .unwrap();
+        assert_eq!(ctx.regs[0], 0x1111_1111_1111_1111);
+        assert_eq!(io.0, 0);
+
+        // Next call uses empty RAM (`SystemBusJitIo` path): must not hit stale SoftTlb.
+        let mut empty = [];
+        ctx.remaining_cycles = 16;
+        engine
+            .run_block_with_ram_and_io(0x4000, &mut ctx, &mut empty, &mut io)
+            .unwrap();
+        assert_eq!(ctx.regs[0], 0xA5A5);
+        assert_eq!(io.0, 1);
     }
 }
