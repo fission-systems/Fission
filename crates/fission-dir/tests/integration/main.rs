@@ -35,6 +35,7 @@ mod symbolic_calls;
 mod symbolic_intrinsics;
 mod symbolic_memory;
 mod symbolic_path_coverage;
+mod unanswered_result;
 
 #[test]
 fn every_file_is_a_module() {

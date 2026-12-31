@@ -104,6 +104,14 @@ pub trait CallingConvention: Send + Sync {
         &[]
     }
 
+    /// Whether a caller passes arguments where [`Self::arg_regs`] and
+    /// [`Self::stack_arg_offset`] say. `false` for a virtual machine whose
+    /// parameters live in the callee's frame (JVM locals, Dalvik input
+    /// registers): writing them elsewhere would run the method on zeros.
+    fn takes_call_arguments(&self) -> bool {
+        true
+    }
+
     /// The register pair that carries a return value twice the register width,
     /// as `[low word, high word]`, for the target's byte order.
     ///
@@ -113,6 +121,12 @@ pub trait CallingConvention: Send + Sync {
     /// of reading one register.
     fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
         None
+    }
+
+    /// The registers a floating-point or vector result can come back in, `None` where this table
+    /// does not know them.
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        self.typed_abi().map(TypedAbi::fp_return_registers)
     }
 
     /// The integer registers a callee may leave holding anything: the ABI's

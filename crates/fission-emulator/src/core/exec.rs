@@ -772,11 +772,15 @@ impl Emulator {
                 // A seek settling on this stub ends at its step whatever the
                 // stub touches, as a block's hit does not end it either.
                 let settling = self.seek_is_settling();
+                // The gateway page is the kernel, not an import: what it leaves
+                // unanswered is not varied, so the run stays unproven.
+                let dispatched = if gateway { None } else { self.before_import() };
                 let result = if gateway {
                     crate::os::linux::parisc::enter_gateway(self)?
                 } else {
                     self.dispatch_hle_observed(magic, &func_name)?
                 };
+                self.vary_import(dispatched, &result)?;
 
                 match result {
                     HleResult::Deadlock => {

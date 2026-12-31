@@ -534,3 +534,13 @@ args = ["6502", "HuC6280"]
 id = "avr8_push_return_address_by_byte"
 form = "in-place"
 args = ["Atmel/avr8.sinc"]
+
+[[patch]]
+id = "jvm_float_semantics"
+form = "in-place"
+args = ["JVM/JVM.slaspec"]
+
+[[patch]]
+id = "dalvik_arithmetic_semantics"
+form = "in-place"
+args = ["Dalvik/Dalvik_Base.sinc"]

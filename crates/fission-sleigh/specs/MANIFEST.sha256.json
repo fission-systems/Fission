@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "fb17e76ae8758659a0164e4acff47e9b57b219319b15269374eb26c11ae5cd18",
-      "size": 95574,
+      "sha256": "b838523be02706233d76c86892c087ae85704eb312235d5f66805c308347d538",
+      "size": 96127,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "703054266abead98366f7423c47e5718fc0baeef5db08fe1571d6295401c985c",
+      "sha256": "3655e84804814fc487b76052f897b284ac215e517e64a6bd71021cebcd999868",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -2337,9 +2337,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Dalvik/Dalvik_Base.sinc",
-      "sha256": "092630d946fe4909353c39cba98abe81c925df3f731d90b4689aeed3100a0f27",
-      "size": 68872,
-      "source_path": "crates/fission-sleigh/specs/languages/Dalvik/Dalvik_Base.sinc"
+      "sha256": "6f22c1476303f9aa033c81ad94ed5a1b6a5c88380b4c05b84c5579203dcbf41d",
+      "size": 69113,
+      "source_path": "crates/fission-sleigh/specs/languages/Dalvik/Dalvik_Base.sinc + local (scripts/sleigh/apply_dalvik_arithmetic_semantics.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Dalvik/Dalvik_Base.slaspec",
@@ -3303,9 +3303,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/JVM/JVM.slaspec",
-      "sha256": "dab95aeb9c0be7084ce489f3e0196d3fc72c4365255089897d45de0b0cfb25ce",
-      "size": 53431,
-      "source_path": "crates/fission-sleigh/specs/languages/JVM/JVM.slaspec"
+      "sha256": "8a17d1814c43a7df7ab3ccd617dc17d908dd5de00db974229f34dc6f8020f68b",
+      "size": 53435,
+      "source_path": "crates/fission-sleigh/specs/languages/JVM/JVM.slaspec + local (scripts/sleigh/apply_jvm_float_semantics.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/JavaCard/javacard.cspec",

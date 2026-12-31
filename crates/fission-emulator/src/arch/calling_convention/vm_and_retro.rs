@@ -24,6 +24,9 @@ impl CallingConvention for EvmCc {
 /// callee's locals), not in registers; the result is `cat2_return_value`.
 pub struct JvmCc;
 impl CallingConvention for JvmCc {
+    fn takes_call_arguments(&self) -> bool {
+        false
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["cat2_return_value"]
     }
@@ -46,6 +49,9 @@ impl CallingConvention for JvmCc {
 /// `resultregw`.
 pub struct DalvikCc;
 impl CallingConvention for DalvikCc {
+    fn takes_call_arguments(&self) -> bool {
+        false
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["resultregw"]
     }

@@ -151,6 +151,14 @@ impl EmulatorMetrics {
         self.unknown_syscalls.values().sum()
     }
 
+    /// Everything the run went past without an answer.
+    pub fn unanswered_total(&self) -> u64 {
+        self.unhandled_userops.values().sum::<u64>()
+            + self.hle_miss_total()
+            + self.unknown_syscall_total()
+            + self.unimplemented_total()
+    }
+
     /// One-line summary for logs.
     pub fn summary_line(&self) -> String {
         let top = self
