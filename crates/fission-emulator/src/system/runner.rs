@@ -923,6 +923,7 @@ impl SystemRunner {
                         match cached_res {
                             CachedDispatch::Hit(next_pc, insns_run) => {
                                 emu.pc = next_pc;
+                                emu.inst_count = emu.inst_count.saturating_add(insns_run);
                                 stats.instructions = stats.instructions.saturating_add(insns_run);
                                 stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
                                 self.sync_control_regs(emu);
@@ -1099,6 +1100,8 @@ impl SystemRunner {
                                                     }
                                                 }
                                                 emu.pc = next_pc;
+                                                emu.inst_count =
+                                                    emu.inst_count.saturating_add(cycles);
                                                 stats.instructions =
                                                     stats.instructions.saturating_add(cycles);
                                                 stats.jit_blocks_run =
@@ -1165,6 +1168,8 @@ impl SystemRunner {
                                                     .record_tb_meta(start_pc, cur_pc, insn_count);
                                             }
                                             emu.pc = next_pc;
+                                            emu.inst_count =
+                                                emu.inst_count.saturating_add(insns_run);
                                             stats.instructions =
                                                 stats.instructions.saturating_add(insns_run);
                                             stats.jit_blocks_run =
