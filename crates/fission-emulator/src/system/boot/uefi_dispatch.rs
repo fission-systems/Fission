@@ -393,13 +393,21 @@ pub fn install_uefi_dispatch_env(
     gop_fns[0x10..0x18].copy_from_slice(&UefiServiceId::GopBlt.trap_addr().to_le_bytes());
     bus.load_phys_bytes(gop_protocol, &gop_fns)?;
 
-    // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL (UEFI 2.70 §12.4: function slots +0x00..=+0x40).
+    // EFI_SIMPLE_TEXT_OUTPUT_MODE (UEFI 2.70 §12.4, 24B at table_base + 0x0150).
+    let con_out_mode = table_base + 0x0150;
+    let mut co_mode = [0u8; 24];
+    co_mode[0x00..0x04].copy_from_slice(&1i32.to_le_bytes()); // MaxMode = 1
+    co_mode[0x08..0x0C].copy_from_slice(&0x07i32.to_le_bytes()); // Attribute = light gray on black
+    bus.load_phys_bytes(con_out_mode, &co_mode)?;
+
+    // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL (UEFI 2.70 §12.4: function slots +0x00..=+0x40, Mode +0x48).
     let mut co = [0u8; 80];
     let noop = UefiServiceId::ConOutNoopSuccess.trap_addr().to_le_bytes();
     for off in [0x00usize, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40] {
         co[off..off + 8].copy_from_slice(&noop);
     }
     co[0x08..0x10].copy_from_slice(&UefiServiceId::ConOutOutputString.trap_addr().to_le_bytes());
+    co[0x48..0x50].copy_from_slice(&con_out_mode.to_le_bytes());
     bus.load_phys_bytes(con_out, &co)?;
 
     // EFI_SIMPLE_TEXT_INPUT_PROTOCOL (Reset +0x00, ReadKeyStroke +0x08).
@@ -2100,6 +2108,12 @@ mod tests {
                 "ConOut slot 0x{off:X}"
             );
         }
+        // ConOut->Mode (+0x48) must point to a valid SIMPLE_TEXT_OUTPUT_MODE struct.
+        let co_mode = bus.read_phys_u64(env.con_out + 0x48);
+        assert_ne!(co_mode, 0);
+        assert_eq!(bus.read_phys_u32(co_mode), 1); // MaxMode
+        assert_eq!(bus.read_phys_u32(co_mode + 0x04), 0); // Mode
+        assert_eq!(bus.read_phys_u32(co_mode + 0x08), 0x07); // Attribute
         let write_fn = bus.read_phys_u64(bio + 0x20);
         let read_blocks_fn = bus.read_phys_u64(bio + 0x18);
         let flush_fn = bus.read_phys_u64(bio + 0x28);
