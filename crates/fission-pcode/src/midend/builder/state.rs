@@ -470,6 +470,9 @@ pub(crate) struct DispatchState {
     /// Dispatch blocks whose predecessors' terminators are being lowered to
     /// bound the selector; a re-entry for the same block gets no bound.
     pub(crate) bound_probes: HashSet<usize>,
+    /// Predecessors that are no conditional branch and that a guard probe has
+    /// already lowered. Lives as long as `terminator_cache`.
+    pub(crate) lowered_guards: HashSet<usize>,
     pub(crate) active_switch_targets: HashSet<usize>,
 }
 
