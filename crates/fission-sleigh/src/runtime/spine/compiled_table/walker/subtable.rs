@@ -81,15 +81,25 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         }
 
         let decode_no_match_address = subtable_decode_address(&sub_ctx)?;
-        let selection = select_constructor_in_with_mode(
-            subtable,
-            table_name,
-            &sub_ctx,
-            self.bind_mode == BindMode::Full,
-        )?
-        .ok_or_else(|| {
-            anyhow!("DecodeNoMatch in subtable {table_name} at 0x{decode_no_match_address:x}")
-        })?;
+        let forced = sub_ctx
+            .forced
+            .and_then(|forced| forced.get(&(table_name.to_string(), sub_ctx.cursor)));
+        let selection = match forced {
+            Some(choice) => {
+                let subtable = subtable
+                    .ok_or_else(|| anyhow!("missing subtable {table_name} for forced selection"))?;
+                forced_selection(subtable, table_name, &sub_ctx, choice)?
+            }
+            None => select_constructor_in_with_mode(
+                subtable,
+                table_name,
+                &sub_ctx,
+                self.bind_mode == BindMode::Full,
+            )?
+            .ok_or_else(|| {
+                anyhow!("DecodeNoMatch in subtable {table_name} at 0x{decode_no_match_address:x}")
+            })?,
+        };
         if crate::runtime::diagnostics::terminal_reselect_trace_enabled() {
             eprintln!(
                 "[decode-subtable selection] table={} ctor={} mnemonic={} source={}",

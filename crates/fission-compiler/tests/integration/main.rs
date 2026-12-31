@@ -6,6 +6,7 @@ mod common;
 
 mod boundary;
 mod differential;
+mod golden;
 mod image;
 mod native;
 mod pipeline;

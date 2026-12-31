@@ -105,6 +105,10 @@ pub use sla_maps::{
     try_sla_runtime_maps_for_load_spec, try_userop_map_for_load_spec, userop_map_for_load_spec,
     SlaRuntimeMaps,
 };
+pub use spine::compiled_table::encode::{
+    reads_as, Alias, EncodeError, Encoded, Encoder, InstructionRequest, Operand, ReadsAs, Required,
+};
+pub use spine::compiled_table::{Base, Witness};
 pub use spine::{LanguageRuntime, ProcessorRuntimeProfile, RuntimeAttemptReport, RuntimeEndian};
 pub use userop_classes::{classed_userop_names, userop_class_of, userop_classes};
 

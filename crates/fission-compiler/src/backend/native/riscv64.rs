@@ -1,7 +1,18 @@
 //! RV64I encoder (LP64, no `M`, no compressed instructions). Multiplication by
 //! a variable and every division call a helper emitted into the same object.
 
-use super::asm::{Alu, Assembler, Cmp, CodeBuffer, Label, LocalSymbol, Reg};
+use fission_sleigh::runtime::Operand;
+
+use super::asm::{Alu, Assembler, Cmp, CodeBuffer, Label, LocalSymbol, Pending, Reg};
+use super::declared::Rv64;
+use super::target::RISCV64;
+
+/// The ABI names of `x0`..`x31`.
+const NAMES: [&str; 32] = [
+    "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4",
+    "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4",
+    "t5", "t6",
+];
 
 const ZERO: u32 = 0;
 const RA: u32 = 1;
@@ -16,18 +27,6 @@ const T3: u32 = 28;
 const T5: u32 = 30;
 /// Address scratch of large stack offsets.
 const T6: u32 = 31;
-
-const OP: u32 = 0x33;
-const OP_IMM: u32 = 0x13;
-const OP_IMM_32: u32 = 0x1B;
-const LOAD: u32 = 0x03;
-const STORE: u32 = 0x23;
-const BRANCH: u32 = 0x63;
-const LUI: u32 = 0x37;
-const AUIPC: u32 = 0x17;
-const JAL: u32 = 0x6F;
-const JALR: u32 = 0x67;
-const EBREAK: u32 = 0x0010_0073;
 
 const R_RISCV_64: u32 = 2;
 const R_RISCV_CALL_PLT: u32 = 19;
@@ -47,44 +46,14 @@ fn number(reg: Reg) -> u32 {
     }
 }
 
-fn r_type(funct7: u32, rs2: u32, rs1: u32, funct3: u32, rd: u32) -> u32 {
-    funct7 << 25 | rs2 << 20 | rs1 << 15 | funct3 << 12 | rd << 7 | OP
+fn register(number: u32) -> Operand {
+    Operand::Register(NAMES[number as usize].to_string())
 }
 
-fn i_type(opcode: u32, funct3: u32, rd: u32, rs1: u32, imm: i64) -> u32 {
-    (imm as u32 & 0xFFF) << 20 | rs1 << 15 | funct3 << 12 | rd << 7 | opcode
+fn immediate(value: i64) -> Operand {
+    Operand::Immediate(value)
 }
 
-fn s_type(funct3: u32, rs2: u32, rs1: u32, imm: i64) -> u32 {
-    let imm = imm as u32;
-    (imm >> 5 & 0x7F) << 25 | rs2 << 20 | rs1 << 15 | funct3 << 12 | (imm & 0x1F) << 7 | STORE
-}
-
-fn b_type(funct3: u32, rs1: u32, rs2: u32, offset: i64) -> u32 {
-    let imm = offset as u32;
-    (imm >> 12 & 1) << 31
-        | (imm >> 5 & 0x3F) << 25
-        | rs2 << 20
-        | rs1 << 15
-        | funct3 << 12
-        | (imm >> 1 & 0xF) << 8
-        | (imm >> 11 & 1) << 7
-        | BRANCH
-}
-
-fn j_offset(offset: i64) -> u32 {
-    let imm = offset as u32;
-    (imm >> 20 & 1) << 31
-        | (imm >> 1 & 0x3FF) << 21
-        | (imm >> 11 & 1) << 20
-        | (imm >> 12 & 0xFF) << 12
-}
-
-const BEQ: u32 = 0;
-const BNE: u32 = 1;
-const BLTU: u32 = 6;
-
-#[derive(Default)]
 pub(super) struct Riscv64 {
     code: CodeBuffer,
     anchors: usize,
@@ -94,12 +63,42 @@ pub(super) struct Riscv64 {
 }
 
 impl Riscv64 {
-    fn emit(&mut self, word: u32) {
-        self.code.emit(word);
+    pub(super) fn new() -> Self {
+        Self {
+            code: CodeBuffer::default(),
+            anchors: 0,
+            multiplies: false,
+            divides_unsigned: false,
+            divides_signed: false,
+        }
+    }
+
+    fn emit(&mut self, form: Rv64, operands: &[Operand]) {
+        let word = RISCV64.word(form as usize, operands, self.code.offset());
+        self.code.emit_encoded(word);
+    }
+
+    fn registers(&mut self, form: Rv64, rd: u32, a: u32, b: u32) {
+        self.emit(form, &[register(rd), register(a), register(b)]);
+    }
+
+    fn with_immediate(&mut self, form: Rv64, rd: u32, rs: u32, imm: i64) {
+        self.emit(form, &[register(rd), register(rs), immediate(imm)]);
+    }
+
+    /// A load of `reg` or a store from it, at `offset(base)`.
+    fn memory(&mut self, form: Rv64, reg: u32, base: u32, offset: i64) {
+        self.emit(form, &[register(reg), immediate(offset), register(base)]);
+    }
+
+    /// A branch over the next `distance / 4` instructions.
+    fn skip_if(&mut self, form: Rv64, a: u32, b: u32, distance: u64) {
+        let target = Operand::Address(self.code.offset() + distance);
+        self.emit(form, &[register(a), register(b), target]);
     }
 
     fn addi(&mut self, rd: u32, rs: u32, imm: i64) {
-        self.emit(i_type(OP_IMM, 0, rd, rs, imm));
+        self.with_immediate(Rv64::Addi, rd, rs, imm);
     }
 
     fn mv(&mut self, rd: u32, rs: u32) {
@@ -107,31 +106,31 @@ impl Riscv64 {
     }
 
     fn add(&mut self, rd: u32, a: u32, b: u32) {
-        self.emit(r_type(0, b, a, 0, rd));
+        self.registers(Rv64::Add, rd, a, b);
     }
 
     fn sub(&mut self, rd: u32, a: u32, b: u32) {
-        self.emit(r_type(0x20, b, a, 0, rd));
+        self.registers(Rv64::Sub, rd, a, b);
     }
 
     fn xor(&mut self, rd: u32, a: u32, b: u32) {
-        self.emit(r_type(0, b, a, 4, rd));
+        self.registers(Rv64::Xor, rd, a, b);
     }
 
     fn or(&mut self, rd: u32, a: u32, b: u32) {
-        self.emit(r_type(0, b, a, 6, rd));
+        self.registers(Rv64::Or, rd, a, b);
     }
 
     fn slli(&mut self, rd: u32, rs: u32, amount: u32) {
-        self.emit(i_type(OP_IMM, 1, rd, rs, i64::from(amount)));
+        self.with_immediate(Rv64::Slli, rd, rs, i64::from(amount));
     }
 
     fn srli(&mut self, rd: u32, rs: u32, amount: u32) {
-        self.emit(i_type(OP_IMM, 5, rd, rs, i64::from(amount)));
+        self.with_immediate(Rv64::Srli, rd, rs, i64::from(amount));
     }
 
     fn srai(&mut self, rd: u32, rs: u32, amount: u32) {
-        self.emit(i_type(OP_IMM, 5, rd, rs, i64::from(0x400 | amount)));
+        self.with_immediate(Rv64::Srai, rd, rs, i64::from(amount));
     }
 
     fn load_immediate(&mut self, rd: u32, value: i64) {
@@ -139,10 +138,14 @@ impl Riscv64 {
             self.addi(rd, ZERO, value);
         } else if let Ok(value) = i32::try_from(value) {
             let high = (value.wrapping_add(0x800) >> 12) as u32;
-            self.emit(high << 12 | rd << 7 | LUI);
+            // `lui` prints its 20-bit field.
+            self.emit(
+                Rv64::Lui,
+                &[register(rd), immediate(i64::from(high & 0xF_FFFF))],
+            );
             let low = value.wrapping_sub((high << 12) as i32);
             if low != 0 {
-                self.emit(i_type(OP_IMM_32, 0, rd, rd, i64::from(low)));
+                self.with_immediate(Rv64::Addiw, rd, rd, i64::from(low));
             }
         } else {
             let low = value << 52 >> 52;
@@ -162,19 +165,19 @@ impl Riscv64 {
 
     fn load_double(&mut self, rd: u32, offset: u64) {
         if offset < 2048 {
-            self.emit(i_type(LOAD, 3, rd, SP, offset as i64));
+            self.memory(Rv64::Ld, rd, SP, offset as i64);
         } else {
             self.far_stack_address(T6, offset);
-            self.emit(i_type(LOAD, 3, rd, T6, 0));
+            self.memory(Rv64::Ld, rd, T6, 0);
         }
     }
 
     fn store_double(&mut self, rs: u32, offset: u64) {
         if offset < 2048 {
-            self.emit(s_type(3, rs, SP, offset as i64));
+            self.memory(Rv64::Sd, rs, SP, offset as i64);
         } else {
             self.far_stack_address(T6, offset);
-            self.emit(s_type(3, rs, T6, 0));
+            self.memory(Rv64::Sd, rs, T6, 0);
         }
     }
 
@@ -188,14 +191,18 @@ impl Riscv64 {
     }
 
     fn jump_to(&mut self, link: u32, label: Label) {
-        self.code.emit_branch(link << 7 | JAL, label);
+        let jump = Pending {
+            form: Rv64::Jal as usize,
+            operands: vec![register(link)],
+        };
+        self.code.emit_branch(jump, label);
     }
 
     /// Call a helper in this object; its distance is left to the linker.
     fn call_symbol(&mut self, symbol: &str) {
         self.code.relocate(R_RISCV_CALL_PLT, symbol);
-        self.emit(RA << 7 | AUIPC);
-        self.emit(i_type(JALR, 0, RA, RA, 0));
+        self.emit(Rv64::Auipc, &[register(RA), immediate(0)]);
+        self.with_immediate(Rv64::Jalr, RA, RA, 0);
     }
 
     fn define(&mut self, name: &str) {
@@ -206,7 +213,7 @@ impl Riscv64 {
     }
 
     fn ret(&mut self) {
-        self.emit(i_type(JALR, 0, ZERO, RA, 0));
+        self.with_immediate(Rv64::Jalr, ZERO, RA, 0);
     }
 
     /// `a0 * a1` in `a0` by shift and add.
@@ -215,12 +222,12 @@ impl Riscv64 {
         let top = self.code.label();
         self.mv(T0, ZERO);
         self.code.bind(top);
-        self.emit(i_type(OP_IMM, 7, T1, A1, 1));
-        self.emit(b_type(BEQ, T1, ZERO, 8));
+        self.with_immediate(Rv64::Andi, T1, A1, 1);
+        self.skip_if(Rv64::Beq, T1, ZERO, 8);
         self.add(T0, T0, A0);
         self.slli(A0, A0, 1);
         self.srli(A1, A1, 1);
-        self.emit(b_type(BEQ, A1, ZERO, 8));
+        self.skip_if(Rv64::Beq, A1, ZERO, 8);
         self.jump_to(ZERO, top);
         self.mv(A0, T0);
         self.ret();
@@ -243,11 +250,11 @@ impl Riscv64 {
         self.or(T1, T1, T3);
         self.slli(A0, A0, 1);
         self.slli(T0, T0, 1);
-        self.emit(b_type(BLTU, T1, A1, 12));
+        self.skip_if(Rv64::Bltu, T1, A1, 12);
         self.sub(T1, T1, A1);
-        self.emit(i_type(OP_IMM, 6, T0, T0, 1));
+        self.with_immediate(Rv64::Ori, T0, T0, 1);
         self.addi(T2, T2, -1);
-        self.emit(b_type(BEQ, T2, ZERO, 8));
+        self.skip_if(Rv64::Beq, T2, ZERO, 8);
         self.jump_to(ZERO, top);
         self.mv(A0, T0);
         self.mv(A1, T1);
@@ -260,7 +267,7 @@ impl Riscv64 {
     fn emit_signed_divide_helper(&mut self, unsigned: Label) {
         self.define(SIGNED_DIVIDE);
         self.addi(SP, SP, -16);
-        self.emit(s_type(3, RA, SP, 8));
+        self.memory(Rv64::Sd, RA, SP, 8);
         self.srai(T5, A0, 63);
         self.srai(T6, A1, 63);
         self.xor(A0, A0, T5);
@@ -273,7 +280,7 @@ impl Riscv64 {
         self.sub(A0, A0, T6);
         self.xor(A1, A1, T5);
         self.sub(A1, A1, T5);
-        self.emit(i_type(LOAD, 3, RA, SP, 8));
+        self.memory(Rv64::Ld, RA, SP, 8);
         self.addi(SP, SP, 16);
         self.ret();
     }
@@ -310,28 +317,33 @@ impl Assembler for Riscv64 {
     }
 
     fn load(&mut self, rd: Reg, base: Reg, bytes: u32, signed: bool) {
-        let funct3 = match (bytes, signed) {
-            (1, true) => 0,
-            (2, true) => 1,
-            (4, true) => 2,
-            (8, _) => 3,
-            (1, false) => 4,
-            (2, false) => 5,
-            _ => 6,
+        let form = match (bytes, signed) {
+            (1, true) => Rv64::Lb,
+            (2, true) => Rv64::Lh,
+            (4, true) => Rv64::Lw,
+            (8, _) => Rv64::Ld,
+            (1, false) => Rv64::Lbu,
+            (2, false) => Rv64::Lhu,
+            _ => Rv64::Lwu,
         };
-        self.emit(i_type(LOAD, funct3, number(rd), number(base), 0));
+        self.memory(form, number(rd), number(base), 0);
     }
 
     fn store(&mut self, rs: Reg, base: Reg, bytes: u32) {
-        let funct3 = bytes.trailing_zeros();
-        self.emit(s_type(funct3, number(rs), number(base), 0));
+        let form = match bytes {
+            1 => Rv64::Sb,
+            2 => Rv64::Sh,
+            4 => Rv64::Sw,
+            _ => Rv64::Sd,
+        };
+        self.memory(form, number(rs), number(base), 0);
     }
 
     fn extend(&mut self, rd: Reg, rs: Reg, bits: u32, signed: bool) {
         let (rd, rs) = (number(rd), number(rs));
         match (bits, signed) {
             (64, _) => self.mv(rd, rs),
-            (32, true) => self.emit(i_type(OP_IMM_32, 0, rd, rs, 0)),
+            (32, true) => self.with_immediate(Rv64::Addiw, rd, rs, 0),
             (_, signed) => {
                 self.slli(rd, rs, 64 - bits);
                 if signed {
@@ -351,17 +363,17 @@ impl Assembler for Riscv64 {
     }
 
     fn alu(&mut self, op: Alu, rd: Reg, lhs: Reg, rhs: Reg) {
-        let (funct7, funct3) = match op {
-            Alu::Add => (0, 0),
-            Alu::Sub => (0x20, 0),
-            Alu::Shl => (0, 1),
-            Alu::Xor => (0, 4),
-            Alu::Shr => (0, 5),
-            Alu::Sar => (0x20, 5),
-            Alu::Or => (0, 6),
-            Alu::And => (0, 7),
+        let form = match op {
+            Alu::Add => Rv64::Add,
+            Alu::Sub => Rv64::Sub,
+            Alu::Shl => Rv64::Sll,
+            Alu::Xor => Rv64::Xor,
+            Alu::Shr => Rv64::Srl,
+            Alu::Sar => Rv64::Sra,
+            Alu::Or => Rv64::Or,
+            Alu::And => Rv64::And,
         };
-        self.emit(r_type(funct7, number(rhs), number(lhs), funct3, number(rd)));
+        self.registers(form, number(rd), number(lhs), number(rhs));
     }
 
     fn multiply(&mut self, rd: Reg, lhs: Reg, rhs: Reg) {
@@ -401,24 +413,26 @@ impl Assembler for Riscv64 {
 
     fn compare(&mut self, cmp: Cmp, rd: Reg, lhs: Reg, rhs: Reg) {
         let (rd, a, b) = (number(rd), number(lhs), number(rhs));
-        const SLT: u32 = 2;
-        const SLTU: u32 = 3;
         match cmp {
             Cmp::Eq => {
                 self.xor(rd, a, b);
-                self.emit(i_type(OP_IMM, SLTU, rd, rd, 1));
+                self.with_immediate(Rv64::Sltiu, rd, rd, 1);
             }
             Cmp::Ne => {
                 self.xor(rd, a, b);
-                self.emit(r_type(0, rd, ZERO, SLTU, rd));
+                self.registers(Rv64::Sltu, rd, ZERO, rd);
             }
-            Cmp::Lt => self.emit(r_type(0, b, a, SLT, rd)),
-            Cmp::Ltu => self.emit(r_type(0, b, a, SLTU, rd)),
+            Cmp::Lt => self.registers(Rv64::Slt, rd, a, b),
+            Cmp::Ltu => self.registers(Rv64::Sltu, rd, a, b),
             Cmp::Le | Cmp::Leu => {
                 // a <= b is !(b < a).
-                let funct3 = if cmp == Cmp::Le { SLT } else { SLTU };
-                self.emit(r_type(0, a, b, funct3, rd));
-                self.emit(i_type(OP_IMM, 4, rd, rd, 1));
+                let less = if cmp == Cmp::Le {
+                    Rv64::Slt
+                } else {
+                    Rv64::Sltu
+                };
+                self.registers(less, rd, b, a);
+                self.with_immediate(Rv64::Xori, rd, rd, 1);
             }
         }
     }
@@ -429,17 +443,17 @@ impl Assembler for Riscv64 {
 
     // A conditional branch reaches ±4 KiB, so it only ever skips a `jal`.
     fn branch_if_zero(&mut self, reg: Reg, label: Label) {
-        self.emit(b_type(BNE, number(reg), ZERO, 8));
+        self.skip_if(Rv64::Bne, number(reg), ZERO, 8);
         self.jump_to(ZERO, label);
     }
 
     fn branch_if_nonzero(&mut self, reg: Reg, label: Label) {
-        self.emit(b_type(BEQ, number(reg), ZERO, 8));
+        self.skip_if(Rv64::Beq, number(reg), ZERO, 8);
         self.jump_to(ZERO, label);
     }
 
     fn trap(&mut self) {
-        self.emit(EBREAK);
+        self.emit(Rv64::Ebreak, &[]);
     }
 
     fn call(&mut self, symbol: &str) {
@@ -447,7 +461,7 @@ impl Assembler for Riscv64 {
     }
 
     fn call_register(&mut self, reg: Reg) {
-        self.emit(i_type(JALR, 0, RA, number(reg), 0));
+        self.with_immediate(Rv64::Jalr, RA, number(reg), 0);
     }
 
     fn symbol_address(&mut self, rd: Reg, symbol: &str) {
@@ -457,7 +471,7 @@ impl Assembler for Riscv64 {
         self.define(&anchor);
         let rd = number(rd);
         self.code.relocate(R_RISCV_PCREL_HI20, symbol);
-        self.emit(rd << 7 | AUIPC);
+        self.emit(Rv64::Auipc, &[register(rd), immediate(0)]);
         self.code.relocate(R_RISCV_PCREL_LO12_I, &anchor);
         self.addi(rd, rd, 0);
     }
@@ -473,7 +487,7 @@ impl Assembler for Riscv64 {
         self.ret();
     }
 
-    fn finish(mut self) -> Option<CodeBuffer> {
+    fn finish(mut self) -> Result<CodeBuffer, String> {
         if self.multiplies {
             self.emit_multiply_helper();
         }
@@ -483,11 +497,8 @@ impl Assembler for Riscv64 {
                 self.emit_signed_divide_helper(unsigned);
             }
         }
-        let reachable = self.code.resolve(|word, distance| {
-            (-(1 << 20)..1 << 20)
-                .contains(&distance)
-                .then(|| word | j_offset(distance))
-        });
-        reachable.then_some(self.code)
+        self.code
+            .resolve(|branch, address, target| RISCV64.branch(branch, address, target))?;
+        Ok(self.code)
     }
 }

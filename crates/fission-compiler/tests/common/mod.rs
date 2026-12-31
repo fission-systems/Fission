@@ -340,3 +340,25 @@ pub const CONTROL_CASES: &[(&str, &[i64], i64)] = &[
     ("paren_deref", &[20], 42),
     ("sizeof_operator_results", &[2], 144_446),
 ];
+
+/// Offsets past every immediate field, branches past RV64's ±4 KiB and stack
+/// arguments read across a large frame: the source, with `statements` in the
+/// skipped block, and what `outer(3)` returns.
+pub fn large_frame_program(statements: i64) -> (String, i64) {
+    let mut source = String::from(
+        "int64_t big(int64_t a, int b, int c, int d, int e, int f, int g, int h, int i, int64_t j, int8_t k, uint16_t l) {\n\
+         int64_t pad[5000]; pad[0] = a; pad[4999] = j; int64_t acc = 0;\n\
+         if (b != 0) {\n",
+    );
+    let mut expected: i64 = 0;
+    for n in 0..statements {
+        source.push_str(&format!("acc += pad[0] * {n};\n"));
+        expected += 3 * n;
+    }
+    source.push_str(
+        "}\nreturn acc + pad[4999] * 1000 + k * 100000 + l + c + d + e + f + g + h + i;\n}\n\
+         int64_t outer(int64_t a) { return big(a, 1, 2, 3, 4, 5, 6, 7, 8, 9, -2, 65535); }\n",
+    );
+    expected += 9 * 1000 - 200_000 + 65_535 + (2..=8).sum::<i64>();
+    (source, expected)
+}

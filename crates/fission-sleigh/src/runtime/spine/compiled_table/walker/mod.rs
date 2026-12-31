@@ -427,7 +427,9 @@ fn spec_derived_instruction_opcode_len(selection: &RuntimeSelection<'_>) -> Resu
     Ok(len)
 }
 
-fn operand_spec_offsets(spec: &CompiledOperandSpec) -> Option<(i32, i32)> {
+pub(in crate::runtime::spine::compiled_table) fn operand_spec_offsets(
+    spec: &CompiledOperandSpec,
+) -> Option<(i32, i32)> {
     match spec {
         CompiledOperandSpec::SlaTokenField {
             reloffset,
@@ -473,7 +475,7 @@ fn required_const_tpl_u32(value: Option<u64>, role: &str) -> Result<u32> {
     u32::try_from(value).map_err(|_| anyhow!("{role} value {value} exceeds u32"))
 }
 
-mod checks;
+pub(super) mod checks;
 mod context_pattern;
 mod drive;
 mod export_handle;
