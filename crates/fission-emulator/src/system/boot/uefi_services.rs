@@ -231,7 +231,9 @@ pub struct UefiFirmware {
     events: BTreeMap<u64, UefiEventState>,
     esp: Option<MountedEsp>,
     key_queue: std::collections::VecDeque<(u16, u16)>, // (ScanCode, UnicodeChar)
+    wait_for_key_event: Option<u64>,
     nvram: BTreeMap<([u8; 16], String), Vec<u8>>,
+    nvram_attrs: BTreeMap<([u8; 16], String), u32>,
     console: String,
 }
 
@@ -257,7 +259,9 @@ impl UefiFirmware {
             events: BTreeMap::new(),
             esp: None,
             key_queue: std::collections::VecDeque::new(),
+            wait_for_key_event: None,
             nvram: BTreeMap::new(),
+            nvram_attrs: BTreeMap::new(),
             console: String::new(),
         }
     }
@@ -418,19 +422,37 @@ impl UefiFirmware {
         true
     }
 
+    /// Bind the `EFI_EVENT` handle exposed as `EFI_SIMPLE_TEXT_INPUT_PROTOCOL->WaitForKey`.
+    pub fn set_wait_for_key_event(&mut self, handle: u64) {
+        self.wait_for_key_event = Some(handle);
+        self.sync_wait_for_key();
+    }
+
+    fn sync_wait_for_key(&mut self) {
+        if let Some(h) = self.wait_for_key_event
+            && let Some(ev) = self.events.get_mut(&h)
+        {
+            ev.signaled = !self.key_queue.is_empty();
+        }
+    }
+
     /// Push a synthetic keystroke `(scan_code, unicode_char)` into `ConIn`.
     pub fn push_key(&mut self, scan_code: u16, unicode_char: u16) {
         self.key_queue.push_back((scan_code, unicode_char));
+        self.sync_wait_for_key();
     }
 
     /// `EFI_SIMPLE_TEXT_INPUT_PROTOCOL::ReadKeyStroke`.
     pub fn read_key_stroke(&mut self) -> Result<(u16, u16), u64> {
-        self.key_queue.pop_front().ok_or(EFI_NOT_READY)
+        let key = self.key_queue.pop_front().ok_or(EFI_NOT_READY);
+        self.sync_wait_for_key();
+        key
     }
 
     /// `EFI_SIMPLE_TEXT_INPUT_PROTOCOL::Reset`.
     pub fn reset_input(&mut self) -> u64 {
         self.key_queue.clear();
+        self.sync_wait_for_key();
         EFI_SUCCESS
     }
 
@@ -874,12 +896,26 @@ impl UefiFirmware {
         EFI_SUCCESS
     }
 
-    /// `EFI_RUNTIME_SERVICES::SetVariable`.
+    /// `EFI_RUNTIME_SERVICES::SetVariable` (default attributes: NV|BS|RT = `0x07`).
     pub fn set_variable(&mut self, vendor_guid: [u8; 16], name: &str, data: Vec<u8>) -> u64 {
+        self.set_variable_with_attrs(vendor_guid, name, 0x07, data)
+    }
+
+    /// `EFI_RUNTIME_SERVICES::SetVariable` preserving caller-supplied `Attributes`.
+    pub fn set_variable_with_attrs(
+        &mut self,
+        vendor_guid: [u8; 16],
+        name: &str,
+        attributes: u32,
+        data: Vec<u8>,
+    ) -> u64 {
+        let key = (vendor_guid, name.to_string());
         if data.is_empty() {
-            self.nvram.remove(&(vendor_guid, name.to_string()));
+            self.nvram.remove(&key);
+            self.nvram_attrs.remove(&key);
         } else {
-            self.nvram.insert((vendor_guid, name.to_string()), data);
+            self.nvram.insert(key.clone(), data);
+            self.nvram_attrs.insert(key, attributes);
         }
         EFI_SUCCESS
     }
@@ -890,6 +926,22 @@ impl UefiFirmware {
             .get(&(vendor_guid, name.to_string()))
             .map(Vec::as_slice)
             .ok_or(EFI_NOT_FOUND)
+    }
+
+    /// `EFI_RUNTIME_SERVICES::GetVariable` returning both payload and stored `Attributes`.
+    pub fn get_variable_attrs(
+        &self,
+        vendor_guid: [u8; 16],
+        name: &str,
+    ) -> Result<(&[u8], u32), u64> {
+        let key = (vendor_guid, name.to_string());
+        let data = self
+            .nvram
+            .get(&key)
+            .map(Vec::as_slice)
+            .ok_or(EFI_NOT_FOUND)?;
+        let attrs = self.nvram_attrs.get(&key).copied().unwrap_or(0x07);
+        Ok((data, attrs))
     }
 
     /// `EFI_RUNTIME_SERVICES::GetNextVariableName` (UEFI 2.70 §8.2).
