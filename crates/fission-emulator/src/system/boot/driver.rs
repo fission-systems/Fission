@@ -14,6 +14,9 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 use crate::arch::ArchInfo;
 use crate::core::Emulator;
 use crate::pcode::state::MachineState;
+use crate::system::boot::linux_bzimage::{
+    PD_ADDR, PDPT_ADDR, PML4_ADDR, install_identity_4g_page_tables,
+};
 use crate::system::boot::{
     BzImageHeader, MultibootHeader, Pe32PlusEntry, install_loaded_image_protocol,
     load_linux_bzimage, load_multiboot1, load_pe32_plus_image, prepare_uefi_disk_boot,
@@ -39,6 +42,13 @@ fn install_uefi_entry_stack(bus: &mut crate::system::bus::SystemBus) -> Result<u
     bus.write_phys_bytes(DEFAULT_UEFI_RETURN_SENTINEL, &[0xF4])?;
     bus.write_phys_u64(DEFAULT_UEFI_ENTRY_RSP, DEFAULT_UEFI_RETURN_SENTINEL);
     Ok(DEFAULT_UEFI_ENTRY_RSP)
+}
+
+fn enable_uefi_identity_paging(machine: &mut PcMachine) {
+    // UEFI 2.70 §2.3.4 mandates x86-64 entry with paging enabled (CR0.PG=1)
+    // and an identity-mapped 4-level CR3 covering RAM and MMIO (0..4 GiB).
+    install_identity_4g_page_tables(&mut machine.bus, PML4_ADDR, PDPT_ADDR, PD_ADDR);
+    machine.cpu = X86SystemState::long_mode_flat(PML4_ADDR);
 }
 
 /// Supported full-system boot image formats.
@@ -185,7 +195,7 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
         Vec<(&'static str, u64)>,
     ) = match resolved {
         SystemBootKind::UefiPe => {
-            machine.cpu.cr0 &= !cr0::PG;
+            enable_uefi_identity_paging(&mut machine);
             let loaded = load_pe32_plus_image(&mut machine.bus, image, DEFAULT_UEFI_LOAD_BASE)?;
             install_loaded_image_protocol(
                 &mut uefi_fw,
@@ -206,11 +216,14 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
                     ("RSP", entry_rsp),
                     ("RCX", 1),
                     ("RDX", uefi_env.system_table),
+                    ("CR0", machine.cpu.cr0),
+                    ("CR3", machine.cpu.cr3),
+                    ("CR4", machine.cpu.cr4),
                 ],
             )
         }
         SystemBootKind::UefiDisk => {
-            machine.cpu.cr0 &= !cr0::PG;
+            enable_uefi_identity_paging(&mut machine);
             let disk = Box::new(MemoryDisk::from_bytes(image.to_vec()));
             let plan = prepare_uefi_disk_boot(
                 disk,
@@ -232,6 +245,9 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
                     ("RSP", entry_rsp),
                     ("RCX", 1),
                     ("RDX", plan.uefi_env.system_table),
+                    ("CR0", machine.cpu.cr0),
+                    ("CR3", machine.cpu.cr3),
+                    ("CR4", machine.cpu.cr4),
                 ],
             )
         }
@@ -786,6 +802,13 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         code.extend_from_slice(&[0x48, 0x89, 0xE0]); // mov rax, rsp
         code.extend_from_slice(&[0x83, 0xE0, 0x0F]); // and eax, 0x0F
         code.extend_from_slice(&[0x83, 0xF8, 0x08]); // cmp eax, 8
+        emit_jcc_fail(&mut code, &mut fail_jumps, 0x75); // jne fail
+        // Verify UEFI 2.70 §2.3.4 identity paging: CR0.PG == 1 and CR3 == PML4_ADDR (0x1000).
+        code.extend_from_slice(&[0x0F, 0x20, 0xC0]); // mov rax, cr0
+        code.extend_from_slice(&[0xA9, 0x00, 0x00, 0x00, 0x80]); // test eax, 0x8000_0000
+        emit_jcc_fail(&mut code, &mut fail_jumps, 0x74); // je fail
+        code.extend_from_slice(&[0x0F, 0x20, 0xD8]); // mov rax, cr3
+        code.extend_from_slice(&[0x48, 0x3D, 0x00, 0x10, 0x00, 0x00]); // cmp rax, 0x1000
         emit_jcc_fail(&mut code, &mut fail_jumps, 0x75); // jne fail
         code.extend_from_slice(&[0x49, 0x89, 0xD4]); // mov r12, rdx (SystemTable)
         code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x28]); // sub rsp, 0x28 (32B shadow + align)
