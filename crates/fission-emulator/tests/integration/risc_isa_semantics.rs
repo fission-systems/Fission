@@ -398,6 +398,255 @@ const A32_CASES: &[Case] = &[Case {
     out: ("r0", 0x0),
 }];
 
+const THUMB_STLEX_CASES: &[Case] = &[
+    Case {
+        name: "stlex after clrex fails",
+        code: "d1e8ef0fbff32f8fc1e8e02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlex after clrex stores nothing",
+        code: "d1e8ef0fbff32f8fc1e8e42f0868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x55667788),
+    },
+    Case {
+        name: "stlex without a load-exclusive fails",
+        code: "bff32f8fc1e8e02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlex after ldaex succeeds",
+        code: "d1e8ef0fc1e8e02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "stlex after ldaex stores",
+        code: "d1e8ef0fc1e8e42f0868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "strex after a stlex fails",
+        code: "d1e8ef0fc1e8e42f41e80020",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexb after clrex fails",
+        code: "d1e8cf0fbff32f8fc1e8c02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexb after ldaexb stores a byte",
+        code: "d1e8cf0fc1e8c42f0868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x556677dd),
+    },
+    Case {
+        name: "stlexh after clrex fails",
+        code: "d1e8df0fbff32f8fc1e8d02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexh after ldaexh stores a halfword",
+        code: "d1e8df0fc1e8d42f0868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x5566ccdd),
+    },
+    Case {
+        name: "stlexd after clrex fails",
+        code: "d1e8ff45bff32f8fc1e8f023",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexd stores Rt at the lower address",
+        code: "d1e8ff45c1e8f0230868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "stlexd stores Rt2 in the next word",
+        code: "d1e8ff45c1e8f0234868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x99887766),
+    },
+    Case {
+        name: "ldaexd loads Rt from the lower address",
+        code: "d1e8ff452046",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x55667788),
+    },
+];
+const A32_STLEX_CASES: &[Case] = &[
+    Case {
+        name: "stlex after clrex fails",
+        code: "9f0e91e11ff07ff5920e81e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlex after clrex stores nothing",
+        code: "9f0e91e11ff07ff5924e81e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x55667788),
+    },
+    Case {
+        name: "stlex without a load-exclusive fails",
+        code: "1ff07ff5920e81e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlex after ldaex succeeds",
+        code: "9f0e91e1920e81e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "stlex after ldaex stores",
+        code: "9f0e91e1924e81e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "strex after a stlex fails",
+        code: "9f0e91e1924e81e1920f81e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexb after clrex fails",
+        code: "9f0ed1e11ff07ff5920ec1e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexb after ldaexb stores a byte",
+        code: "9f0ed1e1924ec1e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x556677dd),
+    },
+    Case {
+        name: "stlexh after clrex fails",
+        code: "9f0ef1e11ff07ff5920ee1e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexh after ldaexh stores a halfword",
+        code: "9f0ef1e1924ee1e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x5566ccdd),
+    },
+    Case {
+        name: "stlexd after clrex fails",
+        code: "9f4eb1e11ff07ff5920ea1e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexd stores Rt at the lower address",
+        code: "9f4eb1e1920ea1e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "stlexd stores Rt2 in the next word",
+        code: "9f4eb1e1920ea1e1040091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x99887766),
+    },
+    Case {
+        name: "ldaexd loads Rt from the lower address",
+        code: "9f4eb1e10400a0e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x55667788),
+    },
+];
+const A32_BE_PAIR_CASES: &[Case] = &[
+    Case {
+        name: "stlexd after clrex fails",
+        code: "e1b14e9ff57ff01fe1a10e92",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexd stores Rt at the lower address",
+        code: "e1b14e9fe1a10e92e5910000",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "stlexd stores Rt2 in the next word",
+        code: "e1b14e9fe1a10e92e5910004",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x99887766),
+    },
+    Case {
+        name: "ldaexd loads Rt from the lower address",
+        code: "e1b14e9fe1a00004",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x11223344),
+    },
+];
+
+const THUMB_STLEX: Isa = Isa {
+    cases: THUMB_STLEX_CASES,
+    ..THUMB
+};
+
+const A32_STLEX: Isa = Isa {
+    language: "ARM:LE:32:v8",
+    cases: A32_STLEX_CASES,
+    ..A32
+};
+
+const A32_BE_PAIR: Isa = Isa {
+    language: "ARM:BE:32:v8",
+    big_endian: true,
+    stop: &[0xea, 0xff, 0xff, 0xfe],
+    cases: A32_BE_PAIR_CASES,
+};
+
 const THUMB: Isa = Isa {
     language: "ARM:LE:32:v8-m",
     big_endian: false,
@@ -3629,6 +3878,16 @@ fn arm_thumb_mprofile_and_vfp() {
 #[test]
 fn arm_a32_load_exclusive_opens_the_monitor() {
     check(&A32);
+}
+
+/// A store-release-exclusive passes and clears the monitor as STREX does, and the
+/// doubleword forms keep `Rt` at the lower address. Values from `qemu-arm` and
+/// `qemu-armeb` 8.2.2.
+#[test]
+fn arm_store_release_exclusive() {
+    check(&THUMB_STLEX);
+    check(&A32_STLEX);
+    check(&A32_BE_PAIR);
 }
 
 #[test]

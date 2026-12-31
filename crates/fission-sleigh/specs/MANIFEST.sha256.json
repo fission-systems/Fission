@@ -1125,8 +1125,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/ARM/ARMv8.sinc",
-      "sha256": "bfa7389868a2d63d6f32c06f76c63470d420b45aceebc233cff06276f2195b70",
-      "size": 146359,
+      "sha256": "1ba59ca506242a7424ceba0bde3549373594c0f5b0a222e060fd5f29e352697d",
+      "size": 146971,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/ARM/data/languages/ARMv8.sinc"
     },
     {

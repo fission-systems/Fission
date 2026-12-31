@@ -12,7 +12,10 @@ Arm Architecture Reference Manual (ARMv7-M DDI 0403, ARMv8-M DDI 0553):
 - VMLS, VNMLA and VNMLS negate with FPNeg and then add, which gives the sign of a NaN.
 - VCVTR (to 32-bit integer from single) rounds by FPSCR.RMode before converting.
 - A store-exclusive succeeds only while the local monitor is open. Every load-exclusive now
-  says `ExclusiveAccess(address)`; only the Thumb LDREX forms did.
+  says `ExclusiveAccess(address)`; only the Thumb LDREX forms did. STLEX* stored
+  unconditionally and left the monitor alone; it now passes the same check as STREX*.
+- STLEXD stores Rt at the lower address and LDAEXD loads Rt from it, in either byte order.
+  Little-endian STLEXD stored the pair swapped, and big-endian LDAEXD loaded it swapped.
 
 Usage: apply_arm_mprofile_and_vfp.py ARM   (the language directory, in place; idempotent)
 """
@@ -43,16 +46,77 @@ def mark_load_exclusive(text, names, address, condition, count):
 
 
 LOAD_EXCLUSIVE = ("ldrex", "ldrexb", "ldrexd", "ldrexh")
-LOAD_ACQUIRE_EXCLUSIVE = ("ldaex", "ldaexb", "ldaexd", "ldaexh")
+LOAD_ACQUIRE_EXCLUSIVE = ("ldaex", "ldaexb", "ldaexh")
 
 
 def arm(text):
     return mark_load_exclusive(text, LOAD_EXCLUSIVE, ("Rn", r"\^COND"), "COND", 4)
 
 
+def set_inline_body(text, head, lines):
+    """`set_body` for a constructor whose brace ends its pattern line."""
+    found = [m.start() for m in re.finditer("^" + re.escape(head), text, flags=re.M)]
+    assert len(found) == 1, (len(found), head)
+    start = text.index("{", found[0])
+    end = text.index("\n}", start) + 2
+    return text[:start] + "{\n" + "".join("\t%s\n" % line for line in lines) + "}" + text[end:]
+
+
+def store_exclusive(condition, address, status, stores):
+    """The body of a store-release-exclusive: `stores` are (offset, register, size)."""
+    lines = ["build %s;" % condition, "local addr:4 = %s;" % address]
+    lines += ["local data%d:%d = %s%s;" % (i, size, reg, "" if size == 4 else ":%d" % size)
+              for i, (_, reg, size) in enumerate(stores)]
+    lines += ["access:1 = hasExclusiveAccess(addr);", "%s = 1;" % status,
+              "if (!access) goto inst_next;", "%s = 0;" % status]
+    for i, (offset, _, size) in enumerate(stores):
+        if offset:
+            lines.append("addr = addr + %d;" % offset)
+        lines.append("*%s addr = data%d;" % ("" if size == 4 else ":%d" % size, i))
+    return lines
+
+
+def load_pair(text, head, condition, address, first, second):
+    """LDAEXD: `first` from the address and `second` from the word after it."""
+    return set_inline_body(
+        text,
+        head,
+        [
+            "local addr:4 = %s;" % address,
+            "build %s;" % condition,
+            "ExclusiveAccess(%s);" % address,
+            "%s = *(addr);" % first,
+            "%s = *(addr + 4);" % second,
+        ],
+    )
+
+
 def armv8(text):
-    text = mark_load_exclusive(text, LOAD_ACQUIRE_EXCLUSIVE, ("Rn", r"\^COND"), "COND", 4)
-    return mark_load_exclusive(text, LOAD_ACQUIRE_EXCLUSIVE, ("thv_Rn", r" thv_"), "ItCond", 4)
+    for suffix, size in (("", 4), ("b", 1), ("h", 2)):
+        text = set_inline_body(
+            text,
+            ":stlex%s^COND " % suffix,
+            store_exclusive("COND", "Rn", "Rd", [(0, "Rm", size)]),
+        )
+        text = set_inline_body(
+            text,
+            ":stlex%s thv_Rm" % suffix,
+            store_exclusive("ItCond", "thv_Rn", "thv_Rm", [(0, "thv_Rt", size)]),
+        )
+    text = set_inline_body(
+        text,
+        ":stlexd^COND ",
+        store_exclusive("COND", "Rn", "Rd", [(0, "Rm", 4), (4, "Rm2", 4)]),
+    )
+    text = set_inline_body(
+        text,
+        ":stlexd thv_Rm",
+        store_exclusive("ItCond", "thv_Rn", "thv_Rm", [(0, "thv_Rt", 4), (4, "thv_Rt2", 4)]),
+    )
+    text = load_pair(text, ":ldaexd^COND ", "COND", "Rn", "Rd", "Rd2")
+    text = load_pair(text, ":ldaexd thv_Rt", "ItCond", "thv_Rn", "thv_Rt", "thv_Rt2")
+    text = mark_load_exclusive(text, LOAD_ACQUIRE_EXCLUSIVE, ("Rn", r"\^COND"), "COND", 3)
+    return mark_load_exclusive(text, LOAD_ACQUIRE_EXCLUSIVE, ("thv_Rn", r" thv_"), "ItCond", 3)
 
 
 def body_of(text, head):
