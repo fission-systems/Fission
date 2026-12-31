@@ -5,8 +5,8 @@
 //! instructions out of the byte stream and `crate::system::step` runs them.
 //! Everything else is [`Decoded::Ordinary`] and runs from its p-code. `DIV` and
 //! `IDIV` are here too, because a divide error is an exception, and so are the
-//! few instructions whose p-code gives another result than a processor: `BSF`
-//! and `BSR` are executed, the others refused.
+//! few instructions whose p-code gives another result than a processor: `BSF`,
+//! `BSR` and hints are executed, the others refused.
 
 /// General-purpose register operand or memory operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +67,8 @@ pub(crate) enum SystemOp {
     TooLong,
     /// Legal, but nothing here models it.
     Unsupported(&'static str),
+    /// A hint that means nothing to this processor.
+    Nop,
     Hlt,
     Cli,
     Sti,
@@ -439,6 +441,20 @@ fn bit_scan(reader: &mut Reader<'_>, reverse: bool) -> Result<SystemOp, Short> {
     })
 }
 
+/// `0F 19` to `0F 1E`: hints that do nothing on a processor without MPX, CET and
+/// `CLDEMOTE`, and never access their operand. Their p-code does, or there is
+/// none. `ENDBR32` and `ENDBR64`, which stand at every function of some guests,
+/// have an empty one.
+fn hint(reader: &mut Reader<'_>, opcode: u8) -> Result<Option<SystemOp>, Short> {
+    if opcode == 0x1E && matches!(reader.peek()?, 0xFA | 0xFB) {
+        return Ok(None);
+    }
+    Ok(Some(match reader.modrm()?.operand {
+        Some(_) => SystemOp::Nop,
+        None => SystemOp::Unsupported("a hint with an operand at a 16-bit address"),
+    }))
+}
+
 /// Decode the instruction at the start of `bytes`.
 pub(crate) fn decode(bytes: &[u8], width: CodeWidth) -> Decoded {
     let mut reader = Reader {
@@ -556,6 +572,7 @@ fn decode_legacy(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
                 },
                 _ => SystemOp::Unsupported("a system instruction outside 64-bit mode"),
             },
+            opcode @ 0x19..=0x1E => return hint(reader, opcode),
             0x31 if protected => SystemOp::Rdtsc,
             0xA2 => SystemOp::Cpuid,
             opcode @ (0xBC | 0xBD) => bit_scan(reader, opcode == 0xBD)?,
@@ -749,6 +766,7 @@ fn two_byte(reader: &mut Reader<'_>) -> Result<Option<SystemOp>, Short> {
         },
         0x08 | 0x09 => SystemOp::CacheFlush,
         0x0B => SystemOp::Undefined,
+        0x19..=0x1E => return hint(reader, opcode),
         0x34 => SystemOp::Sysenter,
         0x35 => SystemOp::Sysexit {
             wide: reader.wide(),
@@ -1101,6 +1119,27 @@ mod tests {
                 true
             )
         );
+    }
+
+    #[test]
+    fn hints_end_behind_their_operand() {
+        // cldemote [rbx + rax*4 + 0x12345678]
+        let hint = [0x0F, 0x1C, 0x84, 0x83, 0x78, 0x56, 0x34, 0x12];
+        assert_eq!(op(&hint), (SystemOp::Nop, 8));
+        let mut locked = vec![0xF0];
+        locked.extend(hint);
+        assert_eq!(op(&locked), (SystemOp::Undefined, 9));
+        // ENDBR64 and the usual padding have no operand to look at.
+        for bytes in [&[0xF3, 0x0F, 0x1E, 0xFA][..], &[0x0F, 0x1F, 0x03]] {
+            assert_eq!(decode(bytes, CodeWidth::Bits64), Decoded::Ordinary);
+        }
+        // cldemote [ebx], and [bp + di] in real mode
+        for (width, known) in [(CodeWidth::Flat32, true), (CodeWidth::Real16, false)] {
+            let Decoded::System { op, .. } = decode(&[0x0F, 0x1C, 0x03], width) else {
+                panic!("{width:?}");
+            };
+            assert_eq!(op == SystemOp::Nop, known, "{width:?}: {op:?}");
+        }
     }
 
     #[test]

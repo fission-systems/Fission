@@ -2,8 +2,8 @@
 //! takes to undo an instruction that faults half way.
 
 use crate::system::bus::SystemBus;
-use crate::system::x86::mmu::{AccessType, MemFault, Privilege, X86Mmu};
-use crate::system::x86::regs::X86SystemState;
+use crate::system::x86::mmu::{AccessType, MemFault, Privilege, X86Mmu, is_canonical};
+use crate::system::x86::regs::{X86SystemState, cr0, efer};
 
 const PAGE_SIZE: u64 = 4096;
 
@@ -56,7 +56,25 @@ pub(crate) struct LinearMemory<'a> {
 }
 
 impl LinearMemory<'_> {
+    /// Whether an instruction can name the address: canonical in long mode, and
+    /// elsewhere within the limit of the flat segments the runner insists on.
+    /// The addresses that end there do so at the end of a page.
+    fn in_reach(&self, linear: u64) -> bool {
+        if (self.cpu.msrs.efer & efer::LMA) != 0 {
+            is_canonical(linear)
+        } else if (self.cpu.cr0 & cr0::PE) != 0 {
+            linear <= u64::from(u32::MAX)
+        } else {
+            linear <= u64::from(u16::MAX)
+        }
+    }
+
     fn translate(&mut self, linear: u64, access: AccessType) -> Result<u64, MemFault> {
+        if self.privilege != Privilege::Implicit && !self.in_reach(linear) {
+            return Err(MemFault::NonCanonical {
+                linear_addr: linear,
+            });
+        }
         self.mmu
             .translate_as(
                 self.cpu,
@@ -69,13 +87,20 @@ impl LinearMemory<'_> {
             .map(|found| found.phys_addr)
     }
 
-    /// Check an access without making it.
+    /// Check an access without making it. That all of it can be addressed comes
+    /// before whether its first page is there.
     pub(crate) fn probe(
         &mut self,
         linear: u64,
         len: usize,
         access: AccessType,
     ) -> Result<(), MemFault> {
+        let last = linear.wrapping_add((len as u64).saturating_sub(1));
+        if !self.in_reach(last) {
+            return Err(MemFault::NonCanonical {
+                linear_addr: linear,
+            });
+        }
         let mut done = 0;
         while done < len {
             let at = linear.wrapping_add(done as u64);

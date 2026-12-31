@@ -251,3 +251,37 @@ fn paging_cannot_be_switched_off_in_64_bit_mode() {
     let frame = guest.takes(GP);
     assert_eq!((frame.error_code, frame.rip), (Some(0), KERNEL + 8));
 }
+
+/// An interrupt frame is pushed by the level of its handler, whose accesses
+/// `RFLAGS.AC` lets through; those to the descriptor tables it never does.
+#[test]
+fn smap_covers_the_frame_of_an_interrupt() {
+    const SMAP: u64 = 1 << 21;
+    for (code, vector) in [
+        (&[0x0F, 0x01, 0xCB, 0xCC][..], BP), // stac; int3
+        (&[0xCC], DF),                       // int3
+    ] {
+        let mut guest = Guest::new(code);
+        guest.map_data(0, PRESENT | WRITABLE | USER_PAGE);
+        guest.gate(DF, HANDLERS + u64::from(DF) * HANDLER_SIZE, 0, 1);
+        guest.machine().cpu.cr4 |= SMAP;
+        guest.set("RSP", DATA + 0x800);
+        guest.run();
+        assert_eq!(guest.halted_in(), Some(vector));
+        let pushed = guest.phys_u64(DATA_FRAMES + 0x7F0) == DATA + 0x800;
+        assert_eq!(pushed, vector == BP, "the RSP of the frame");
+    }
+    // The GDT in a user page.
+    let mut guest = Guest::new(&[0x0F, 0x01, 0xCB, 0xCC] /* stac; int3 */);
+    guest.map_data(0, PRESENT | WRITABLE | USER_PAGE);
+    {
+        let mut m = guest.machine();
+        for (at, descriptor) in (DATA_FRAMES..).step_by(8).zip(DESCRIPTORS) {
+            m.bus.write_phys_u64(at, descriptor);
+        }
+        m.cpu.gdtr.base = DATA;
+        m.cpu.cr4 |= SMAP;
+    }
+    assert!(guest.run().triple_faulted);
+    assert_eq!(guest.get("CR2"), DATA + u64::from(KERNEL_CS));
+}

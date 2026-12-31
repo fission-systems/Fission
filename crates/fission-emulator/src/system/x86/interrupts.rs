@@ -305,12 +305,18 @@ fn enter_handler(
         frame.extend_from_slice(&word.to_le_bytes());
     }
     let new_rsp = (stack_top & !0xF).wrapping_sub(frame.len() as u64);
-    if new_cpl == 3 {
-        memory.privilege = Privilege::User;
+    // The pushes are the handler's: unlike the tables, `RFLAGS.AC` opens SMAP
+    // to them.
+    memory.privilege = Privilege::of_level(new_cpl);
+    if let Err(fault) = memory.write(new_rsp, &frame, None) {
+        // The processor pushes from the top down, so that the first word that
+        // cannot be written is the highest.
+        let first = (0..frame.len() as u64 / 8)
+            .rev()
+            .map(|word| new_rsp.wrapping_add(word * 8))
+            .find_map(|at| memory.probe(at, 8, AccessType::Write).err());
+        return Err(Abort::from_access(first.unwrap_or(fault), true, ext));
     }
-    memory
-        .write(new_rsp, &frame, None)
-        .map_err(|fault| Abort::from_access(fault, true, ext))?;
 
     cpu.cs = new_cs;
     if switches_stack {

@@ -276,6 +276,30 @@ fn a_non_canonical_address_is_a_protection_or_stack_fault() {
     }
 }
 
+/// All of an access is held against the address range before any of its pages
+/// is looked for. None is mapped here.
+#[test]
+fn an_access_across_the_last_address_is_not_a_page_fault() {
+    for (code, vector) in [
+        (&[0xAF][..], GP),               // scasd
+        (&[0x48, 0x89, 0x07], GP),       // mov [rdi], rax
+        (&[0x01, 0x07], GP),             // add [rdi], eax
+        (&[0x0F, 0x01, 0x17], GP),       // lgdt [rdi]
+        (&[0x48, 0x8B, 0x45, 0x00], SS), // mov rax, [rbp]
+    ] {
+        let mut guest = Guest::new(code);
+        guest.set("RDI", NON_CANONICAL - 1);
+        guest.set("RBP", NON_CANONICAL - 1);
+        let frame = guest.takes(vector);
+        assert_eq!(
+            (frame.error_code, frame.rip),
+            (Some(0), KERNEL),
+            "{code:02X?}"
+        );
+        assert_eq!(guest.get("CR2"), 0, "{code:02X?}");
+    }
+}
+
 /// Ring 3 code that faults while `RSP0` points at a page that is not there.
 fn undeliverable() -> Guest {
     let mut guest = Guest::new(&[]);
@@ -294,9 +318,16 @@ fn a_fault_while_delivering_a_page_fault_is_a_double_fault() {
     assert_eq!(frame.error_code, Some(0));
     assert_eq!((frame.rip, frame.cs), (USER + 1, USER_CS.into()));
     assert_eq!(guest.get("RSP"), IST1_STACK - 48);
-    // The second fault's address is in the frame that could not be pushed.
-    let frame = DATA + 0x1000 - 48..DATA + 0x1000;
-    assert!(frame.contains(&guest.get("CR2")));
+    // The second fault's address: `SS` is pushed first, at the top.
+    assert_eq!(guest.get("CR2"), DATA + 0x1000 - 8);
+
+    // Where a page ends within the frame, the first word below it.
+    let mut guest = undeliverable();
+    guest.machine().bus.write_phys_u64(TSS + 4, DATA + 0x1010);
+    guest.map_data(1, PRESENT | WRITABLE);
+    guest.gate(DF, HANDLERS + u64::from(DF) * HANDLER_SIZE, 0, 1);
+    guest.takes(DF);
+    assert_eq!(guest.get("CR2"), DATA + 0x1000 - 8);
 
     // An interrupt that cannot be delivered is not lost either.
     let mut guest = undeliverable();

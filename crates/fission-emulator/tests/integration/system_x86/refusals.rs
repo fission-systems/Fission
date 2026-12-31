@@ -134,6 +134,18 @@ fn real_mode_stops_where_it_would_need_segments_or_vectors() {
     let mut guest = Guest::boot_sector(&[0x31, 0xC9, 0xF7, 0xF1]);
     refused(&mut guest, 0x7C02, "outside 64-bit mode");
 
+    // The last byte of a segment can be read, but nothing beyond it.
+    let mut guest = Guest::boot_sector(&[0xA0, 0xFF, 0xFF, 0xF4] /* mov al, [0xFFFF]; hlt */);
+    guest.run();
+    for code in [
+        &[0xA1, 0xFF, 0xFF][..], // mov ax, [0xFFFF]
+        &[0x67, 0x8A, 0x03],     // mov al, [ebx]
+    ] {
+        let mut guest = Guest::boot_sector(code);
+        guest.set("EBX", 0x1_0000);
+        refused(&mut guest, 0x7C00, "outside 64-bit mode");
+    }
+
     let mut guest = Guest::boot_sector(&[0x90]);
     guest.machine().cpu.ds = SegmentCache::real_mode(0x1000);
     refused(&mut guest, 0x7C00, "not at zero");

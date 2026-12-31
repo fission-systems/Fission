@@ -279,6 +279,21 @@ fn segment_loads_are_checked() {
     }
 }
 
+/// A segment ends at 4 GiB, and the address does not wrap within an access.
+#[test]
+fn an_access_across_4_gib_is_beyond_the_segment() {
+    // or eax, -1; then the access at CODE + 3.
+    for (access, vector) in [
+        (&[0x89, 0x08][..], 13),            // mov [eax], ecx
+        (&[0x89, 0xC5, 0x8B, 0x4D, 0], 12), // mov ebp, eax; mov ecx, [ebp]
+    ] {
+        let code = [&[0x83, 0xC8, 0xFF], access].concat();
+        let at = CODE + code.len() as u32 - if vector == 13 { 2 } else { 3 };
+        let (taken, words) = Kernel::new(&code).takes();
+        assert_eq!((taken, words[0], words[1]), (vector, 0, at), "{code:02X?}");
+    }
+}
+
 #[test]
 fn a_timer_interrupt_wakes_a_halted_kernel() {
     #[rustfmt::skip]

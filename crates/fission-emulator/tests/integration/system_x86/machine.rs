@@ -461,6 +461,36 @@ fn a_real_mode_boot_sector_prints_and_powers_off() {
     assert_eq!(stats.serial_output, b"FISS\n");
 }
 
+/// Operands behind a 16-bit address: through a register, absolute, on the stack
+/// and of a string instruction.
+#[test]
+fn real_mode_code_uses_memory() {
+    #[rustfmt::skip]
+    let code: &[u8] = &[
+        0xBB, 0x00, 0x80,       // mov bx, 0x8000
+        0xC7, 0x07, 0x34, 0x12, // mov word [bx], 0x1234
+        0xA1, 0x00, 0x80,       // mov ax, [0x8000]
+        0x50,                   // push ax
+        0x59,                   // pop cx
+        0xE8, 0x08, 0x00,       // call store
+        0xBE, 0x00, 0x80,       // mov si, 0x8000
+        0xFC,                   // cld
+        0xAC,                   // lodsb
+        0x88, 0xC2,             // mov dl, al
+        0xF4,                   // hlt
+        // store: (+0x17)
+        0x89, 0x4F, 0x02,       // mov [bx + 2], cx
+        0xC3,                   // ret
+    ];
+    let mut guest = Guest::boot_sector(code);
+    guest.set("DX", 0);
+    guest.run();
+    assert_eq!(guest.emu.pc, 0x7C17);
+    assert_eq!(guest.machine().bus.read_phys_u32(0x8000), 0x1234_1234);
+    let registers = ["AX", "CX", "DX", "SI", "SP"].map(|name| guest.get(name));
+    assert_eq!(registers, [0x1234, 0x1234, 0x34, 0x8001, 0x7000]);
+}
+
 #[test]
 fn user_mode_does_not_take_16_bit_code() {
     assert_eq!(real_mode_arch().pointer_size, 2);

@@ -347,3 +347,91 @@ fn div_and_idiv_give_the_quotient_and_remainder_or_a_divide_error() {
         Some((0xAB_FFFD, 0xCD_FFFF))
     );
 }
+
+/// The read of a read-modify-write instruction is checked as a write, so that
+/// its page fault says so, even if the instruction would write nothing new.
+#[test]
+fn a_read_modify_write_faults_as_a_write() {
+    const WP: u64 = 1 << 16;
+    for code in [
+        &[0x01, 0x01][..],                     // add [rcx], eax
+        &[0x01, 0x05, 0xFA, 0xFF, 0x0F, 0x00], // add [rip + 0xFFFFA], eax
+        &[0x01, 0x04, 0x25, 0, 0, 0x20, 0],    // add [0x200000], eax
+        &[0x87, 0x01],                         // xchg [rcx], eax
+        &[0xF0, 0xFF, 0x01],                   // lock inc dword ptr [rcx]
+        &[0xC0, 0x21, 0x03],                   // shl byte ptr [rcx], 3
+        &[0x0F, 0xBA, 0x29, 0x00],             // bts dword ptr [rcx], 0
+        &[0x0F, 0xC1, 0x11],                   // xadd [rcx], edx
+        &[0x0F, 0xB1, 0x11],                   // cmpxchg [rcx], edx
+        &[0x48, 0x0F, 0xC7, 0x09],             // cmpxchg16b [rcx]
+    ] {
+        for (flags, error_code) in [(0, 2), (PRESENT, 3)] {
+            let mut guest = Guest::new(code);
+            guest.map_data(0, flags);
+            guest.machine().cpu.cr0 |= WP;
+            guest.set("RCX", DATA);
+            // Not what memory holds, so that both comparisons fail.
+            guest.set("RAX", 1);
+            let frame = guest.takes(PF);
+            assert_eq!(
+                (frame.error_code, frame.rip),
+                (Some(error_code), KERNEL),
+                "{code:02X?}"
+            );
+            assert_eq!(guest.get("CR2"), DATA, "{code:02X?}");
+        }
+    }
+
+    // Reads alone, and reads and writes at two addresses.
+    for code in [
+        &[0x3B, 0x01, 0xF4][..],         // cmp eax, [rcx]; hlt
+        &[0x39, 0x01, 0xF4],             // cmp [rcx], eax; hlt
+        &[0x0F, 0xBA, 0x21, 0x00, 0xF4], // bt dword ptr [rcx], 0; hlt
+        &[0xFF, 0x34, 0x24, 0xF4],       // push qword ptr [rsp]; hlt
+        &[0xA5, 0xF4],                   // movsd; hlt
+    ] {
+        let mut guest = Guest::new(code);
+        guest.map_data(0, PRESENT | WRITABLE);
+        guest.map_data(1, PRESENT);
+        guest.machine().cpu.cr0 |= WP;
+        for (register, value) in [
+            ("RCX", DATA + 0x1000),
+            ("RSP", DATA + 0x1000),
+            ("RSI", DATA + 0x1000),
+            ("RDI", DATA),
+        ] {
+            guest.set(register, value);
+        }
+        assert_eq!(guest.run().interrupts_delivered, 0, "{code:02X?}");
+    }
+}
+
+/// `0F 18` to `0F 1F` have an operand that a processor without MPX and CET never
+/// looks at. Nothing is mapped at `RCX`.
+#[test]
+fn hints_do_not_access_their_operand() {
+    for hint in [
+        &[0x0F, 0x18, 0x01][..], // prefetchnta [rcx]
+        &[0x0F, 0x19, 0x01],
+        &[0x0F, 0x1A, 0x01],                   // bndldx bnd0, [rcx]
+        &[0x66, 0x0F, 0x1A, 0x01],             // bndmov bnd0, [rcx]
+        &[0xF3, 0x0F, 0x1A, 0x01],             // bndcl bnd0, [rcx]
+        &[0x0F, 0x1B, 0x01],                   // bndstx [rcx], bnd0
+        &[0xF3, 0x0F, 0x1B, 0x44, 0x81, 0x08], // bndmk bnd0, [rcx + rax*4 + 8]
+        &[0x0F, 0x1C, 0x01],                   // cldemote [rcx]
+        &[0x0F, 0x1D, 0x01],
+        &[0x0F, 0x1E, 0x01],
+        &[0xF3, 0x48, 0x0F, 0x1E, 0xC8], // rdsspq rax
+        &[0xF3, 0x0F, 0x1E, 0xFA],       // endbr64
+        &[0x0F, 0x1F, 0x01],             // nop dword ptr [rcx]
+    ] {
+        let mut guest = Guest::new(&[hint, &[0xF4]].concat());
+        guest.set("RCX", DATA);
+        guest.set("RAX", 0x55);
+        let before = guest.gprs();
+        assert_eq!(guest.run().interrupts_delivered, 0, "{hint:02X?}");
+        assert_eq!(guest.gprs(), before, "{hint:02X?}");
+        let end = KERNEL + hint.len() as u64 + 1;
+        assert_eq!(guest.emu.pc, end, "{hint:02X?}");
+    }
+}

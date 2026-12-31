@@ -16,7 +16,7 @@ use crate::core::Emulator;
 use crate::os::env::{HleResult, OsEnvironment};
 use crate::pcode::state::MachineState;
 use crate::system::machine::PcMachine;
-use crate::system::x86::rflags;
+use crate::system::x86::{cr0, rflags};
 
 /// The registers SLEIGH keeps one flag in each, their bit in `RFLAGS`, and
 /// their width. `RF` and `VM` are left out: neither is ever set here.
@@ -86,6 +86,22 @@ impl SystemEnv {
     }
 }
 
+impl SystemEnv {
+    /// Answer with the linear address of a real-mode segment and offset. In
+    /// protected mode the selector would have to be looked up.
+    fn real_mode_address(&self, emu: &mut Emulator, input_vals: &[u64]) -> bool {
+        let machine = self.machine.lock().expect("PcMachine lock poisoned");
+        let real_mode = (machine.cpu.cr0 & cr0::PE) == 0;
+        let &[selector, offset, ..] = input_vals else {
+            return false;
+        };
+        if real_mode {
+            emu.callother_result = (selector << 4).wrapping_add(offset);
+        }
+        real_mode
+    }
+}
+
 impl OsEnvironment for SystemEnv {
     fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
         Ok(())
@@ -111,6 +127,8 @@ impl OsEnvironment for SystemEnv {
         let answered = match userop_name {
             // No cache is modelled; loading the operand checked the address.
             "clflush" => true,
+            // How a 16-bit language addresses memory: selector and offset.
+            "segment" => self.real_mode_address(emu, input_vals),
             // The answers of user mode describe another processor.
             name if name.starts_with("cpuid") || name.starts_with("rdtsc") => false,
             name => crate::os::env::answer_processor_userop(emu, name, input_vals),

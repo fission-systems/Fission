@@ -16,6 +16,7 @@
 use std::sync::MutexGuard;
 
 use anyhow::Result;
+use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 use crate::core::{Emulator, GuestTrap};
 use crate::interp::PreparedBlock;
@@ -85,6 +86,8 @@ struct Lifted {
     code: Code,
     /// Whether it can fault after it changed something.
     needs_undo: bool,
+    /// See [`writes_what_it_reads`].
+    reads_to_write: bool,
     block: PreparedBlock,
 }
 
@@ -313,10 +316,14 @@ impl SystemRunner {
                 .extend_from_slice(&emu.state.host_reg_file[..stepper.register_bytes]);
         }
 
+        if lifted.reads_to_write {
+            self.machine().reads_to_write = true;
+        }
         let result = emu.run_prepared_interpreted(&lifted.block);
 
         let mut guard = self.machine();
         let m = &mut *guard;
+        m.reads_to_write = false;
         let raised = match (m.pending_fault.take(), &result) {
             (Some(fault), _) => {
                 // The stack pointer before the instruction; `RBP` for `LEAVE`.
@@ -393,7 +400,7 @@ impl SystemRunner {
         code.len = insn.len as usize;
         let (register, unique) = (emu.state.register_space(), emu.state.unique_space());
         let branches = insn.ops.iter().any(|op| {
-            use fission_pcode_ir::ir::PcodeOpcode::*;
+            use PcodeOpcode::*;
             matches!(
                 op.opcode,
                 Branch | CBranch | BranchInd | Call | CallInd | Return
@@ -403,6 +410,7 @@ impl SystemRunner {
             pc,
             code: *code,
             needs_undo: branches || crate::block::insn_may_fault(&insn.ops, register, unique),
+            reads_to_write: writes_what_it_reads(&insn.ops, emu.state.ram_space()),
             block: PreparedBlock::new(vec![insn], register, unique).map_err(StepError::Host)?,
         })
     }
@@ -465,6 +473,40 @@ impl SystemRunner {
             _ => Outcome::Completed,
         })
     }
+}
+
+/// Whether an instruction may write the memory operand it reads, as
+/// `ADD [m], r` and `CMPXCHG [m], r` do. A processor checks such a read as a
+/// write, even if nothing changes in the end.
+fn writes_what_it_reads(ops: &[PcodeOp], ram: u64) -> bool {
+    let overlap = |a: &Varnode, b: &Varnode| {
+        a.space_id == b.space_id
+            && (a.offset.wrapping_sub(b.offset) < b.size.into()
+                || b.offset.wrapping_sub(a.offset) < a.size.into())
+    };
+    // An operand at a constant address is a varnode of the RAM space itself.
+    let in_ram = |vn: &Varnode| !vn.is_constant && vn.space_id == ram;
+    let mut read = Vec::new();
+    // Pointers that were read through and are still what they were: `PUSH [RSP]`
+    // reads and writes through the same register, at two addresses.
+    let mut pointers: Vec<&Varnode> = Vec::new();
+    for op in ops {
+        match op.opcode {
+            PcodeOpcode::Load => pointers.push(&op.inputs[1]),
+            PcodeOpcode::Store if pointers.contains(&&op.inputs[1]) => return true,
+            // The target of a branch is an address, not an operand.
+            PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Call => continue,
+            _ => {}
+        }
+        read.extend(op.inputs.iter().filter(|&vn| in_ram(vn)));
+        if let Some(out) = &op.output {
+            if in_ram(out) && read.iter().any(|&vn| overlap(vn, out)) {
+                return true;
+            }
+            pointers.retain(|&pointer| pointer.is_constant || !overlap(pointer, out));
+        }
+    }
+    false
 }
 
 /// Whether the runner executes the instruction at the start of 64-bit code
@@ -775,6 +817,7 @@ impl Instruction<'_> {
             SystemOp::Undefined => return Err(Exception::invalid_opcode().into()),
             SystemOp::TooLong => return Err(Exception::general_protection(0).into()),
             SystemOp::Unsupported(what) => return Err(Abort::Unsupported(what)),
+            SystemOp::Nop => {}
             SystemOp::Hlt => {
                 self.kernel_only()?;
                 self.cpu().halted = true;

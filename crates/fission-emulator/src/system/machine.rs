@@ -29,6 +29,9 @@ pub struct PcMachine {
     /// `RFLAGS` as the memory accesses of the current instruction see them;
     /// only `AC` matters to them, for `CR4.SMAP`.
     pub(crate) current_rflags: u64,
+    /// Whether the current instruction writes the memory it reads, whose read
+    /// a processor then checks as a write.
+    pub(crate) reads_to_write: bool,
     /// Nanoseconds since the machine was built, all clocks being 1 GHz.
     elapsed: u64,
     pub acpi_layout: Option<AcpiLayout>,
@@ -127,6 +130,7 @@ impl PcMachine {
             pending_fault: None,
             journal: AccessJournal::default(),
             current_rflags: 0,
+            reads_to_write: false,
             elapsed: 0,
             acpi_layout,
             com1,
@@ -463,11 +467,19 @@ impl SystemBusRamAdapter {
 impl crate::pcode::state::SystemRamAccess for SystemBusRamAdapter {
     fn read_ram(&self, addr: u64, buf: &mut [u8]) -> anyhow::Result<()> {
         let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-        let rflags = m.current_rflags;
-        m.read_virt_bytes(addr, buf, rflags).map_err(|fault| {
-            m.pending_fault.get_or_insert(fault);
-            fault.into()
-        })
+        let (rflags, to_write) = (m.current_rflags, m.reads_to_write);
+        let mut memory = m.linear_memory(rflags);
+        let checked = if to_write {
+            memory.probe(addr, buf.len(), AccessType::Write)
+        } else {
+            Ok(())
+        };
+        checked
+            .and_then(|()| memory.read(addr, buf, AccessType::Read))
+            .map_err(|fault| {
+                m.pending_fault.get_or_insert(fault);
+                fault.into()
+            })
     }
 
     fn write_ram(&self, addr: u64, data: &[u8]) -> anyhow::Result<()> {

@@ -56,8 +56,8 @@ pub enum Privilege {
     User,
     /// An access an instruction makes below CPL 3.
     Supervisor,
-    /// The processor's own access to a descriptor table, a TSS or a new stack:
-    /// supervisor whatever the CPL, and never let through SMAP by `RFLAGS.AC`.
+    /// The processor's own access to a descriptor table or a TSS: supervisor
+    /// whatever the CPL, and never let through SMAP by `RFLAGS.AC`.
     Implicit,
 }
 
@@ -98,8 +98,9 @@ pub enum MemFault {
     /// `#PF`.
     #[error(transparent)]
     Page(#[from] PageWalkFault),
-    /// `#SS(0)` for a stack reference, `#GP(0)` for any other.
-    #[error("non-canonical address 0x{linear_addr:X}")]
+    /// `#SS(0)` for a stack reference, `#GP(0)` for any other. Outside long mode
+    /// it is an address beyond the limit of a flat segment.
+    #[error("address 0x{linear_addr:X} is not canonical or beyond the segment limit")]
     NonCanonical { linear_addr: u64 },
     /// Not a guest fault: this machine does not model the paging mode.
     #[error("{0}")]
