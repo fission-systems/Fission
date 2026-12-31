@@ -98,6 +98,18 @@ fn write_cpuid_regs(emu: &mut Emulator, res: crate::system::x86::CpuidResult) {
     }
 }
 
+fn write_rdtscp_regs(emu: &mut Emulator, tsc: u64, tsc_aux: u64) {
+    for (r64, r32, val) in [
+        ("RAX", "EAX", tsc & 0xFFFF_FFFF),
+        ("RDX", "EDX", tsc >> 32),
+        ("RCX", "ECX", tsc_aux & 0xFFFF_FFFF),
+    ] {
+        if emu.write_register_u64(r64, val).is_err() {
+            let _ = emu.write_register_u64(r32, val);
+        }
+    }
+}
+
 fn encode_descriptor_table(
     dt: crate::system::x86::DescriptorTableReg,
     is_64: bool,
@@ -542,15 +554,7 @@ impl OsEnvironment for SystemEnv {
                     .cpu
                     .msrs
                     .tsc_aux;
-                for (r64, r32, val) in [
-                    ("RAX", "EAX", tsc & 0xFFFF_FFFF),
-                    ("RDX", "EDX", tsc >> 32),
-                    ("RCX", "ECX", tsc_aux & 0xFFFF_FFFF),
-                ] {
-                    if emu.write_register_u64(r64, val).is_err() {
-                        let _ = emu.write_register_u64(r32, val);
-                    }
-                }
+                write_rdtscp_regs(emu, tsc, tsc_aux);
                 Ok(HleResult::Continue)
             }
             name if name.starts_with("cpuid") => {
