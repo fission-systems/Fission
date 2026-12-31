@@ -214,22 +214,52 @@ impl JitEngine {
         fallthrough_pc: u64,
         cycle_cost: i32,
     ) -> Result<usize, JitEngineError> {
+        Ok(self
+            .compile_and_install_inner(entry_pc, ops, fallthrough_pc, cycle_cost, true)?
+            .unwrap_or(0))
+    }
+
+    /// Compile and install a block **only** when every op lowers without
+    /// emitting a `JitExitReason::Fallback` stub. Returns `Ok(None)` without
+    /// polluting the slab, direct chain targets, or IBTC table so callers
+    /// cannot chain into a fallback stub and roll back unrelated blocks.
+    pub fn compile_and_install_complete(
+        &mut self,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_cost: i32,
+    ) -> Result<Option<usize>, JitEngineError> {
+        self.compile_and_install_inner(entry_pc, ops, fallthrough_pc, cycle_cost, false)
+    }
+
+    fn compile_and_install_inner(
+        &mut self,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_cost: i32,
+        allow_partial: bool,
+    ) -> Result<Option<usize>, JitEngineError> {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             let compiled = self
                 .compiler
                 .compile(entry_pc, ops, fallthrough_pc, cycle_cost)?;
+            if !allow_partial && compiled.fell_back_at.is_some() {
+                return Ok(None);
+            }
             let ops_compiled = compiled.ops_compiled;
             let offset = self.registry.install(&compiled)?;
             if let Some(chain_ptr) = self.registry.chain_entry_ptr(entry_pc) {
                 self.ibtc.insert(entry_pc, chain_ptr as usize);
             }
             let _ = offset;
-            Ok(ops_compiled)
+            Ok(Some(ops_compiled))
         }
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
-            let _ = (entry_pc, ops, fallthrough_pc, cycle_cost);
+            let _ = (entry_pc, ops, fallthrough_pc, cycle_cost, allow_partial);
             Err(JitEngineError::UnsupportedHost)
         }
     }
@@ -671,6 +701,71 @@ mod tests {
         assert!(ctx.io_ptr.is_null());
         assert!(ctx.io_read.is_none());
         assert!(ctx.io_write.is_none());
+    }
+
+    #[test]
+    fn compile_and_install_complete_skips_partial_block_without_poisoning_caller() {
+        if !JitEngine::is_supported_host() {
+            return;
+        }
+        let mut engine = JitEngine::new(128 * 1024, 2, 1, 3).unwrap();
+        // Target block starts with an unsupported 16-byte Copy.
+        let bad_target = vec![PcodeOp {
+            opcode: PcodeOpcode::Copy,
+            inputs: vec![reg_vn(0, 16)],
+            output: Some(reg_vn(16, 16)),
+            address: 0x2000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        }];
+        assert_eq!(
+            engine
+                .compile_and_install_complete(0x2000, &bad_target, 0x2008, 1)
+                .unwrap(),
+            None
+        );
+        assert!(!engine.has_block(0x2000));
+        assert_eq!(engine.block_count(), 0);
+
+        // Healthy caller branches to 0x2000; it must NOT chain into a Fallback stub.
+        let caller = vec![
+            PcodeOp {
+                opcode: PcodeOpcode::IntAdd,
+                inputs: vec![reg_vn(0, 8), Varnode::constant(7, 8)],
+                output: Some(reg_vn(0, 8)),
+                address: 0x1000,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Branch,
+                inputs: vec![Varnode {
+                    space_id: 3,
+                    offset: 0x2000,
+                    size: 8,
+                    is_constant: false,
+                    constant_val: 0,
+                }],
+                output: None,
+                address: 0x1004,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+        ];
+        assert_eq!(
+            engine
+                .compile_and_install_complete(0x1000, &caller, 0x1008, 2)
+                .unwrap(),
+            Some(2)
+        );
+        assert_eq!(engine.links_patched(), 0);
+        let mut ctx = JitContext::new();
+        ctx.remaining_cycles = 16;
+        ctx.regs[0] = 35;
+        let reason = engine.run_block(0x1000, &mut ctx).unwrap();
+        assert_eq!(reason, JitExitReason::Branch);
+        assert_eq!(ctx.exit_pc, 0x2000);
+        assert_eq!(ctx.regs[0], 42);
     }
 
     #[test]
