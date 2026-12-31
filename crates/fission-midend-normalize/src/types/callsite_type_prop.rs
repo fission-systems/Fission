@@ -438,7 +438,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
             // `x` of `__isnan(x)` or `f((long double)x)` is a number of its own
             // width: the test takes any, and the cast converts it. A word that
             // is passed as it is can be the first of a `double` on the stack.
-            let own_width = (*converted || is_pure_intrinsic_call(callee))
+            let own_width = (*converted || callee == "__isnan")
                 && binding_type(&func.locals, &func.params, arg_var)
                     .is_some_and(|ty| is_of_another_float_width(ty, &param.type_name));
             if informative && !own_width {
