@@ -558,9 +558,30 @@ impl PcMachine {
         let _ = self.route_pending_ipis();
     }
 
-    /// Drain pending IPI commands queued via BSP Local APIC ICR writes and
+    /// Swap live `(cpu, mmu, lapic, cpuid.initial_apic_id)` with AP `ap_idx`.
+    /// Call a second time with the same `ap_idx` to restore the BSP context.
+    pub fn swap_active_vcpu(&mut self, ap_idx: usize) {
+        if ap_idx == 0 || ap_idx >= self.smp.vcpus.len() {
+            return;
+        }
+        let ap_apic_id = self.smp.vcpus[ap_idx].apic_id;
+        let cluster_epoch = self.smp.tlb_epoch();
+        std::mem::swap(&mut self.cpu, &mut self.smp.vcpus[ap_idx].cpu);
+        std::mem::swap(&mut self.mmu, &mut self.smp.vcpus[ap_idx].mmu);
+        if let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) {
+            std::mem::swap(lapic, &mut self.smp.vcpus[ap_idx].lapic);
+        }
+        self.cpuid.initial_apic_id = if self.cpuid.initial_apic_id == 0 {
+            self.smp.vcpus[ap_idx].sync_tlb(cluster_epoch);
+            ap_apic_id
+        } else {
+            0
+        };
+    }
+
+    /// Drain pending IPI commands queued via the active Local APIC ICR writes and
     /// dispatch them into [`Self::smp`]. Mirrors all-including-self `Fixed`
-    /// broadcasts back onto the live BSP Local APIC.
+    /// broadcasts back onto the live Local APIC.
     pub fn route_pending_ipis(&mut self) -> usize {
         let ipis = self
             .bus
@@ -569,9 +590,10 @@ impl PcMachine {
         if ipis.is_empty() {
             return 0;
         }
+        let sender = self.cpuid.initial_apic_id;
         let count = ipis.len();
         for cmd in ipis {
-            self.smp.deliver_ipi(0, cmd);
+            self.smp.deliver_ipi(sender, cmd);
             if cmd.delivery_mode == 0
                 && cmd.shorthand == 2
                 && let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic)

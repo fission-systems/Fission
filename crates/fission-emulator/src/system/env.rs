@@ -85,7 +85,34 @@ impl SystemEnv {
     }
 }
 
+fn write_cpuid_regs(emu: &mut Emulator, res: crate::system::x86::CpuidResult) {
+    for (r64, r32, val) in [
+        ("RAX", "EAX", u64::from(res.eax)),
+        ("RBX", "EBX", u64::from(res.ebx)),
+        ("RCX", "ECX", u64::from(res.ecx)),
+        ("RDX", "EDX", u64::from(res.edx)),
+    ] {
+        if emu.write_register_u64(r64, val).is_err() {
+            let _ = emu.write_register_u64(r32, val);
+        }
+    }
+}
+
 impl SystemEnv {
+    fn resolve_segment_addr(&self, seg: u64, off: u64) -> u64 {
+        let mut lin = ((seg & 0xFFFF) << 4).wrapping_add(off);
+        let a20 = {
+            let m = self.machine.lock().expect("PcMachine lock poisoned");
+            m.bus
+                .device::<crate::system::devices::Ps2Controller>(m.ps2)
+                .is_none_or(|p| p.a20_enabled())
+        };
+        if !a20 {
+            lin &= !(1u64 << 20);
+        }
+        lin
+    }
+
     /// Recover the effective linear address of `LGDT m` / `LIDT m` (SLEIGH passes
     /// the loaded qword `*:N Mem` rather than the pointer), then read the full
     /// 6-byte (16/32-bit) or 10-byte (64-bit) pseudo-descriptor through `X86Mmu`
@@ -299,6 +326,11 @@ impl OsEnvironment for SystemEnv {
                 emu.callother_result = 0;
                 Ok(HleResult::Continue)
             }
+            "segment" => {
+                // Real Mode segmented addressing: (seg << 4) + offset, respecting A20.
+                emu.callother_result = self.resolve_segment_addr(arg(0), arg(1));
+                Ok(HleResult::Continue)
+            }
             "swapgs" => {
                 let new_gs = {
                     let mut m = self.machine.lock().expect("PcMachine lock poisoned");
@@ -405,6 +437,14 @@ impl OsEnvironment for SystemEnv {
                     profile.xcr0 = xcr0_reg;
                 }
                 let res = query_cpuid(&profile, leaf, subleaf);
+                if emu.state.system_ram.is_some() {
+                    // Bypass SLEIGH's anonymous `scratch_bytes` pointer when backed by
+                    // `SystemBusRamAdapter`: write architectural registers directly
+                    // and advance past the 2-byte `0F A2` opcode so full-system guests
+                    // never read unmapped memory or depend on paging state.
+                    write_cpuid_regs(emu, res);
+                    return Ok(HleResult::JumpTo(emu.pc.wrapping_add(2)));
+                }
                 let Some(ptr) = emu.scratch_bytes(16) else {
                     return Ok(HleResult::Continue);
                 };
