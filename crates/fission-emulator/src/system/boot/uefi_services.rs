@@ -288,6 +288,60 @@ impl UefiFirmware {
         self.config_tables = initial;
     }
 
+    fn ensure_config_table_buffer(&mut self, count: usize) -> Result<u64, u64> {
+        const INLINE_CAPACITY: usize = 10; // 10 * 24 = 240B fits in table_base+0x500..0x600
+        if count <= INLINE_CAPACITY {
+            return Ok(self.config_table_base);
+        }
+        if let Some((addr, cap)) = self.config_table_overflow
+            && count <= cap
+        {
+            return Ok(addr);
+        }
+        let needed_bytes = (count.saturating_mul(24)) as u64;
+        let pages = needed_bytes.div_ceil(EFI_PAGE_SIZE).max(1);
+        let addr = self.allocate_pages(
+            EfiAllocateType::AnyPages,
+            EfiMemoryType::RuntimeServicesData,
+            pages,
+            0,
+        )?;
+        let cap = (pages.saturating_mul(EFI_PAGE_SIZE) / 24) as usize;
+        self.config_table_overflow = Some((addr, cap));
+        Ok(addr)
+    }
+
+    fn write_config_table_to_bus(&self, bus: &mut SystemBus, target_addr: u64) -> u64 {
+        for (i, (g, ptr)) in self.config_tables.iter().enumerate() {
+            let mut entry = [0u8; 24];
+            entry[0..16].copy_from_slice(g);
+            entry[16..24].copy_from_slice(&ptr.to_le_bytes());
+            if bus
+                .write_phys_bytes(target_addr + (i * 24) as u64, &entry)
+                .is_err()
+            {
+                return EFI_INVALID_PARAMETER;
+            }
+        }
+        let mut st = [0u8; 120];
+        if bus
+            .read_phys_bytes(self.system_table_addr, &mut st)
+            .is_err()
+        {
+            return EFI_INVALID_PARAMETER;
+        }
+        let count = self.config_tables.len() as u64;
+        st[0x68..0x70].copy_from_slice(&count.to_le_bytes());
+        st[0x70..0x78].copy_from_slice(&target_addr.to_le_bytes());
+        st[16..20].copy_from_slice(&0u32.to_le_bytes());
+        let crc = crate::system::boot::uefi_dispatch::efi_crc32(&st);
+        st[16..20].copy_from_slice(&crc.to_le_bytes());
+        if bus.write_phys_bytes(self.system_table_addr, &st).is_err() {
+            return EFI_INVALID_PARAMETER;
+        }
+        EFI_SUCCESS
+    }
+
     /// Update an `EFI_CONFIGURATION_TABLE` entry (`InstallConfigurationTable`, UEFI 2.70 §7.5).
     pub fn install_configuration_table(
         &mut self,
@@ -310,54 +364,11 @@ impl UefiFirmware {
         if self.system_table_addr == 0 {
             return EFI_SUCCESS;
         }
-        const INLINE_CAPACITY: usize = 10; // 10 * 24 = 240B fits in table_base+0x500..0x600
-        let count = self.config_tables.len();
-        let target_addr = match self.config_table_overflow {
-            _ if count <= INLINE_CAPACITY => self.config_table_base,
-            Some((addr, cap)) if count <= cap => addr,
-            _ => {
-                let needed_bytes = (count.saturating_mul(24)) as u64;
-                let pages = needed_bytes.div_ceil(EFI_PAGE_SIZE).max(1);
-                let Ok(addr) = self.allocate_pages(
-                    EfiAllocateType::AnyPages,
-                    EfiMemoryType::RuntimeServicesData,
-                    pages,
-                    0,
-                ) else {
-                    return EFI_OUT_OF_RESOURCES;
-                };
-                let cap = (pages.saturating_mul(EFI_PAGE_SIZE) / 24) as usize;
-                self.config_table_overflow = Some((addr, cap));
-                addr
-            }
+        let target_addr = match self.ensure_config_table_buffer(self.config_tables.len()) {
+            Ok(addr) => addr,
+            Err(status) => return status,
         };
-        for (i, (g, ptr)) in self.config_tables.iter().enumerate() {
-            let mut entry = [0u8; 24];
-            entry[0..16].copy_from_slice(g);
-            entry[16..24].copy_from_slice(&ptr.to_le_bytes());
-            if bus
-                .write_phys_bytes(target_addr + (i * 24) as u64, &entry)
-                .is_err()
-            {
-                return EFI_INVALID_PARAMETER;
-            }
-        }
-        let mut st = [0u8; 120];
-        if bus
-            .read_phys_bytes(self.system_table_addr, &mut st)
-            .is_err()
-        {
-            return EFI_INVALID_PARAMETER;
-        }
-        st[0x68..0x70].copy_from_slice(&(count as u64).to_le_bytes());
-        st[0x70..0x78].copy_from_slice(&target_addr.to_le_bytes());
-        st[16..20].copy_from_slice(&0u32.to_le_bytes());
-        let crc = crate::system::boot::uefi_dispatch::efi_crc32(&st);
-        st[16..20].copy_from_slice(&crc.to_le_bytes());
-        if bus.write_phys_bytes(self.system_table_addr, &st).is_err() {
-            return EFI_INVALID_PARAMETER;
-        }
-        EFI_SUCCESS
+        self.write_config_table_to_bus(bus, target_addr)
     }
 
     /// Allocate a monotonically increasing synthetic `EFI_EVENT` handle.
