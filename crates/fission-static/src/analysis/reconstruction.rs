@@ -10,7 +10,10 @@ use serde::Serialize;
 use super::function_discovery::targets::normalize_target;
 use super::xref_coverage::{XrefLayerCoverage, XrefOmissionReason};
 use super::xref_index::{XrefIndexBuilder, XrefKind, push_pcode_layer_with_coverage};
-use super::xrefs::{pointer_sweep::PointerSweeper, scan_executable_code_with_gaps};
+use super::xrefs::{
+    pointer_sweep::{PointerSweepCoverage, PointerSweeper},
+    scan_executable_code_with_gaps,
+};
 use super::{decode_context_for_address, function_discovery::ranges::runtime_load_spec_for};
 
 const MAX_FUNCTION_BYTES: usize = 64 * 1024;
@@ -123,134 +126,11 @@ pub fn reconstruction_ledger(binary: &LoadedBinary) -> anyhow::Result<Reconstruc
     let load_spec = runtime_load_spec_for(binary)
         .ok_or_else(|| anyhow::anyhow!("no load specification for reconstruction evidence"))?;
     let frontend = RuntimeSleighFrontend::new_for_load_spec(load_spec)?;
-    let entries: HashSet<_> = binary
-        .functions
-        .iter()
-        .filter(|f| !f.is_import)
-        .map(|f| f.address)
-        .collect();
-    let mut ranges: Vec<_> = binary
-        .functions
-        .iter()
-        .filter(|f| !f.is_import && f.size > 0)
-        .map(|f| (f.address, f.address.saturating_add(f.size)))
-        .collect();
-    ranges.sort_unstable();
-    // Use prefix maxima so overlapping sized functions cannot hide an
-    // enclosing extent. The exact entry set is checked independently.
-    let mut end = 0;
-    for (_, range_end) in &mut ranges {
-        end = end.max(*range_end);
-        *range_end = end;
-    }
-    let describe_target = |raw_address, confidence| {
-        let address = normalize_target(binary, raw_address);
-        let index = ranges.partition_point(|&(start, _)| start < address);
-        let classification = if entries.contains(&address) {
-            TargetClassification::ExactEntry
-        } else if binary.iat_symbols.contains_key(&address) {
-            TargetClassification::ImportSlot
-        } else if binary.executable_section_containing(address).is_none() {
-            TargetClassification::OutsideExecutableCode
-        } else if index > 0 && address < ranges[index - 1].1 {
-            TargetClassification::InteriorOfSizedFunction
-        } else {
-            TargetClassification::NoExactEntry
-        };
-        TargetEvidence {
-            address,
-            classification,
-            confidence,
-        }
-    };
-
-    let mut direct_call_gaps = Vec::new();
-    let mut indirect_sites = BTreeMap::new();
-    let mut undecoded_ranges = Vec::new();
-    scan_executable_code_with_gaps(
-        binary,
-        &frontend,
-        None,
-        |inst| {
-            if inst.flow_kind != DecodedFlowKind::Call {
-                return;
-            }
-            if let Some(address) = inst.direct_target {
-                let target = describe_target(address, Confidence::Medium);
-                if !matches!(target.classification, TargetClassification::ExactEntry) {
-                    direct_call_gaps.push(DirectCallGap {
-                        instruction: (&inst).into(),
-                        target,
-                    });
-                }
-            } else {
-                indirect_sites.insert(inst.address, InstructionEvidence::from(&inst));
-            }
-        },
-        |section, address, length, reason| {
-            undecoded_ranges.push(DecodeGap {
-                section: section.into(),
-                address,
-                length,
-                reason,
-            });
-        },
-    );
-    direct_call_gaps.sort_by_key(|row| (row.instruction.address, row.target.address));
-    undecoded_ranges.sort_by(|a, b| (a.address, &a.section).cmp(&(b.address, &b.section)));
-
-    let mut index = XrefIndexBuilder::new();
-    let indirect_analysis = push_pcode_layer_with_coverage(&mut index, binary);
-    let mut indirect_targets: BTreeMap<u64, BTreeSet<u64>> = indirect_sites
-        .keys()
-        .map(|&address| (address, BTreeSet::new()))
-        .collect();
-    for reference in index.finish().refs {
-        if reference.kind == XrefKind::Call
-            && reference.evidence.pcode_op.as_deref() == Some("CALLIND")
-            && let Some(target) = reference.target.address
-        {
-            indirect_targets
-                .entry(reference.source.address)
-                .or_default()
-                .insert(normalize_target(binary, target));
-        }
-    }
-    let indirect_calls = indirect_targets
-        .into_iter()
-        .map(|(address, targets)| IndirectCall {
-            address,
-            instruction: indirect_sites.remove(&address).or_else(|| {
-                let bytes = binary.view_executable_bytes(address, 16)?;
-                let context = decode_context_for_address(binary, &frontend, address, None);
-                let instructions = frontend
-                    .decode_window_with_context_override(bytes, address, 1, context)
-                    .ok()?;
-                instructions.first().map(InstructionEvidence::from)
-            }),
-            value_set_candidates: targets
-                .into_iter()
-                .map(|target| describe_target(target, Confidence::Medium))
-                .collect(),
-        })
-        .collect();
-
-    let pointer_scan = PointerSweeper::new(binary).sweep_with_coverage(binary);
-    let mut data_pointers_into_code: Vec<_> = pointer_scan
-        .xrefs
-        .into_iter()
-        .filter_map(|xref| {
-            let target = describe_target(xref.to_addr, Confidence::Low);
-            binary.executable_section_containing(target.address)?;
-            Some(CodePointer {
-                source_address: xref.from_addr,
-                raw_pointer: xref.to_addr,
-                target,
-            })
-        })
-        .collect();
-    data_pointers_into_code.sort_by_key(|row| (row.source_address, row.raw_pointer));
-
+    let targets = TargetLookup::new(binary);
+    let (calls, undecoded_ranges) = scan_calls_and_gaps(&targets, &frontend);
+    let (indirect_calls, indirect_analysis) =
+        resolve_indirect_calls(&targets, &frontend, calls.indirect);
+    let (data_pointers_into_code, pointer_coverage) = scan_code_pointers(&targets);
     let mut functions: Vec<_> = binary
         .functions
         .iter()
@@ -260,15 +140,203 @@ pub fn reconstruction_ledger(binary: &LoadedBinary) -> anyhow::Result<Reconstruc
     functions.sort_by_key(|row| row.address);
     Ok(ReconstructionLedger {
         loaded_bytes_sha256: to_hex(&fission_util::sha256::sha256(binary.data.as_slice())),
-        direct_call_gaps,
+        direct_call_gaps: calls.direct_gaps,
         indirect_calls,
         data_pointers_into_code,
         undecoded_ranges,
         indirect_analysis,
-        pointer_sections_scanned: pointer_scan.coverage.completed_sections,
-        pointer_sections_omitted: pointer_scan.coverage.omitted_sections,
+        pointer_sections_scanned: pointer_coverage.completed_sections,
+        pointer_sections_omitted: pointer_coverage.omitted_sections,
         functions,
     })
+}
+
+struct TargetLookup<'a> {
+    binary: &'a LoadedBinary,
+    entries: HashSet<u64>,
+    sized_ranges: Vec<(u64, u64)>,
+}
+
+impl<'a> TargetLookup<'a> {
+    fn new(binary: &'a LoadedBinary) -> Self {
+        let entries = binary
+            .functions
+            .iter()
+            .filter(|f| !f.is_import)
+            .map(|f| f.address)
+            .collect();
+        let mut sized_ranges: Vec<_> = binary
+            .functions
+            .iter()
+            .filter(|f| !f.is_import && f.size > 0)
+            .map(|f| (f.address, f.address.saturating_add(f.size)))
+            .collect();
+        sized_ranges.sort_unstable();
+        // Prefix maxima keep an overlap from hiding an enclosing extent.
+        let mut end = 0;
+        for (_, range_end) in &mut sized_ranges {
+            end = end.max(*range_end);
+            *range_end = end;
+        }
+        Self {
+            binary,
+            entries,
+            sized_ranges,
+        }
+    }
+
+    fn describe(&self, raw_address: u64, confidence: Confidence) -> TargetEvidence {
+        let address = normalize_target(self.binary, raw_address);
+        TargetEvidence {
+            address,
+            classification: self.classify(address),
+            confidence,
+        }
+    }
+
+    fn classify(&self, address: u64) -> TargetClassification {
+        if self.entries.contains(&address) {
+            return TargetClassification::ExactEntry;
+        }
+        if self.binary.iat_symbols.contains_key(&address) {
+            return TargetClassification::ImportSlot;
+        }
+        if self.binary.executable_section_containing(address).is_none() {
+            return TargetClassification::OutsideExecutableCode;
+        }
+        let index = self
+            .sized_ranges
+            .partition_point(|&(start, _)| start < address);
+        if index > 0 && address < self.sized_ranges[index - 1].1 {
+            TargetClassification::InteriorOfSizedFunction
+        } else {
+            TargetClassification::NoExactEntry
+        }
+    }
+}
+
+#[derive(Default)]
+struct SweptCalls {
+    direct_gaps: Vec<DirectCallGap>,
+    indirect: BTreeMap<u64, InstructionEvidence>,
+}
+
+impl SweptCalls {
+    fn record(&mut self, lookup: &TargetLookup<'_>, inst: &DecodedInstruction) {
+        if inst.flow_kind != DecodedFlowKind::Call {
+            return;
+        }
+        let Some(address) = inst.direct_target else {
+            self.indirect.insert(inst.address, inst.into());
+            return;
+        };
+        let target = lookup.describe(address, Confidence::Medium);
+        if !matches!(target.classification, TargetClassification::ExactEntry) {
+            self.direct_gaps.push(DirectCallGap {
+                instruction: inst.into(),
+                target,
+            });
+        }
+    }
+}
+
+fn scan_calls_and_gaps(
+    lookup: &TargetLookup<'_>,
+    frontend: &RuntimeSleighFrontend,
+) -> (SweptCalls, Vec<DecodeGap>) {
+    let mut calls = SweptCalls::default();
+    let mut gaps = Vec::new();
+    scan_executable_code_with_gaps(
+        lookup.binary,
+        frontend,
+        None,
+        |inst| calls.record(lookup, &inst),
+        |section, address, length, reason| {
+            gaps.push(DecodeGap {
+                section: section.into(),
+                address,
+                length,
+                reason,
+            });
+        },
+    );
+    calls
+        .direct_gaps
+        .sort_by_key(|row| (row.instruction.address, row.target.address));
+    gaps.sort_by(|a, b| (a.address, &a.section).cmp(&(b.address, &b.section)));
+    (calls, gaps)
+}
+
+fn resolve_indirect_calls(
+    lookup: &TargetLookup<'_>,
+    frontend: &RuntimeSleighFrontend,
+    mut sites: BTreeMap<u64, InstructionEvidence>,
+) -> (Vec<IndirectCall>, XrefLayerCoverage) {
+    let binary = lookup.binary;
+    let mut index = XrefIndexBuilder::new();
+    let coverage = push_pcode_layer_with_coverage(&mut index, binary);
+    let mut targets: BTreeMap<u64, BTreeSet<u64>> = sites
+        .keys()
+        .map(|&address| (address, BTreeSet::new()))
+        .collect();
+    for reference in index.finish().refs {
+        if reference.kind == XrefKind::Call
+            && reference.evidence.pcode_op.as_deref() == Some("CALLIND")
+            && let Some(target) = reference.target.address
+        {
+            targets
+                .entry(reference.source.address)
+                .or_default()
+                .insert(normalize_target(binary, target));
+        }
+    }
+    let calls = targets
+        .into_iter()
+        .map(|(address, targets)| IndirectCall {
+            address,
+            instruction: sites
+                .remove(&address)
+                .or_else(|| decode_entry(binary, frontend, address)),
+            value_set_candidates: targets
+                .into_iter()
+                .map(|target| lookup.describe(target, Confidence::Medium))
+                .collect(),
+        })
+        .collect();
+    (calls, coverage)
+}
+
+fn scan_code_pointers(lookup: &TargetLookup<'_>) -> (Vec<CodePointer>, PointerSweepCoverage) {
+    let binary = lookup.binary;
+    let scan = PointerSweeper::new(binary).sweep_with_coverage(binary);
+    let mut pointers: Vec<_> = scan
+        .xrefs
+        .into_iter()
+        .filter_map(|xref| {
+            let target = lookup.describe(xref.to_addr, Confidence::Low);
+            binary.executable_section_containing(target.address)?;
+            Some(CodePointer {
+                source_address: xref.from_addr,
+                raw_pointer: xref.to_addr,
+                target,
+            })
+        })
+        .collect();
+    pointers.sort_by_key(|row| (row.source_address, row.raw_pointer));
+    (pointers, scan.coverage)
+}
+
+fn decode_entry(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    address: u64,
+) -> Option<InstructionEvidence> {
+    let bytes = binary.view_executable_bytes(address, 16)?;
+    let context = decode_context_for_address(binary, frontend, address, None);
+    let instructions = frontend
+        .decode_window_with_context_override(bytes, address, 1, context)
+        .ok()?;
+    instructions.first().map(InstructionEvidence::from)
 }
 
 fn function_evidence(
@@ -278,56 +346,8 @@ fn function_evidence(
 ) -> FunctionEvidence {
     let address = function.address;
     let extent_size = (function.size > 0).then_some(function.size);
-    let size = extent_size.map_or(16, |size| size.min(MAX_FUNCTION_BYTES as u64) as usize);
-    let context = decode_context_for_address(binary, frontend, address, None);
-    let (bytes_hex, disassembly, disassembly_covers_extent) = binary
-        .view_executable_bytes(address, size)
-        .map_or((None, Vec::new(), false), |bytes| {
-            let limit = if extent_size.is_some() {
-                MAX_DISASSEMBLY_INSTRUCTIONS
-            } else {
-                1
-            };
-            let instructions = frontend
-                .decode_window_with_context_override(bytes, address, limit, context)
-                .unwrap_or_default();
-            let decoded_bytes = instructions.iter().map(|i| i.length as u64).sum::<u64>();
-            let evidence_size = if extent_size.is_some() {
-                bytes.len()
-            } else {
-                decoded_bytes as usize
-            };
-            (
-                Some(to_hex(&bytes[..evidence_size])),
-                instructions.iter().map(InstructionEvidence::from).collect(),
-                extent_size == Some(decoded_bytes),
-            )
-        });
-
-    let mut signature_evidence = Vec::new();
-    if let Some(user) = binary.user_signatures.get(&address) {
-        signature_evidence.push(SignatureEvidence {
-            source: "user",
-            return_type: user.return_type.clone(),
-            parameter_types: user.param_types.clone(),
-        });
-    }
-    for (source, debug) in [
-        ("dwarf", binary.dwarf_functions.get(&address)),
-        ("pdb", binary.pdb_functions.get(&address)),
-    ] {
-        if let Some(debug) = debug {
-            signature_evidence.push(SignatureEvidence {
-                source,
-                return_type: debug.return_type.clone(),
-                parameter_types: debug
-                    .params
-                    .iter()
-                    .map(|param| param.type_name.clone())
-                    .collect(),
-            });
-        }
-    }
+    let (bytes_hex, disassembly, disassembly_covers_extent) =
+        function_disassembly(binary, frontend, address, extent_size).unwrap_or_default();
     FunctionEvidence {
         address,
         extent_size,
@@ -337,7 +357,66 @@ fn function_evidence(
         // A compiler specification is a program-level ABI assumption. A
         // particular function's calling convention still requires evidence.
         calling_convention: None,
-        signature_evidence,
+        signature_evidence: signature_evidence(binary, address),
         verification_status: VerificationStatus::Unverified,
     }
+}
+
+fn function_disassembly(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    address: u64,
+    extent_size: Option<u64>,
+) -> Option<(Option<String>, Vec<InstructionEvidence>, bool)> {
+    let size = extent_size.map_or(16, |size| size.min(MAX_FUNCTION_BYTES as u64) as usize);
+    let bytes = binary.view_executable_bytes(address, size)?;
+    let context = decode_context_for_address(binary, frontend, address, None);
+    let limit = if extent_size.is_some() {
+        MAX_DISASSEMBLY_INSTRUCTIONS
+    } else {
+        1
+    };
+    let instructions = frontend
+        .decode_window_with_context_override(bytes, address, limit, context)
+        .unwrap_or_default();
+    let decoded_bytes = instructions.iter().map(|i| i.length as u64).sum::<u64>();
+    let evidence_size = if extent_size.is_some() {
+        bytes.len()
+    } else {
+        decoded_bytes as usize
+    };
+    Some((
+        Some(to_hex(&bytes[..evidence_size])),
+        instructions.iter().map(InstructionEvidence::from).collect(),
+        extent_size == Some(decoded_bytes),
+    ))
+}
+
+fn signature_evidence(binary: &LoadedBinary, address: u64) -> Vec<SignatureEvidence> {
+    let user = binary
+        .user_signatures
+        .get(&address)
+        .map(|signature| SignatureEvidence {
+            source: "user",
+            return_type: signature.return_type.clone(),
+            parameter_types: signature.param_types.clone(),
+        });
+    let debug = [
+        ("dwarf", binary.dwarf_functions.get(&address)),
+        ("pdb", binary.pdb_functions.get(&address)),
+    ]
+    .into_iter()
+    .filter_map(|(source, signature)| {
+        let signature = signature?;
+        Some(SignatureEvidence {
+            source,
+            return_type: signature.return_type.clone(),
+            parameter_types: signature
+                .params
+                .iter()
+                .map(|param| param.type_name.clone())
+                .collect(),
+        })
+    });
+    user.into_iter().chain(debug).collect()
 }

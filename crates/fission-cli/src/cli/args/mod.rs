@@ -16,7 +16,7 @@ pub use decomp_dir::DecompDirArgs;
 pub use fuzz::FuzzArgs;
 #[cfg(feature = "fuzz")]
 pub use fuzz::FuzzFeedbackArg;
-pub use inventory::{InventoryArgs, InventoryCommand};
+pub use inventory::InventoryArgs;
 pub use load_flags::GlobalLoadFlags;
 pub use oneshot::OneShotArgs;
 pub use work_limit::{WorkLimitFlag, overrides_with_flags};
@@ -2525,50 +2525,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.verbose = similar.common.verbose;
                     args
                 }
-                CliCommand::Inventory(inventory) => match inventory.command {
-                    InventoryCommand::ProgramMetadata(metadata) => {
-                        let mut args = OneShotArgs::with_binary(metadata.binary);
-                        args.emit_program_metadata = true;
-                        args.reconstruction = metadata.reconstruction;
-                        args.output = metadata.output;
-                        args.json = true;
-                        args
-                    }
-                    InventoryCommand::FunctionFacts(facts) => {
-                        let mut args = OneShotArgs::with_binary(facts.binary);
-                        args.emit_function_facts_inventory = true;
-                        args.address = facts.addr;
-                        args.addresses_file = facts.addresses_file;
-                        args.functions_limit = facts.functions_limit;
-                        args.include_nonuser_functions = facts.include_nonuser_functions;
-                        args.chunk_size = facts.chunk_size;
-                        args.output_jsonl = facts.output_jsonl;
-                        args.summary_json = facts.summary_json;
-                        args.resume_from = facts.resume_from;
-                        args.quiet_batch_errors = facts.quiet_batch_errors;
-                        args.timeout_ms = facts.timeout_ms;
-                        args.verbose = facts.verbose;
-                        args
-                    }
-                    InventoryCommand::PreviewCandidates(preview) => {
-                        let mut args = OneShotArgs::with_binary(preview.binary);
-                        args.preview_candidate_inventory = preview.inventory || !preview.batch;
-                        args.preview_candidate_scan_batch = preview.batch;
-                        args.address = preview.addr;
-                        args.preview_candidate_limit = preview.preview_candidate_limit;
-                        args.include_nonuser_functions = preview.include_nonuser_functions;
-                        args.addresses_file = preview.addresses_file;
-                        args.functions_limit = preview.functions_limit;
-                        args.chunk_size = preview.chunk_size;
-                        args.output_jsonl = preview.output_jsonl;
-                        args.summary_json = preview.summary_json;
-                        args.resume_from = preview.resume_from;
-                        args.quiet_batch_errors = preview.quiet_batch_errors;
-                        args.timeout_ms = preview.timeout_ms;
-                        args.verbose = preview.verbose;
-                        args
-                    }
-                },
+                CliCommand::Inventory(inventory) => inventory.command.into_oneshot(),
                 CliCommand::Debug(debug) => {
                     return ParsedInvocation::Debug(debug);
                 }
