@@ -266,6 +266,155 @@ impl JitIoBus for SystemBusJitIo<'_> {
     }
 }
 
+#[inline]
+fn is_direct_ram_vn(vn: &Varnode, ram_space: u64) -> bool {
+    !vn.is_constant && vn.space_id == ram_space && matches!(vn.size, 1 | 2 | 4 | 8)
+}
+
+#[inline]
+fn is_code_target_operand(opcode: PcodeOpcode, idx: usize) -> bool {
+    idx == 0
+        && matches!(
+            opcode,
+            PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Call
+        )
+}
+
+fn scan_direct_ram_base_temp(unique_space: u64, ram_space: u64, ops: &[PcodeOp]) -> Option<u64> {
+    let mut needs_rewrite = false;
+    let mut max_unique_end = 0u64;
+    for op in ops {
+        for (i, inp) in op.inputs.iter().enumerate() {
+            if !inp.is_constant && inp.space_id == unique_space {
+                max_unique_end = max_unique_end.max(inp.offset.saturating_add(u64::from(inp.size)));
+            }
+            needs_rewrite |=
+                !is_code_target_operand(op.opcode, i) && is_direct_ram_vn(inp, ram_space);
+        }
+        if let Some(out) = op.output.as_ref() {
+            if !out.is_constant && out.space_id == unique_space {
+                max_unique_end = max_unique_end.max(out.offset.saturating_add(u64::from(out.size)));
+            }
+            needs_rewrite |= is_direct_ram_vn(out, ram_space);
+        }
+    }
+    needs_rewrite.then(|| (max_unique_end.saturating_add(7)) & !7u64)
+}
+
+fn try_lower_direct_ram_copy(op: &PcodeOp, ram_space: u64, ram_const: &Varnode) -> Option<PcodeOp> {
+    if op.opcode != PcodeOpcode::Copy {
+        return None;
+    }
+    let (out, inp) = (op.output.as_ref()?, op.inputs.first()?);
+    let inp_ram = is_direct_ram_vn(inp, ram_space);
+    let out_ram = is_direct_ram_vn(out, ram_space);
+    if inp_ram && !out_ram {
+        return Some(PcodeOp {
+            opcode: PcodeOpcode::Load,
+            inputs: vec![ram_const.clone(), Varnode::constant(inp.offset as i64, 8)],
+            output: Some(out.clone()),
+            address: op.address,
+            seq_num: op.seq_num,
+            asm_mnemonic: op.asm_mnemonic.clone(),
+        });
+    }
+    if !inp_ram && out_ram {
+        return Some(PcodeOp {
+            opcode: PcodeOpcode::Store,
+            inputs: vec![
+                ram_const.clone(),
+                Varnode::constant(out.offset as i64, 8),
+                inp.clone(),
+            ],
+            output: None,
+            address: op.address,
+            seq_num: op.seq_num,
+            asm_mnemonic: op.asm_mnemonic.clone(),
+        });
+    }
+    None
+}
+
+fn lower_direct_ram_op(
+    op: &PcodeOp,
+    unique_space: u64,
+    ram_space: u64,
+    ram_const: &Varnode,
+    base_temp: u64,
+    out_ops: &mut Vec<PcodeOp>,
+) {
+    if let Some(fast) = try_lower_direct_ram_copy(op, ram_space, ram_const) {
+        out_ops.push(fast);
+        return;
+    }
+
+    // Synthetic temps are dead once this single PcodeOp completes, so reuse
+    // the same 1..=4 slots per op and stay well inside MAX_JIT_UNIQUES.
+    let mut cursor = base_temp;
+    let mut alloc_tmp = |size: u32| -> Varnode {
+        let off = cursor;
+        cursor = cursor.saturating_add(8);
+        Varnode {
+            space_id: unique_space,
+            offset: off,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    };
+
+    let mut new_inputs = Vec::with_capacity(op.inputs.len());
+    for (i, inp) in op.inputs.iter().enumerate() {
+        if !is_code_target_operand(op.opcode, i) && is_direct_ram_vn(inp, ram_space) {
+            let tmp = alloc_tmp(inp.size);
+            out_ops.push(PcodeOp {
+                opcode: PcodeOpcode::Load,
+                inputs: vec![ram_const.clone(), Varnode::constant(inp.offset as i64, 8)],
+                output: Some(tmp.clone()),
+                address: op.address,
+                seq_num: op.seq_num,
+                asm_mnemonic: None,
+            });
+            new_inputs.push(tmp);
+        } else {
+            new_inputs.push(inp.clone());
+        }
+    }
+
+    let (new_output, trailing_store) = match op.output.as_ref() {
+        Some(out) if is_direct_ram_vn(out, ram_space) => {
+            let tmp = alloc_tmp(out.size);
+            let st = PcodeOp {
+                opcode: PcodeOpcode::Store,
+                inputs: vec![
+                    ram_const.clone(),
+                    Varnode::constant(out.offset as i64, 8),
+                    tmp.clone(),
+                ],
+                output: None,
+                address: op.address,
+                seq_num: op.seq_num,
+                asm_mnemonic: None,
+            };
+            (Some(tmp), Some(st))
+        }
+        Some(out) => (Some(out.clone()), None),
+        None => (None, None),
+    };
+
+    out_ops.push(PcodeOp {
+        opcode: op.opcode,
+        inputs: new_inputs,
+        output: new_output,
+        address: op.address,
+        seq_num: op.seq_num,
+        asm_mnemonic: op.asm_mnemonic.clone(),
+    });
+    if let Some(st) = trailing_store {
+        out_ops.push(st);
+    }
+}
+
 /// Rewrite direct `ram_space` operand varnodes (e.g. SLEIGH RIP-relative and
 /// absolute memory operands like `mov rax, [rip+disp]` or `and rax, [addr]`)
 /// into explicit `Load`/`Store` ops using compacted `unique` temporaries so
@@ -278,144 +427,20 @@ pub fn lower_direct_ram_varnodes(
     ram_space: u64,
     ops: &[PcodeOp],
 ) -> Vec<PcodeOp> {
-    let is_direct_ram = |vn: &Varnode| {
-        !vn.is_constant && vn.space_id == ram_space && matches!(vn.size, 1 | 2 | 4 | 8)
-    };
-    let is_code_target = |opcode: PcodeOpcode, idx: usize| {
-        idx == 0
-            && matches!(
-                opcode,
-                PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Call
-            )
-    };
-    let mut needs_rewrite = false;
-    let mut max_unique_end = 0u64;
-    for op in ops {
-        for (i, inp) in op.inputs.iter().enumerate() {
-            if !inp.is_constant && inp.space_id == unique_space {
-                max_unique_end = max_unique_end.max(inp.offset.saturating_add(u64::from(inp.size)));
-            }
-            if !is_code_target(op.opcode, i) && is_direct_ram(inp) {
-                needs_rewrite = true;
-            }
-        }
-        if let Some(out) = op.output.as_ref() {
-            if !out.is_constant && out.space_id == unique_space {
-                max_unique_end = max_unique_end.max(out.offset.saturating_add(u64::from(out.size)));
-            }
-            if is_direct_ram(out) {
-                needs_rewrite = true;
-            }
-        }
-    }
-    if !needs_rewrite {
+    let Some(base_temp) = scan_direct_ram_base_temp(unique_space, ram_space, ops) else {
         return ops.to_vec();
-    }
-
-    let base_temp = (max_unique_end.saturating_add(7)) & !7u64;
+    };
     let ram_const = Varnode::constant(ram_space as i64, 8);
     let mut out_ops = Vec::with_capacity(ops.len() + 8);
-
     for op in ops {
-        if op.opcode == PcodeOpcode::Copy
-            && let (Some(out), Some(inp)) = (op.output.as_ref(), op.inputs.first())
-        {
-            let inp_ram = is_direct_ram(inp);
-            let out_ram = is_direct_ram(out);
-            if inp_ram && !out_ram {
-                out_ops.push(PcodeOp {
-                    opcode: PcodeOpcode::Load,
-                    inputs: vec![ram_const.clone(), Varnode::constant(inp.offset as i64, 8)],
-                    output: Some(out.clone()),
-                    address: op.address,
-                    seq_num: op.seq_num,
-                    asm_mnemonic: op.asm_mnemonic.clone(),
-                });
-                continue;
-            }
-            if !inp_ram && out_ram {
-                out_ops.push(PcodeOp {
-                    opcode: PcodeOpcode::Store,
-                    inputs: vec![
-                        ram_const.clone(),
-                        Varnode::constant(out.offset as i64, 8),
-                        inp.clone(),
-                    ],
-                    output: None,
-                    address: op.address,
-                    seq_num: op.seq_num,
-                    asm_mnemonic: op.asm_mnemonic.clone(),
-                });
-                continue;
-            }
-        }
-
-        // Synthetic temps are dead once this single PcodeOp completes, so reuse
-        // the same 1..=4 slots per op and stay well inside MAX_JIT_UNIQUES.
-        let mut cursor = base_temp;
-        let mut alloc_tmp = |size: u32| -> Varnode {
-            let off = cursor;
-            cursor = cursor.saturating_add(8);
-            Varnode {
-                space_id: unique_space,
-                offset: off,
-                size,
-                is_constant: false,
-                constant_val: 0,
-            }
-        };
-
-        let mut new_inputs = Vec::with_capacity(op.inputs.len());
-        for (i, inp) in op.inputs.iter().enumerate() {
-            if !is_code_target(op.opcode, i) && is_direct_ram(inp) {
-                let tmp = alloc_tmp(inp.size);
-                out_ops.push(PcodeOp {
-                    opcode: PcodeOpcode::Load,
-                    inputs: vec![ram_const.clone(), Varnode::constant(inp.offset as i64, 8)],
-                    output: Some(tmp.clone()),
-                    address: op.address,
-                    seq_num: op.seq_num,
-                    asm_mnemonic: None,
-                });
-                new_inputs.push(tmp);
-            } else {
-                new_inputs.push(inp.clone());
-            }
-        }
-
-        let mut trailing_store = None;
-        let new_output = match op.output.as_ref() {
-            Some(out) if is_direct_ram(out) => {
-                let tmp = alloc_tmp(out.size);
-                trailing_store = Some(PcodeOp {
-                    opcode: PcodeOpcode::Store,
-                    inputs: vec![
-                        ram_const.clone(),
-                        Varnode::constant(out.offset as i64, 8),
-                        tmp.clone(),
-                    ],
-                    output: None,
-                    address: op.address,
-                    seq_num: op.seq_num,
-                    asm_mnemonic: None,
-                });
-                Some(tmp)
-            }
-            Some(out) => Some(out.clone()),
-            None => None,
-        };
-
-        out_ops.push(PcodeOp {
-            opcode: op.opcode,
-            inputs: new_inputs,
-            output: new_output,
-            address: op.address,
-            seq_num: op.seq_num,
-            asm_mnemonic: op.asm_mnemonic.clone(),
-        });
-        if let Some(st) = trailing_store {
-            out_ops.push(st);
-        }
+        lower_direct_ram_op(
+            op,
+            unique_space,
+            ram_space,
+            &ram_const,
+            base_temp,
+            &mut out_ops,
+        );
     }
     out_ops
 }
