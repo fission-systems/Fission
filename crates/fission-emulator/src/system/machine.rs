@@ -531,6 +531,15 @@ mod tests {
                 .highest_pending_vector(),
             Some(0x77)
         );
+
+        // AP1 sends NMI IPI (delivery_mode = 4, shorthand = 2) — lands on both AP1 and BSP.
+        m.swap_active_vcpu(1);
+        m.bus
+            .write_phys_u32(LAPIC_DEFAULT_BASE + 0x300, (2 << 18) | (4 << 8));
+        assert_eq!(m.route_pending_ipis(), 1);
+        assert!(m.poll_pending_nmi());
+        m.swap_active_vcpu(1);
+        assert!(m.poll_pending_nmi());
     }
 }
 
@@ -564,6 +573,28 @@ impl crate::pcode::state::SystemRamAccess for SystemBusRamAdapter {
 }
 
 impl PcMachine {
+    fn raise_nmi_on_apic(&mut self, dest: u8) -> bool {
+        let active = self.cpuid.initial_apic_id;
+        if dest == active {
+            let Some(lapic) = self.bus.device_mut::<LocalApic>(self.lapic) else {
+                return false;
+            };
+            lapic.raise_nmi();
+            return true;
+        }
+        let slot_id = if dest == 0 { active } else { dest };
+        let Some(vcpu) = self.smp.vcpus.iter_mut().find(|v| v.apic_id == slot_id) else {
+            return false;
+        };
+        vcpu.lapic.raise_nmi();
+        if dest == 0 {
+            self.smp.vcpus[0].activity = VcpuActivity::Active;
+        } else if vcpu.activity == VcpuActivity::Halted {
+            vcpu.activity = VcpuActivity::Active;
+        }
+        true
+    }
+
     fn raise_vector_on_apic(&mut self, dest: u8, vector: u8) -> bool {
         let active = self.cpuid.initial_apic_id;
         if dest == active {
@@ -636,17 +667,25 @@ impl PcMachine {
 
     fn route_one_ipi(&mut self, sender: u8, cmd: crate::system::devices::lapic::IpiCommand) {
         self.smp.deliver_ipi(sender, cmd);
-        if cmd.delivery_mode != 0 {
+        if !matches!(cmd.delivery_mode, 0 | 4) {
             return;
         }
         let targets_bsp = matches!(cmd.shorthand, 2)
             || (cmd.shorthand == 3 && sender != 0)
             || (cmd.shorthand == 0 && cmd.dest == 0);
         if targets_bsp {
-            let _ = self.raise_vector_on_apic(0, cmd.vector);
+            if cmd.delivery_mode == 4 {
+                let _ = self.raise_nmi_on_apic(0);
+            } else {
+                let _ = self.raise_vector_on_apic(0, cmd.vector);
+            }
         }
         if cmd.shorthand == 2 && sender != 0 {
-            let _ = self.raise_vector_on_apic(sender, cmd.vector);
+            if cmd.delivery_mode == 4 {
+                let _ = self.raise_nmi_on_apic(sender);
+            } else {
+                let _ = self.raise_vector_on_apic(sender, cmd.vector);
+            }
         }
     }
 
@@ -670,6 +709,13 @@ impl PcMachine {
     pub fn tick_and_route(&mut self, cycles: u64) {
         self.bus.tick(cycles);
         self.route_irqs();
+    }
+
+    /// Consume a pending NMI on the active Local APIC (ignores IF/TPR/SVR).
+    pub fn poll_pending_nmi(&mut self) -> bool {
+        self.bus
+            .device_mut::<LocalApic>(self.lapic)
+            .is_some_and(LocalApic::take_nmi)
     }
 
     /// Acknowledge and return the highest-priority pending interrupt vector
