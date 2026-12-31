@@ -76,6 +76,9 @@ pub enum UefiServiceId {
     BsUnsupported = 50,
     RsUnsupported = 51,
     RsGetNextHighMonotonicCount = 52,
+    GopQueryMode = 53,
+    GopSetMode = 54,
+    GopBlt = 55,
 }
 
 impl UefiServiceId {
@@ -141,6 +144,9 @@ impl UefiServiceId {
             50 => Some(Self::BsUnsupported),
             51 => Some(Self::RsUnsupported),
             52 => Some(Self::RsGetNextHighMonotonicCount),
+            53 => Some(Self::GopQueryMode),
+            54 => Some(Self::GopSetMode),
+            55 => Some(Self::GopBlt),
             _ => None,
         }
     }
@@ -380,6 +386,12 @@ pub fn install_uefi_dispatch_env(
     let con_in = table_base + 0x0180;
 
     let gop_protocol = gop.install(bus, gop_base)?;
+    // Wire EFI_GRAPHICS_OUTPUT_PROTOCOL function slots (UEFI 2.70 §12.9).
+    let mut gop_fns = [0u8; 24];
+    gop_fns[0x00..0x08].copy_from_slice(&UefiServiceId::GopQueryMode.trap_addr().to_le_bytes());
+    gop_fns[0x08..0x10].copy_from_slice(&UefiServiceId::GopSetMode.trap_addr().to_le_bytes());
+    gop_fns[0x10..0x18].copy_from_slice(&UefiServiceId::GopBlt.trap_addr().to_le_bytes());
+    bus.load_phys_bytes(gop_protocol, &gop_fns)?;
 
     // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL (UEFI 2.70 §12.4: function slots +0x00..=+0x40).
     let mut co = [0u8; 80];
@@ -597,6 +609,39 @@ fn dispatch_monotonic_count(fw: &mut UefiFirmware, bus: &mut SystemBus, out_ptr:
     }
     let val = fw.get_next_monotonic_count();
     let _ = bus.write_phys_bytes(out_ptr, &val.to_le_bytes());
+    EFI_SUCCESS
+}
+
+fn dispatch_gop_query_mode(
+    fw: &mut UefiFirmware,
+    bus: &mut SystemBus,
+    mode_number: u64,
+    size_ptr: u64,
+    info_out_ptr: u64,
+) -> u64 {
+    if mode_number != 0 || size_ptr == 0 || info_out_ptr == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let mode = fw.gop;
+    let info_addr = match fw.allocate_pool(36) {
+        Ok(addr) => addr,
+        Err(st) => return st,
+    };
+    let mut info = [0u8; 36];
+    info[4..8].copy_from_slice(&mode.width.to_le_bytes());
+    info[8..12].copy_from_slice(&mode.height.to_le_bytes());
+    info[12..16].copy_from_slice(&1u32.to_le_bytes()); // PixelBlueGreenRedReserved8BitPerColor
+    info[32..36].copy_from_slice(&mode.pixels_per_scan_line.to_le_bytes());
+    if bus.write_phys_bytes(info_addr, &info).is_err()
+        || bus
+            .write_phys_bytes(size_ptr, &36u64.to_le_bytes())
+            .is_err()
+        || bus
+            .write_phys_bytes(info_out_ptr, &info_addr.to_le_bytes())
+            .is_err()
+    {
+        return EFI_INVALID_PARAMETER;
+    }
     EFI_SUCCESS
 }
 
@@ -857,8 +902,16 @@ pub fn dispatch_uefi_call(
         UefiServiceId::RsConvertPointer => dispatch_convert_pointer(fw, bus, rcx, rdx),
         UefiServiceId::BsGetNextMonotonicCount => dispatch_monotonic_count(fw, bus, rcx),
         UefiServiceId::RsGetNextHighMonotonicCount => dispatch_high_monotonic_count(fw, bus, rcx),
-        UefiServiceId::BsUnsupported | UefiServiceId::RsUnsupported => {
+        UefiServiceId::BsUnsupported | UefiServiceId::RsUnsupported | UefiServiceId::GopBlt => {
             crate::system::boot::uefi_services::EFI_UNSUPPORTED
+        }
+        UefiServiceId::GopQueryMode => dispatch_gop_query_mode(fw, bus, rdx, r8, r9),
+        UefiServiceId::GopSetMode => {
+            if rdx == 0 {
+                EFI_SUCCESS
+            } else {
+                crate::system::boot::uefi_services::EFI_UNSUPPORTED
+            }
         }
         UefiServiceId::SfsOpenVolume => match fw.sfs_open_volume() {
             Ok(root_ptr) => {
@@ -3494,6 +3547,72 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
                 0x18_0000,
             ),
             EFI_INVALID_PARAMETER
+        );
+    }
+
+    #[test]
+    fn uefi_gop_query_set_mode_and_blt() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, mut fw) =
+            install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+
+        let qm = UefiServiceId::from_trap_addr(bus.read_phys_u64(env.gop_protocol)).unwrap();
+        let sm = UefiServiceId::from_trap_addr(bus.read_phys_u64(env.gop_protocol + 0x08)).unwrap();
+        let blt =
+            UefiServiceId::from_trap_addr(bus.read_phys_u64(env.gop_protocol + 0x10)).unwrap();
+        assert_eq!(qm, UefiServiceId::GopQueryMode);
+        assert_eq!(sm, UefiServiceId::GopSetMode);
+        assert_eq!(blt, UefiServiceId::GopBlt);
+
+        let size_ptr = 0x12_0000;
+        let info_out = 0x12_0010;
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                qm,
+                env.gop_protocol,
+                0,
+                size_ptr,
+                info_out,
+                0
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(size_ptr), 36);
+        let info_addr = bus.read_phys_u64(info_out);
+        assert_eq!(bus.read_phys_u32(info_addr + 4), 1024);
+        assert_eq!(bus.read_phys_u32(info_addr + 8), 768);
+        assert_eq!(bus.read_phys_u32(info_addr + 12), 1);
+        assert_eq!(bus.read_phys_u32(info_addr + 32), 1024);
+
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                qm,
+                env.gop_protocol,
+                1,
+                size_ptr,
+                info_out,
+                0
+            ),
+            EFI_INVALID_PARAMETER
+        );
+        assert_eq!(
+            dispatch_uefi_call(&mut fw, &mut bus, sm, env.gop_protocol, 0, 0, 0, 0),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(&mut fw, &mut bus, sm, env.gop_protocol, 1, 0, 0, 0),
+            crate::system::boot::uefi_services::EFI_UNSUPPORTED
+        );
+        assert_eq!(
+            dispatch_uefi_call(&mut fw, &mut bus, blt, env.gop_protocol, 0, 0, 0, 0),
+            crate::system::boot::uefi_services::EFI_UNSUPPORTED
         );
     }
 }
