@@ -144,14 +144,18 @@ impl<'a> PreviewBuilder<'a> {
         reached
     }
 
-    /// Whether `expr` is the variable of a floating-point register, bound at
-    /// `bits` bits.
+    /// Whether `expr` is the variable of a floating-point register and not
+    /// bound at another width than `bits`. A register nothing binds, as in a
+    /// raw image, has the width it is read at.
     pub(super) fn names_float_register_of_width(&self, expr: &PreHirExpr, bits: u32) -> bool {
-        matches!(
-            self.lookup_expr_source_type(expr),
-            NirType::Int { bits: bound, .. } | NirType::Float { bits: bound } if bound == bits
-        ) && matches!(expr, PreHirExpr::Var(name)
-            if self.float_bank_abi().is_float_register(name))
+        let of_width = match self.lookup_expr_source_type(expr) {
+            NirType::Int { bits: bound, .. } | NirType::Float { bits: bound } => bound == bits,
+            NirType::Unknown => true,
+            _ => false,
+        };
+        of_width
+            && matches!(expr, PreHirExpr::Var(name)
+                if self.float_bank_abi().is_float_register(name))
     }
 
     /// Whether a floating-point operation of the same instruction reads the
@@ -580,6 +584,36 @@ mod tests {
         let xmm8 = xmm0 + 8 * (xmm1 - xmm0);
         assert!(read_at(&read(xmm8), &sysv, (0, 0)).is_none());
     }
+
+    /// The low half of a `double` is not a number, so that read keeps its view.
+    #[test]
+    fn a_float_register_is_a_number_at_the_width_it_is_bound_at() {
+        let pcode = function(vec![(vec![], vec![])]);
+        let options = options(CallingConvention::SystemVAmd64);
+        let named = |name: &str, bound: Option<NirType>| {
+            let mut builder = PreviewBuilder::new(&pcode, &options, None);
+            if let Some(ty) = bound {
+                builder.temps.insert(
+                    name.to_string(),
+                    PreHirBinding {
+                        name: name.to_string(),
+                        ty,
+                        surface_type_name: None,
+                        origin: None,
+                        initializer: None,
+                    },
+                );
+            }
+            builder.names_float_register_of_width(&PreHirExpr::Var(name.to_string()), 32)
+        };
+        assert!(named("xmm0", None));
+        assert!(named("xmm0", Some(FLOAT)));
+        assert!(named("xmm0", Some(UINT)));
+        assert!(!named("xmm0", Some(NirType::Float { bits: 64 })));
+        assert!(!named("rbx", None));
+        assert!(!named("rbx", Some(UINT)));
+    }
+
     /// Nothing in the function assigns the argument, so the check that every
     /// read has a definition used to refuse the plan of the whole function,
     /// and unrelated registers lost the assignments their joins need.
