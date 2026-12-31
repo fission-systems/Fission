@@ -241,6 +241,68 @@ impl SystemEnv {
         }
         HleResult::JumpTo(emu.pc.wrapping_add(insn_len))
     }
+
+    fn deliver_invalid_opcode(&self, emu: &mut Emulator) -> HleResult {
+        use crate::system::x86::{InterruptRegs, X86Mode, deliver_interrupt, vector};
+        let live_rf = pack_live_rflags(emu);
+        let mode = self
+            .machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .cpu
+            .mode();
+        let sp_names: &[&str] = match mode {
+            X86Mode::Long64 => &["RSP"],
+            X86Mode::Protected32 | X86Mode::Compatibility => &["ESP", "RSP"],
+            X86Mode::Real | X86Mode::Protected16 => &["SP", "ESP", "RSP"],
+        };
+        let sp = sp_names
+            .iter()
+            .find_map(|name| emu.read_register_u64(name).ok())
+            .unwrap_or(0);
+        let outcome = {
+            let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+            let cs_base = if mode == X86Mode::Real {
+                m.cpu.cs.base
+            } else {
+                0
+            };
+            let regs = InterruptRegs {
+                rip: emu.current_instruction_pc().wrapping_sub(cs_base),
+                rsp: sp,
+                rflags: live_rf,
+            };
+            let m_ref = &mut *m;
+            deliver_interrupt(
+                &mut m_ref.cpu,
+                &mut m_ref.mmu,
+                &mut m_ref.bus,
+                regs,
+                vector::INVALID_OPCODE,
+                None,
+                true,
+            )
+            .ok()
+            .map(|out| {
+                let new_base = if mode == X86Mode::Real {
+                    m_ref.cpu.cs.base
+                } else {
+                    0
+                };
+                (out, new_base)
+            })
+        };
+        let Some((out, new_base)) = outcome else {
+            return HleResult::Halt(1);
+        };
+        for name in sp_names {
+            if emu.write_register_u64(name, out.new_rsp).is_ok() {
+                break;
+            }
+        }
+        unpack_live_rflags(emu, out.new_rflags);
+        HleResult::JumpTo(new_base.wrapping_add(out.new_rip))
+    }
 }
 
 impl OsEnvironment for SystemEnv {
@@ -670,7 +732,38 @@ impl OsEnvironment for SystemEnv {
                 }
                 Ok(HleResult::Continue)
             }
-            "LOCK" | "UNLOCK" | "XACQUIRE" | "XRELEASE" => Ok(HleResult::Continue),
+            "readfsbase" => {
+                let m = self.machine.lock().expect("PcMachine lock poisoned");
+                emu.callother_result = m.cpu.msrs.fs_base;
+                Ok(HleResult::Continue)
+            }
+            "readgsbase" => {
+                let m = self.machine.lock().expect("PcMachine lock poisoned");
+                emu.callother_result = m.cpu.msrs.gs_base;
+                Ok(HleResult::Continue)
+            }
+            "writefsbase" => {
+                let val = arg(0);
+                {
+                    let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                    m.cpu.msrs.fs_base = val;
+                    m.cpu.fs.base = val;
+                }
+                emu.set_fs_base(val);
+                Ok(HleResult::Continue)
+            }
+            "writegsbase" => {
+                let val = arg(0);
+                {
+                    let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                    m.cpu.msrs.gs_base = val;
+                    m.cpu.gs.base = val;
+                }
+                emu.set_gs_base(val);
+                Ok(HleResult::Continue)
+            }
+            "invalidInstructionException" => Ok(self.deliver_invalid_opcode(emu)),
+            "LOCK" | "UNLOCK" | "XACQUIRE" | "XRELEASE" | "serialize" => Ok(HleResult::Continue),
             _ => {
                 if crate::os::env::answer_processor_userop(emu, userop_name, input_vals) {
                     return Ok(HleResult::Continue);
@@ -1170,5 +1263,88 @@ mod tests {
             .unwrap();
         assert_eq!(shared.lock().unwrap().cpu.cs.selector, 0x001B);
         assert_eq!(shared.lock().unwrap().cpu.ss.selector, 0x0023);
+    }
+
+    #[test]
+    fn x64_ud2_delivers_invalid_opcode_and_fsgsbase_roundtrips() {
+        const IDT_BASE: u64 = 0x31_0000;
+        const UD_HANDLER: u64 = 0x10_0100;
+        let mut machine = PcMachine::new(16 * 1024 * 1024).unwrap();
+        machine.cpu.cr0 &= !cr0::PG;
+        machine.cpu.idtr.base = IDT_BASE;
+        machine.cpu.idtr.limit = 0x0FFF;
+
+        // IDT vector 6 (#UD) -> UD_HANDLER (interrupt gate, CS=0x10).
+        let lo = (UD_HANDLER & 0xFFFF)
+            | (0x10u64 << 16)
+            | (0x8Eu64 << 40)
+            | ((UD_HANDLER & 0xFFFF_0000) << 32);
+        machine.bus.write_phys_u64(IDT_BASE + 6 * 16, lo);
+        machine
+            .bus
+            .write_phys_u64(IDT_BASE + 6 * 16 + 8, UD_HANDLER >> 32);
+
+        let mut code = vec![0x90u8; 0x120];
+        #[rustfmt::skip]
+        let entry: &[u8] = &[
+            0xBC, 0x00, 0x80, 0x30, 0x00, // mov esp, 0x308000
+            0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // mov rax, 0x1122334455667788
+            0xF3, 0x48, 0x0F, 0xAE, 0xD0, // wrfsbase rax
+            0xF3, 0x48, 0x0F, 0xAE, 0xC3, // rdfsbase rbx
+            0x48, 0xB9, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, // mov rcx, 0x8877665544332211
+            0xF3, 0x48, 0x0F, 0xAE, 0xD9, // wrgsbase rcx
+            0xF3, 0x48, 0x0F, 0xAE, 0xCA, // rdgsbase rdx
+            0x0F, 0x01, 0xE8,             // serialize
+            0x0F, 0x0B,                   // ud2 (faulting RIP = CODE_BASE + entry.len() - 2)
+        ];
+        code[..entry.len()].copy_from_slice(entry);
+        let ud_rip = CODE_BASE + entry.len() as u64 - 2;
+        // #UD handler saves faulting RIP from [rsp] into r8 and halts.
+        code[0x100..0x105].copy_from_slice(&[0x4C, 0x8B, 0x04, 0x24, 0xF4]); // mov r8, [rsp]; hlt
+        machine.bus.load_phys_bytes(CODE_BASE, &code).unwrap();
+
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = LoadedBinaryBuilder::new("ud2.bin".into(), DataBuffer::Heap(code.clone()))
+            .format("raw")
+            .is_64bit(true)
+            .image_base(CODE_BASE)
+            .entry_point(CODE_BASE)
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: CODE_BASE,
+                virtual_size: 0x1000,
+                file_offset: 0,
+                file_size: code.len() as u64,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .arch_spec("x86:LE:64:default")
+            .build()
+            .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch = ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut state = MachineState::new();
+        state.system_ram = Some(Arc::new(crate::system::SystemBusRamAdapter::new(
+            Arc::clone(&shared),
+        )));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env)).unwrap();
+        let end = UD_HANDLER + 4;
+        emu.set_breakpoint(end);
+        let _ = emu.run_until_pc(end).unwrap();
+
+        assert_eq!(emu.read_register_u64("RBX").unwrap(), 0x1122_3344_5566_7788);
+        assert_eq!(emu.read_register_u64("RDX").unwrap(), 0x8877_6655_4433_2211);
+        assert_eq!(emu.read_register_u64("R8").unwrap(), ud_rip);
+        assert_eq!(emu.metrics.unhandled_userops.len(), 0);
+        let m = shared.lock().unwrap();
+        assert_eq!(m.cpu.fs.base, 0x1122_3344_5566_7788);
+        assert_eq!(m.cpu.gs.base, 0x8877_6655_4433_2211);
     }
 }
