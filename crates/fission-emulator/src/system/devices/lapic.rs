@@ -113,6 +113,14 @@ impl LocalApic {
         self.eoi_count
     }
 
+    pub fn tpr(&self) -> u32 {
+        self.tpr
+    }
+
+    pub fn set_tpr(&mut self, value: u32) {
+        self.tpr = value & 0xFF;
+    }
+
     pub fn drain_ipis(&mut self) -> Vec<IpiCommand> {
         std::mem::take(&mut self.pending_ipis)
     }
