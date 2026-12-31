@@ -48,6 +48,7 @@ mod elf_local_labels_cli;
 mod emu_wasm_parity_cli;
 mod evidence_cli;
 mod firmware_record_formats_cli;
+mod float_call_result_cli;
 mod functiondb_identify_cli;
 mod fuzz_cli;
 mod fuzz_snapshot_cli;

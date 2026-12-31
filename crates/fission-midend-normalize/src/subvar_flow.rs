@@ -621,6 +621,8 @@ struct SubvarFlowSolver<'a> {
     global_names: &'a fission_midend_core::ir::FileScopeStorageNames,
     /// Names whose storage a pull point may not alias (`blocked_pull_dests`).
     blocked_pull_dests: &'a HashSet<String>,
+    /// Call results only the low part of which is read (`half_read_results`).
+    half_read_results: &'a HashSet<String>,
     varmap: HashMap<String, ReplaceVar>,
     pull_points: HashSet<String>,
     worklist: Vec<(String, u64)>,
@@ -657,7 +659,9 @@ impl<'a> SubvarFlowSolver<'a> {
             }
             // `(int)x` of a floating-point `x` converts it; it does not take
             // the low bits, so there is no narrower variable in `x`.
-            if matches!(self.type_map.get(&var_name), Some(NirType::Float { .. })) {
+            if matches!(self.type_map.get(&var_name), Some(NirType::Float { .. }))
+                && !self.half_read_results.contains(&var_name)
+            {
                 return false;
             }
             if let Some(existing) = self.varmap.get(&var_name) {
@@ -1255,6 +1259,35 @@ fn blocked_pull_dests(func: &PreHirFunction) -> HashSet<String> {
     blocked
 }
 
+/// Results of calls that are bound as a floating-point number of the whole
+/// return register and read by unsigned views only. The callee returned the
+/// narrower number in the register's low part (`s0` of `d0`), and such a view
+/// is how the builder reads that part. A signed view converts the number.
+fn half_read_results(
+    index: &SubvarHirIndex,
+    type_map: &HashMap<String, NirType>,
+) -> HashSet<String> {
+    let reads_low_part = |use_info: &UseInfo| {
+        matches!(
+            use_info.context,
+            UseContext::Cast {
+                target_ty: NirType::Int { signed: false, .. },
+                ..
+            }
+        )
+    };
+    type_map
+        .iter()
+        .filter(|(name, ty)| {
+            matches!(ty, NirType::Float { .. })
+                && matches!(index.def_map.get(*name), Some(PreHirExpr::Call { .. }))
+                && (index.uses_by_var.get(*name))
+                    .is_some_and(|uses| uses.iter().all(reads_low_part))
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// Pipeline entry point returning both change status and indexing/rewrite metrics.
 pub(crate) fn apply_subvar_flow_pass_with_stats(
     func: &mut PreHirFunction,
@@ -1272,6 +1305,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
     let nz_masks = crate::global_opt::compute_nz_masks(func);
     let global_names = crate::pipeline::global_storage_names();
     let blocked_pull_dests = blocked_pull_dests(func);
+    let half_read_results = half_read_results(&index, &type_map);
     let mut candidate_set = HashSet::default();
 
     for assign in &index.assigns {
@@ -1349,6 +1383,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
             nz_masks: &nz_masks,
             global_names: &global_names,
             blocked_pull_dests: &blocked_pull_dests,
+            half_read_results: &half_read_results,
             varmap: HashMap::default(),
             pull_points: HashSet::default(),
             worklist: vec![(var_name, mask)],
@@ -1629,6 +1664,39 @@ mod tests {
         let before = func.body.clone();
         assert!(!apply_subvar_flow_pass(&mut func));
         assert_eq!(func.body, before);
+    }
+
+    /// `float f(void)` returns in `s0`, and the call's result is bound to all
+    /// of `d0`: `x = f(); v = (uint)x` reads the low half. `(int)x` converts.
+    #[test]
+    fn the_low_half_of_a_call_result_is_a_narrower_variable() {
+        for (signed, narrowed) in [(false, true), (true, false)] {
+            let mut func = PreHirFunction::default();
+            for (name, ty) in [("x", NirType::Float { bits: 64 }), ("v", u32_ty())] {
+                func.locals.push(tbinding(name, ty, NirBindingOrigin::Temp));
+            }
+            func.body = vec![
+                assign_var(
+                    "x",
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "f".to_string(),
+                        args: vec![],
+                        ty: NirType::Unknown,
+                    },
+                ),
+                assign_var(
+                    "v",
+                    PreHirExpr::Cast {
+                        ty: NirType::Int { bits: 32, signed },
+                        expr: var("x"),
+                    },
+                ),
+                PreHirStmt::Return(Some(*var("v")), Default::default()),
+            ];
+            assert_eq!(apply_subvar_flow_pass(&mut func), narrowed);
+            assert_eq!(writes_var(&func, "x"), !narrowed, "{:?}", func.body);
+        }
     }
 
     /// `g = (uint)x` writes file-scope storage (an `adrp`+offset global on
@@ -2326,6 +2394,7 @@ mod tests {
         let nz_masks = HashMap::default();
         let global_names = fission_midend_core::ir::FileScopeStorageNames::default();
         let blocked_pull_dests = HashSet::default();
+        let half_read_results = HashSet::default();
         let check_back = |def_map: &HashMap<String, PreHirExpr>, mask: u64| {
             SubvarFlowSolver {
                 def_map,
@@ -2334,6 +2403,7 @@ mod tests {
                 nz_masks: &nz_masks,
                 global_names: &global_names,
                 blocked_pull_dests: &blocked_pull_dests,
+                half_read_results: &half_read_results,
                 varmap: HashMap::default(),
                 pull_points: HashSet::default(),
                 worklist: Vec::new(),
