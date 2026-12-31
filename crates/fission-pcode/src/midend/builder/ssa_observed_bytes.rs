@@ -254,6 +254,7 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 is_register_space_id(space_id)
                     && (self.register_namer().is_primary_return_register(&register)
+                        || self.is_in_second_return_half(&register)
                         || (arguments && abi.param_slot_for_varnode(&register).is_some()))
             })
             .fold(0, |mask, (_, carried)| mask | carried.from)

@@ -10,6 +10,20 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+/// The function every bench compiles.
+pub const CLAMP_ADD: &str = r#"
+int clamp_add(int a, int b) {
+    int s = a + b;
+    if (s > 10) {
+        return 10;
+    }
+    if (s < -10) {
+        return -10;
+    }
+    return s;
+}
+"#;
+
 pub struct CountingAllocator;
 
 static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);

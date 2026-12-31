@@ -854,7 +854,7 @@ impl<'a> RustEmitter<'a> {
                     }
                 }
             }
-            HirExpr::Binary { op, lhs, rhs, .. } => self.binary(*op, lhs, rhs),
+            HirExpr::Binary { op, lhs, rhs, ty } => self.binary(*op, lhs, rhs, ty),
             HirExpr::Select {
                 cond,
                 then_expr,
@@ -921,10 +921,10 @@ impl<'a> RustEmitter<'a> {
         }
     }
 
-    fn binary(&mut self, op: HirBinaryOp, lhs: &HirExpr, rhs: &HirExpr) -> R {
+    fn binary(&mut self, op: HirBinaryOp, lhs: &HirExpr, rhs: &HirExpr, node: &NirType) -> R {
         let left = self.expr(lhs);
         let right = self.expr(rhs);
-        match arith(op, left.ty, right.ty) {
+        match arith(op, left.ty, right.ty, node) {
             Arith::Logical => {
                 let left = self.conv(left, Scalar::Bool);
                 let right = self.conv(right, Scalar::Bool);
@@ -953,14 +953,15 @@ impl<'a> RustEmitter<'a> {
                     false,
                 )
             }
-            Arith::PtrStep { ptr, ptr_on_left } => {
+            Arith::PtrStep {
+                ptr,
+                stride,
+                ptr_on_left,
+            } => {
                 let (pointer, count) = if ptr_on_left {
                     (left, right)
                 } else {
                     (right, left)
-                };
-                let Scalar::Ptr { stride } = ptr else {
-                    unreachable!("a pointer step steps a pointer")
                 };
                 let pointer = self.conv(pointer, ptr);
                 let count = self.conv(count, Scalar::I64);

@@ -612,6 +612,7 @@ impl<'a> FlowFactSlices<'a> {
             flow_edges,
             noreturn_callsites,
             noreturn_targets: noreturn_targets_for(binary),
+            noreturn_syscall: noreturn_syscall_for(binary),
             mapped_data: binary.mapped_data_in_range(entry_address, limit_addr),
             additional_decode_entries,
             readonly_windows: readonly_windows_for(binary),
@@ -749,6 +750,31 @@ struct CachedNoReturnTargets {
 
 static NORETURN_TARGETS_CACHE: OnceLock<Mutex<LruCache<String, CachedNoReturnTargets>>> =
     OnceLock::new();
+
+/// The system calls that never return on the operating system `binary` is
+/// for, or `None` where that is not known.
+///
+/// The numbers are the operating system's own: 60 and 231 end the thread or
+/// process on x86-64 Linux, and return on the BSDs, whose programs are ELF
+/// images too.
+fn noreturn_syscall_for(
+    binary: &LoadedBinary,
+) -> Option<fission_sleigh::runtime::NoreturnSyscallSpec> {
+    let is_x86_64 = binary
+        .load_spec()?
+        .pair
+        .language_id
+        .0
+        .starts_with("x86:LE:64:");
+    if !is_x86_64 || !fission_knowledge::elf_is_linux_program(binary.inner().data.as_slice()) {
+        return None;
+    }
+    Some(fission_sleigh::runtime::NoreturnSyscallSpec {
+        nr_reg_offset: 0x0, // RAX in x86-64 SLEIGH register space
+        nr_reg_size: 8,
+        numbers: vec![60, 231], // exit, exit_group
+    })
+}
 
 /// The entries [`no_return_functions_for`](crate::analysis::noreturn::no_return_functions_for)
 /// finds, ascending, shared so that one decode context per function costs no

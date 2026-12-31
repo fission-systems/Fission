@@ -24,7 +24,18 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 const SCRATCH: u64 = 0x3000_0000;
 
 fn windows_emulator() -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/win_x64_exit.exe");
+    emulator_for("win_x64_exit.exe")
+}
+
+/// The same on 32-bit x86, whose arguments and `va_list` slots are four bytes.
+fn windows_x86_emulator() -> Emulator {
+    emulator_for("win_x86_legacy_apis.exe")
+}
+
+fn emulator_for(fixture: &str) -> Emulator {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::windows::loader::load_pe(&mut state, &binary).expect("pe");
@@ -282,6 +293,268 @@ fn sscanf_assigns_the_fields_it_converted() {
         0xbeef
     );
     assert_eq!(&read_back(&mut emu, out_text, 6), b"hello\0");
+}
+
+#[test]
+fn vfscanf_reads_from_stdin_and_leaves_unread_bytes_for_next_call() {
+    let mut emu = windows_emulator();
+    emu.seed_stdin(b"8569 42\n");
+    let stdin = call(&mut emu, "__acrt_iob_func", &[0]);
+    let format = plant(&mut emu, SCRATCH, "%d");
+    let arglist1 = SCRATCH + 0x200;
+    let arglist2 = SCRATCH + 0x220;
+    let out1 = SCRATCH + 0x300;
+    let out2 = SCRATCH + 0x310;
+    let space = emu.state.ram_space();
+    emu.state
+        .write_space(space, arglist1, &out1.to_le_bytes())
+        .expect("va_list 1");
+    emu.state
+        .write_space(space, arglist2, &out2.to_le_bytes())
+        .expect("va_list 2");
+
+    let n1 = call(
+        &mut emu,
+        "__stdio_common_vfscanf",
+        &[0, stdin, format, 0, arglist1],
+    );
+    assert_eq!(n1, 1, "first vfscanf should assign one integer");
+    assert_eq!(
+        u32::from_le_bytes(read_back(&mut emu, out1, 4).try_into().unwrap()),
+        8569
+    );
+
+    let n2 = call(
+        &mut emu,
+        "__stdio_common_vfscanf",
+        &[0, stdin, format, 0, arglist2],
+    );
+    assert_eq!(n2, 1, "second vfscanf should read the remaining integer");
+    assert_eq!(
+        u32::from_le_bytes(read_back(&mut emu, out2, 4).try_into().unwrap()),
+        42
+    );
+}
+
+/// `EOF`, as the guest's `int` returns it.
+const EOF: i32 = -1;
+
+/// `fscanf(stream, format, destinations...)`.
+fn vfscanf(emu: &mut Emulator, stream: u64, format: &str, destinations: &[u64]) -> i32 {
+    let mut args = options(emu);
+    args.push(stream);
+    scan(emu, "__stdio_common_vfscanf", args, format, destinations)
+}
+
+/// `fscanf_s(stream, format, arguments...)`.
+fn vfscanf_s(emu: &mut Emulator, stream: u64, format: &str, arguments: &[u64]) -> i32 {
+    let mut args = options(emu);
+    args[0] = SCANF_SECURECRT;
+    args.push(stream);
+    scan(emu, "__stdio_common_vfscanf", args, format, arguments)
+}
+
+/// `sscanf_s(input, format, arguments...)`.
+fn vsscanf_s(emu: &mut Emulator, input: &str, format: &str, arguments: &[u64]) -> i32 {
+    let mut args = options(emu);
+    args[0] = SCANF_SECURECRT;
+    args.extend([plant(emu, SCRATCH + 0x100, input), 0xffff_ffff]);
+    scan(emu, "__stdio_common_vsscanf", args, format, arguments)
+}
+
+/// `_CRT_INTERNAL_SCANF_SECURECRT`, the option `<stdio.h>` passes for the
+/// `scanf_s` family.
+const SCANF_SECURECRT: u64 = 1;
+
+/// Call a `__stdio_common_v*scanf`, whose last arguments are always the
+/// format, the locale and the `va_list`.
+fn scan(emu: &mut Emulator, function: &str, mut args: Vec<u64>, format: &str, list: &[u64]) -> i32 {
+    let format = plant(emu, SCRATCH, format);
+    let arglist = SCRATCH + 0x200;
+    let slot = usize::from(emu.arch.pointer_size);
+    let list: Vec<u8> = list
+        .iter()
+        .flat_map(|value| value.to_le_bytes()[..slot].to_vec())
+        .collect();
+    write(emu, arglist, &list);
+    args.extend([format, 0, arglist]);
+    call(emu, function, &args) as i32
+}
+
+/// The `options` argument of a `__stdio_common_v*` function, by slots.
+fn options(emu: &Emulator) -> Vec<u64> {
+    vec![0; if emu.arch.pointer_size == 4 { 2 } else { 1 }]
+}
+
+fn write(emu: &mut Emulator, at: u64, bytes: &[u8]) {
+    let space = emu.state.ram_space();
+    emu.state.write_space(space, at, bytes).expect("write");
+}
+
+fn int_at(emu: &mut Emulator, at: u64) -> i32 {
+    i32::from_le_bytes(read_back(emu, at, 4).try_into().unwrap())
+}
+
+/// A program that reads a number a line, the way most do: the newline left by
+/// one call is space before the next one's number.
+#[test]
+fn vfscanf_reads_the_next_line_when_the_first_is_used_up() {
+    let mut emu = windows_emulator();
+    emu.seed_stdin(b"3\n10\r\n\n20\n30\n");
+    let stdin = call(&mut emu, "__acrt_iob_func", &[0]);
+    let out = SCRATCH + 0x300;
+    for expected in [3, 10] {
+        assert_eq!(vfscanf(&mut emu, stdin, "%d", &[out]), 1, "{expected}");
+        assert_eq!(int_at(&mut emu, out), expected);
+    }
+    // Two fields on two lines, in one call.
+    assert_eq!(vfscanf(&mut emu, stdin, "%d %d", &[out, out + 4]), 2);
+    assert_eq!((int_at(&mut emu, out), int_at(&mut emu, out + 4)), (20, 30));
+
+    assert_eq!(call(&mut emu, "feof", &[stdin]), 0);
+    assert_eq!(vfscanf(&mut emu, stdin, "%d", &[out]), EOF);
+    assert_eq!(call(&mut emu, "feof", &[stdin]), 1);
+}
+
+/// The bytes a scan did not use are the ones that were there, whether or not
+/// they are text.
+#[test]
+fn vfscanf_leaves_unused_bytes_as_they_were() {
+    let mut emu = windows_emulator();
+    emu.seed_stdin(b"7\xff\xfe\xc3!\nabc");
+    let stdin = call(&mut emu, "__acrt_iob_func", &[0]);
+    let out = SCRATCH + 0x300;
+    assert_eq!(vfscanf(&mut emu, stdin, "%d", &[out]), 1);
+    assert_eq!(int_at(&mut emu, out), 7);
+    assert_eq!(call(&mut emu, "fgetc", &[stdin]), 0xff);
+    assert_eq!(vfscanf(&mut emu, stdin, "%s", &[out]), 1);
+    assert_eq!(read_back(&mut emu, out, 4), b"\xfe\xc3!\0");
+    // A field that does not match stays too.
+    assert_eq!(vfscanf(&mut emu, stdin, "%d", &[out]), 0);
+    assert_eq!(call(&mut emu, "fgetc", &[stdin]), u64::from(b'a'));
+}
+
+#[test]
+fn vfscanf_moves_a_file_past_what_it_used() {
+    let mut emu = windows_emulator();
+    emu.vfs.seed_path("in.txt", b"12\n1.5-2 \xffz".to_vec());
+    let path = plant(&mut emu, SCRATCH, "in.txt");
+    let mode = plant(&mut emu, SCRATCH + 0x100, "rb");
+    let file = call(&mut emu, "fopen", &[path, mode]);
+    let out = SCRATCH + 0x300;
+    assert_eq!(vfscanf(&mut emu, file, "%d", &[out]), 1);
+    assert_eq!(int_at(&mut emu, out), 12);
+    assert_eq!(call(&mut emu, "ftell", &[file]), 2);
+    // The number ends where a longer one could not go on.
+    assert_eq!(vfscanf(&mut emu, file, "%lf%d", &[out, out + 8]), 2);
+    assert_eq!(read_back(&mut emu, out, 8), 1.5f64.to_le_bytes());
+    assert_eq!(int_at(&mut emu, out + 8), -2);
+    assert_eq!(call(&mut emu, "ftell", &[file]), 8);
+    assert_eq!(vfscanf(&mut emu, file, "%s", &[out]), 1);
+    assert_eq!(read_back(&mut emu, out, 3), b"\xffz\0");
+    assert_eq!(vfscanf(&mut emu, file, "%s", &[out]), EOF);
+}
+
+/// MSVC's `scanf_s` passes a buffer's size after the buffer. Read as the next
+/// destination, the size of a 16-byte name was written to: "page not mapped at
+/// 0x10".
+#[test]
+fn a_secure_scan_takes_the_size_of_a_text_buffer() {
+    for mut emu in [windows_emulator(), windows_x86_emulator()] {
+        let (text, number) = (SCRATCH + 0x300, SCRATCH + 0x340);
+        emu.seed_stdin(b"alice 30\nQ7\n");
+        let stdin = call(&mut emu, "__acrt_iob_func", &[0]);
+        let arguments = [text, 16, number];
+        assert_eq!(vfscanf_s(&mut emu, stdin, "%15s %d", &arguments), 2);
+        assert_eq!(read_back(&mut emu, text, 6), b"alice\0");
+        assert_eq!(int_at(&mut emu, number), 30);
+        // One character needs a buffer of one: `%c` stores no terminator.
+        let arguments = [text, 1, number];
+        assert_eq!(vfscanf_s(&mut emu, stdin, " %c%d", &arguments), 2);
+        assert_eq!(read_back(&mut emu, text, 2), b"Ql");
+        assert_eq!(int_at(&mut emu, number), 7);
+
+        // A field that is not stored has neither argument.
+        let arguments = [text, 4, number];
+        let format = "%*s %*c %s %d";
+        assert_eq!(vsscanf_s(&mut emu, "skip x tom 9", format, &arguments), 2);
+        assert_eq!(read_back(&mut emu, text, 4), b"tom\0");
+        assert_eq!(int_at(&mut emu, number), 9);
+    }
+}
+
+/// `scanf_s` does not overrun the buffer it was told the size of. The field
+/// fails to match, and the buffer holds an empty string.
+#[test]
+fn a_secure_scan_rejects_text_its_buffer_does_not_hold() {
+    let mut emu = windows_emulator();
+    let (text, number) = (SCRATCH + 0x300, SCRATCH + 0x340);
+    write(&mut emu, text, &[0xEE; 8]);
+    write(&mut emu, number, &(-1i32).to_le_bytes());
+
+    // Four characters and their terminator are one too many.
+    let arguments = [number, text, 4, number];
+    assert_eq!(vsscanf_s(&mut emu, "1 abcd 2", "%d %s %d", &arguments), 1);
+    assert_eq!(read_back(&mut emu, text, 1), b"\0");
+    assert_eq!(read_back(&mut emu, text + 4, 4), [0xEE; 4]);
+    assert_eq!(int_at(&mut emu, number), 1, "the scan ended there");
+    assert_eq!(vsscanf_s(&mut emu, "abcd", "%4c", &[text, 3]), 0);
+    assert_eq!(read_back(&mut emu, text, 1), b"\0");
+
+    assert_eq!(vsscanf_s(&mut emu, "abcd", "%4c", &[text, 4]), 1);
+    assert_eq!(read_back(&mut emu, text, 5), b"abcd\xEE");
+    assert_eq!(vsscanf_s(&mut emu, "wxyz", "%s", &[text, 5]), 1);
+    assert_eq!(read_back(&mut emu, text, 6), b"wxyz\0\xEE");
+}
+
+/// `options` is an `unsigned __int64`. In 32-bit code it takes two argument
+/// slots, and reading it as one took the high half for the stream.
+#[test]
+fn a_32_bit_program_formats_and_scans() {
+    let mut emu = windows_x86_emulator();
+    let stdin = call(&mut emu, "__acrt_iob_func", &[0]);
+    let stdout = call(&mut emu, "__acrt_iob_func", &[1]);
+    let (arglist, out) = (SCRATCH + 0x800, SCRATCH + 0xC00);
+
+    // A `double` and a `long long` take two slots of the `va_list`.
+    let name = plant(&mut emu, SCRATCH + 0x400, "end");
+    let mut list = 42u32.to_le_bytes().to_vec();
+    list.extend_from_slice(&1.25f64.to_le_bytes());
+    list.extend_from_slice(&(-5_000_000_000i64).to_le_bytes());
+    list.extend_from_slice(&(name as u32).to_le_bytes());
+    write(&mut emu, arglist, &list);
+    let format = plant(&mut emu, SCRATCH, "%d %.2f %lld %s\n");
+    let expected = "42 1.25 -5000000000 end\n";
+
+    let before = stream_text(&emu, 1).len();
+    let mut args = options(&emu);
+    args.extend([stdout, format, 0, arglist]);
+    let written = call(&mut emu, "__stdio_common_vfprintf", &args);
+    assert_eq!(&stream_text(&emu, 1)[before..], expected);
+    assert_eq!(written, expected.len() as u64);
+
+    let mut args = options(&emu);
+    args.extend([out, 0x40, format, 0, arglist]);
+    let length = call(&mut emu, "__stdio_common_vsprintf", &args);
+    assert_eq!(length, expected.len() as u64);
+    let text = read_back(&mut emu, out, expected.len() + 1);
+    assert_eq!(text, [expected.as_bytes(), b"\0"].concat());
+
+    emu.seed_stdin(b"8569\n17\n");
+    for expected in [8569, 17] {
+        assert_eq!(vfscanf(&mut emu, stdin, "%d", &[out]), 1);
+        assert_eq!(int_at(&mut emu, out), expected);
+    }
+    assert_eq!(vfscanf(&mut emu, stdin, "%d", &[out]), EOF);
+
+    let input = plant(&mut emu, SCRATCH + 0x400, "0x1f 9");
+    let format = plant(&mut emu, SCRATCH, "%x %d");
+    let list = [(out as u32).to_le_bytes(), (out as u32 + 4).to_le_bytes()].concat();
+    write(&mut emu, arglist, &list);
+    let mut args = options(&emu);
+    args.extend([input, 0xffff_ffff, format, 0, arglist]);
+    assert_eq!(call(&mut emu, "__stdio_common_vsscanf", &args), 2);
+    assert_eq!((int_at(&mut emu, out), int_at(&mut emu, out + 4)), (31, 9));
 }
 
 // ── Files ───────────────────────────────────────────────────────────────────
@@ -1493,6 +1766,38 @@ fn sscanf_does_not_convert_a_bare_sign() {
     let out = SCRATCH + 0x2000;
     assert_eq!(sscanf(&mut emu, b"-x", "%d", &[out]), 0);
     assert_eq!(sscanf(&mut emu, b". 1", "%f", &[out]), 0);
+}
+
+/// `%f` takes a hexadecimal number, which this does not convert. Saying so
+/// beats the zero that is left when the scan stops at the `x`.
+#[test]
+fn sscanf_does_not_convert_the_zero_of_a_hexadecimal_float() {
+    let mut emu = windows_emulator();
+    let out = SCRATCH + 0x2000;
+    write(&mut emu, out, &1.5f32.to_le_bytes());
+    assert_eq!(sscanf(&mut emu, b"0x1F", "%f", &[out]), 0);
+    assert_eq!(sscanf(&mut emu, b"-0X1.8p1", "%f", &[out]), 0);
+    assert_eq!(read_back(&mut emu, out, 4), 1.5f32.to_le_bytes());
+    assert_eq!(sscanf(&mut emu, b"0 1", "%f", &[out]), 1);
+    assert_eq!(read_back(&mut emu, out, 4), 0f32.to_le_bytes());
+}
+
+/// Input that ends before the first field is `EOF`, not a count of zero, and
+/// `_snscanf` ends it early.
+#[test]
+fn sscanf_stops_at_the_end_of_its_input() {
+    let mut emu = windows_emulator();
+    let out = SCRATCH + 0x2000;
+    assert_eq!(sscanf(&mut emu, b"", "%d", &[out]) as i32, EOF);
+    assert_eq!(sscanf(&mut emu, b"  ", "%s", &[out]) as i32, EOF);
+    assert_eq!(sscanf(&mut emu, b"5", "%d %d", &[out, out]), 1);
+
+    let input = plant(&mut emu, SCRATCH + 0x1000, "1234");
+    let format = plant(&mut emu, SCRATCH + 0x1400, "%d");
+    write(&mut emu, SCRATCH + 0x1800, &out.to_le_bytes());
+    let args = [0, input, 2, format, 0, SCRATCH + 0x1800];
+    assert_eq!(call(&mut emu, "__stdio_common_vsscanf", &args), 1);
+    assert_eq!(int_at(&mut emu, out), 12);
 }
 
 /// `%c` takes bytes, and the input need not be split on a character

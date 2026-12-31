@@ -189,10 +189,9 @@ pub(super) fn build_report_assumptions(
         });
     }
     if policy.stubbed_calls_enabled
-        && grounding
-            .flow
-            .as_ref()
-            .is_some_and(|f| !f.calls.is_empty() || !f.tail_jumps.is_empty())
+        && grounding.flow.as_ref().is_some_and(|f| {
+            !f.calls.is_empty() || !f.tail_jumps.is_empty() || !f.fallthrough_exits.is_empty()
+        })
     {
         assumptions.push(ValidationAssumption {
             kind: AssumptionKind::ExternalCall,

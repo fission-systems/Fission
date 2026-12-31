@@ -100,7 +100,7 @@ impl SmpCluster {
     }
 
     /// Deliver an [`IpiCommand`] issued by `sender_apic_id`.
-    /// Delivery modes: `0` = Fixed, `5` = INIT, `6` = SIPI.
+    /// Delivery modes (Intel SDM Vol. 3A §10.6.1): `0` = Fixed, `4` = NMI, `5` = INIT, `6` = SIPI.
     pub fn deliver_ipi(&mut self, sender_apic_id: u8, cmd: IpiCommand) -> usize {
         let targets: Vec<usize> = self
             .vcpus
@@ -121,6 +121,13 @@ impl SmpCluster {
                 0 => {
                     // Fixed interrupt vector.
                     v.lapic.raise_vector(cmd.vector);
+                    if v.activity == VcpuActivity::Halted {
+                        v.activity = VcpuActivity::Active;
+                    }
+                }
+                4 => {
+                    // NMI IPI (vector 2, non-maskable, wakes HLT).
+                    v.lapic.raise_nmi();
                     if v.activity == VcpuActivity::Halted {
                         v.activity = VcpuActivity::Active;
                     }
@@ -200,5 +207,19 @@ mod tests {
         cluster.deliver_ipi(0, fixed);
         assert_eq!(cluster.vcpus[1].activity, VcpuActivity::Active);
         assert_eq!(cluster.vcpus[1].lapic.highest_pending_vector(), Some(0xFD));
+
+        // NMI IPI (delivery_mode = 4) wakes halted AP even when LAPIC SVR is disabled.
+        cluster.vcpus[2].activity = VcpuActivity::Halted;
+        assert!(!cluster.vcpus[2].lapic.enabled());
+        let nmi = IpiCommand {
+            dest: 2,
+            vector: 0,
+            delivery_mode: 4,
+            shorthand: 0,
+        };
+        assert_eq!(cluster.deliver_ipi(0, nmi), 1);
+        assert_eq!(cluster.vcpus[2].activity, VcpuActivity::Active);
+        assert!(cluster.vcpus[2].lapic.take_nmi());
+        assert!(!cluster.vcpus[2].lapic.take_nmi());
     }
 }

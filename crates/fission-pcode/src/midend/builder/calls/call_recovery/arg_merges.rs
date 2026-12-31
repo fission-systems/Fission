@@ -64,9 +64,14 @@ impl<'a> PreviewBuilder<'a> {
                         constant_val: 0,
                     };
                     let defs = self.collect_unclobbered_reaching_defs(&vn, block_idx, call_idx);
+                    let call = LoweringSite {
+                        block_idx,
+                        op_idx: call_idx,
+                    };
                     let planned = defs.as_ref().is_some_and(|defs| {
                         defs.len() >= 2
                             && self.reaching_writes_need_a_merge_variable(&vn, defs, block_idx)
+                            && !self.ssa_plan_names_merged_argument(&vn, defs, call)
                     });
                     if super::super::super::debug::preview_builder_diag_enabled() {
                         eprintln!(
@@ -131,12 +136,9 @@ impl<'a> PreviewBuilder<'a> {
             };
             // Compare the register, not the space: the slot is named in the
             // canonical register space and the lifted write in the lifter's.
-            // A storage the SSA emission plan names already carries every
-            // write reaching a merge under one name.
             if !is_register_varnode(output)
                 || output.offset != vn.offset
                 || output.size != vn.size
-                || self.ssa_emission_owns(output)
                 || matches!(
                     op.opcode,
                     PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
@@ -159,6 +161,50 @@ impl<'a> PreviewBuilder<'a> {
             && self
                 .conditional_overwrite_shapes(defs, call_block_idx)
                 .is_empty()
+    }
+
+    /// Whether the SSA emission plan already has a name for what `vn` holds at
+    /// `call`, which `defs` reach together.
+    ///
+    /// Owning the register is not enough. The plan may name it in pieces whose
+    /// values join different writes, so that no name covers the register, or
+    /// leave out the join, because a call reads its arguments without a p-code
+    /// operand. Each write is then emitted under a name of its own, and none of
+    /// them is what the call reads.
+    fn ssa_plan_names_merged_argument(
+        &mut self,
+        vn: &Varnode,
+        defs: &[LoweringSite],
+        call: LoweringSite,
+    ) -> bool {
+        self.with_lowering_site(call, |this| this.ssa_emitted_read(vn))
+            .is_some()
+            || self.ssa_name_shared_by_writes(vn, defs).is_some()
+    }
+
+    /// The one name the SSA emission plan gives every write in `defs`, when
+    /// each writes exactly `vn`. The plan names one register with it, so what
+    /// it holds after the last of them is what the register holds.
+    pub(super) fn ssa_name_shared_by_writes(
+        &self,
+        vn: &Varnode,
+        defs: &[LoweringSite],
+    ) -> Option<String> {
+        let mut names = defs.iter().map(|site| {
+            let output = self
+                .pcode
+                .blocks
+                .get(site.block_idx)?
+                .ops
+                .get(site.op_idx)?;
+            let output = output.output.as_ref()?;
+            (output.offset == vn.offset && output.size == vn.size)
+                .then(|| self.ssa_emitted_definition(site.block_idx, site.op_idx))?
+        });
+        let name = names.next()??;
+        names
+            .all(|other| other.as_ref() == Some(&name))
+            .then_some(name)
     }
 
     /// The variable the write at `(block_idx, op_idx)` is emitted under, when
@@ -194,8 +240,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// The copy into its merge group's variable that a planned write needs
-    /// when it is emitted under another name -- a loop-carried update or a
-    /// select half keeps the name its own rule gives it, and the group's
+    /// when it is emitted under another name -- a loop-carried update, a
+    /// select half or a write the SSA emission plan names keeps the name its
+    /// own rule gives it, and the group's
     /// variable is assigned its value right after, where the register is.
     pub(in crate::midend::builder) fn call_argument_merge_copy(
         &mut self,

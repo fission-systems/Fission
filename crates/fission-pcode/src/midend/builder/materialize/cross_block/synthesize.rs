@@ -250,7 +250,7 @@ impl<'a> PreviewBuilder<'a> {
         // materializing a binding for one of those duplicates whatever the
         // real control-flow branches already compute, rather than filling
         // a genuine gap (confirmed the hard way: an earlier version of this
-        // fix without `phi_output_is_consumed_in_block` synthesized a
+        // fix without `varnode_merged_for_reads_in_block` synthesized a
         // redundant `uVarN = cond ? a : b` alongside branches that already
         // computed the same value, on real corpus functions). Require a
         // *real* use of the phi's own output within this exact block --
@@ -273,15 +273,8 @@ impl<'a> PreviewBuilder<'a> {
                 if self.ssa_emission.storages.contains(&phi.storage) {
                     continue;
                 }
-                if !self.phi_output_is_consumed_in_block(block_idx, phi.output) {
+                let Some(varnode) = self.varnode_merged_for_reads_in_block(block_idx, phi) else {
                     continue;
-                }
-                let varnode = Varnode {
-                    space_id: phi.storage.space_id,
-                    offset: phi.storage.offset,
-                    size: phi.storage.size,
-                    is_constant: false,
-                    constant_val: 0,
                 };
                 let key = VarnodeKey::from(&varnode);
                 let scan_result_is_usable = pending.get(&key).is_some_and(|entry| {
@@ -295,7 +288,7 @@ impl<'a> PreviewBuilder<'a> {
                     continue;
                 }
                 let Some((predecessor_blocks, incoming_by_pred)) =
-                    self.resolve_ssa_phi_incoming_by_pred(phi, block_idx)
+                    self.resolve_ssa_phi_incoming_by_pred(phi, &varnode, block_idx)
                 else {
                     continue;
                 };
@@ -417,36 +410,89 @@ impl<'a> PreviewBuilder<'a> {
         Ok(())
     }
 
-    /// `true` if `value_id` is read by any op within `block_idx` itself --
-    /// the same "first use lands here" bar the ad hoc predecessor-op scan
-    /// in `synthesize_explicit_merge_bindings_for_block` already requires
-    /// of its own candidates (`consumer_block_idx == block_idx`). A phi
-    /// existing at `block_idx` only proves the storage is live *across*
-    /// this merge, not that anything in this specific block reads it --
-    /// synthesizing a binding for the former is unsound: see the doc
-    /// comment at the phi loop's call site for the corpus regression this
-    /// gate exists to prevent.
-    fn phi_output_is_consumed_in_block(&self, block_idx: usize, value_id: SsaValueId) -> bool {
-        let Ok(block_idx) = u32::try_from(block_idx) else {
-            return false;
-        };
-        let start = SsaUseSite {
-            block: block_idx,
+    /// What a binding for `phi` has to hold for the operations of `block_idx`
+    /// that read it, or `None` when none does -- the same "first use lands
+    /// here" bar the ad hoc predecessor-op scan in
+    /// `synthesize_explicit_merge_bindings_for_block` already requires of its
+    /// own candidates (`consumer_block_idx == block_idx`). A phi existing at
+    /// `block_idx` only proves the storage is live *across* this merge, not
+    /// that anything in this specific block reads it -- synthesizing a binding
+    /// for the former is unsound: see the doc comment at the phi loop's call
+    /// site for the corpus regression this gate exists to prevent.
+    ///
+    /// SSA cuts a register into the pieces its accesses use: one read of `w0`
+    /// gives `x0` a phi for each of its halves. An operation that reads all of
+    /// `x0` needs both, and a binding for the low one would be read as a
+    /// zero-extended `w0`. Such a read takes the whole register when its pieces
+    /// merge the same definitions. Otherwise no select of two definitions is
+    /// the value it reads.
+    pub(super) fn varnode_merged_for_reads_in_block(
+        &self,
+        block_idx: usize,
+        phi: &NirPhiNode,
+    ) -> Option<Varnode> {
+        let block = u32::try_from(block_idx).ok()?;
+        let first_use_in = |block| SsaUseSite {
+            block,
             op: 0,
             input: 0,
         };
-        let Some(end_block) = block_idx.checked_add(1) else {
-            return false;
+        let uses = first_use_in(block)..first_use_in(block.checked_add(1)?);
+        let ops = &self.pcode.blocks.get(block_idx)?.ops;
+        let mut merged = Varnode {
+            space_id: phi.storage.space_id,
+            offset: phi.storage.offset,
+            size: phi.storage.size,
+            is_constant: false,
+            constant_val: 0,
         };
-        let end = SsaUseSite {
-            block: end_block,
-            op: 0,
-            input: 0,
+        let piece_key = VarnodeKey::from(&merged);
+        let mut is_read = false;
+        for (site, pieces) in self.scalar_ssa.operation_inputs.range(uses) {
+            if !pieces.iter().any(|piece| piece.value == phi.output) {
+                continue;
+            }
+            is_read = true;
+            let read = ops.get(site.op as usize)?.inputs.get(site.input as usize)?;
+            if read.size <= merged.size {
+                continue;
+            }
+            if pieces
+                .iter()
+                .all(|piece| self.merges_the_definitions_of(block, phi, piece.value))
+            {
+                merged = read.clone();
+            } else if self.register_key_zero_extends(&piece_key, &VarnodeKey::from(read)) {
+                return None;
+            }
+        }
+        is_read.then_some(merged)
+    }
+
+    /// Whether `value` merges at `block` what the same operations define as
+    /// `phi` does, on the same edges.
+    fn merges_the_definitions_of(&self, block: u32, phi: &NirPhiNode, value: SsaValueId) -> bool {
+        let definition = |value: SsaValueId| {
+            let value = self.scalar_ssa.values.get(value.0 as usize)?;
+            match value.definition {
+                SsaValueDefinition::Operation(site) => Some(site),
+                _ => None,
+            }
         };
-        self.scalar_ssa
-            .operation_inputs
-            .range(start..end)
-            .any(|(_, pieces)| pieces.iter().any(|piece| piece.value == value_id))
+        let merged_here = self.scalar_ssa.phis.get(&block);
+        value == phi.output
+            || merged_here
+                .and_then(|phis| phis.iter().find(|other| other.output == value))
+                .is_some_and(|other| {
+                    phi.operands.iter().all(|operand| {
+                        let site = definition(operand.value);
+                        site.is_some()
+                            && other.operands.iter().any(|sibling| {
+                                sibling.predecessor == operand.predecessor
+                                    && definition(sibling.value) == site
+                            })
+                    })
+                })
     }
 
     /// Resolve every operand of a scalar-SSA phi into the same
@@ -458,9 +504,12 @@ impl<'a> PreviewBuilder<'a> {
     /// (see `resolve_ssa_value_to_expr`) -- a partial phi is not a safe
     /// substitute for the scan's own best-effort result, so this only ever
     /// adds a binding the scan didn't already provide, never removes one.
+    /// Each expression, assigned to a variable of `merged`'s width, is the
+    /// value `merged` has on that edge.
     fn resolve_ssa_phi_incoming_by_pred(
         &mut self,
         phi: &NirPhiNode,
+        merged: &Varnode,
         merge_block_idx: usize,
     ) -> Option<(Vec<u64>, HashMap<u64, PreHirExpr>)> {
         let mut predecessor_blocks = Vec::with_capacity(phi.operands.len());
@@ -474,12 +523,34 @@ impl<'a> PreviewBuilder<'a> {
                 .blocks
                 .get(operand.predecessor as usize)?
                 .start_address;
+            if !self.definition_ends_low_with(operand.value, merged) {
+                return None;
+            }
             let edge = (operand.predecessor as usize, merge_block_idx);
             let expr = self.resolve_ssa_value_to_expr(operand.value, edge)?;
             predecessor_blocks.push(pred_addr);
             incoming_by_pred.insert(pred_addr, expr);
         }
         Some((predecessor_blocks, incoming_by_pred))
+    }
+
+    /// Whether assigning all that the operation defining `value` writes to a
+    /// variable of `merged`'s width leaves `merged` in it.
+    pub(super) fn definition_ends_low_with(&self, value: SsaValueId, merged: &Varnode) -> bool {
+        let definition = self.scalar_ssa.values.get(value.0 as usize);
+        let Some(SsaValueDefinition::Operation(site)) = definition.map(|value| value.definition)
+        else {
+            return false;
+        };
+        let block = self.pcode.blocks.get(site.block as usize);
+        let op = block.and_then(|block| block.ops.get(site.op as usize));
+        let low_end = |varnode: &Varnode| match self.options.is_big_endian {
+            true => varnode.offset + u64::from(varnode.size),
+            false => varnode.offset,
+        };
+        op.and_then(|op| op.output.as_ref()).is_some_and(|written| {
+            written.size >= merged.size && low_end(written) == low_end(merged)
+        })
     }
 
     /// Resolve an SSA value to a `PreHirExpr` by walking to its defining

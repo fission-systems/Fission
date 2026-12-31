@@ -76,6 +76,9 @@ pub enum UefiServiceId {
     BsUnsupported = 50,
     RsUnsupported = 51,
     RsGetNextHighMonotonicCount = 52,
+    GopQueryMode = 53,
+    GopSetMode = 54,
+    GopBlt = 55,
 }
 
 impl UefiServiceId {
@@ -141,6 +144,9 @@ impl UefiServiceId {
             50 => Some(Self::BsUnsupported),
             51 => Some(Self::RsUnsupported),
             52 => Some(Self::RsGetNextHighMonotonicCount),
+            53 => Some(Self::GopQueryMode),
+            54 => Some(Self::GopSetMode),
+            55 => Some(Self::GopBlt),
             _ => None,
         }
     }
@@ -380,20 +386,39 @@ pub fn install_uefi_dispatch_env(
     let con_in = table_base + 0x0180;
 
     let gop_protocol = gop.install(bus, gop_base)?;
+    // Wire EFI_GRAPHICS_OUTPUT_PROTOCOL function slots (UEFI 2.70 §12.9).
+    let mut gop_fns = [0u8; 24];
+    gop_fns[0x00..0x08].copy_from_slice(&UefiServiceId::GopQueryMode.trap_addr().to_le_bytes());
+    gop_fns[0x08..0x10].copy_from_slice(&UefiServiceId::GopSetMode.trap_addr().to_le_bytes());
+    gop_fns[0x10..0x18].copy_from_slice(&UefiServiceId::GopBlt.trap_addr().to_le_bytes());
+    bus.load_phys_bytes(gop_protocol, &gop_fns)?;
 
-    // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL (Reset +0x00, OutputString +0x08, TestString +0x10, ClearScreen +0x30).
+    // EFI_SIMPLE_TEXT_OUTPUT_MODE (UEFI 2.70 §12.4, 24B at table_base + 0x0150).
+    let con_out_mode = table_base + 0x0150;
+    let mut co_mode = [0u8; 24];
+    co_mode[0x00..0x04].copy_from_slice(&1i32.to_le_bytes()); // MaxMode = 1
+    co_mode[0x08..0x0C].copy_from_slice(&0x07i32.to_le_bytes()); // Attribute = light gray on black
+    bus.load_phys_bytes(con_out_mode, &co_mode)?;
+
+    // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL (UEFI 2.70 §12.4: function slots +0x00..=+0x40, Mode +0x48).
     let mut co = [0u8; 80];
     let noop = UefiServiceId::ConOutNoopSuccess.trap_addr().to_le_bytes();
-    co[0x00..0x08].copy_from_slice(&noop);
+    for off in [0x00usize, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40] {
+        co[off..off + 8].copy_from_slice(&noop);
+    }
     co[0x08..0x10].copy_from_slice(&UefiServiceId::ConOutOutputString.trap_addr().to_le_bytes());
-    co[0x10..0x18].copy_from_slice(&noop);
-    co[0x30..0x38].copy_from_slice(&noop);
+    co[0x48..0x50].copy_from_slice(&con_out_mode.to_le_bytes());
     bus.load_phys_bytes(con_out, &co)?;
 
-    // EFI_SIMPLE_TEXT_INPUT_PROTOCOL (Reset +0x00, ReadKeyStroke +0x08).
+    let mut fw = UefiFirmware::new(heap_base, heap_size, gop, gop_protocol);
+    let wait_for_key = fw.create_event_typed(0);
+    fw.set_wait_for_key_event(wait_for_key);
+
+    // EFI_SIMPLE_TEXT_INPUT_PROTOCOL (Reset +0x00, ReadKeyStroke +0x08, WaitForKey +0x10).
     let mut ci = [0u8; 32];
     ci[0x00..0x08].copy_from_slice(&UefiServiceId::ConInReset.trap_addr().to_le_bytes());
     ci[0x08..0x10].copy_from_slice(&UefiServiceId::ConInReadKeyStroke.trap_addr().to_le_bytes());
+    ci[0x10..0x18].copy_from_slice(&wait_for_key.to_le_bytes());
     bus.load_phys_bytes(con_in, &ci)?;
 
     // EFI_BOOT_SERVICES (376 bytes covering up to SetMem at +0x168).
@@ -416,18 +441,33 @@ pub fn install_uefi_dispatch_env(
         (0x68, UefiServiceId::BsSignalEvent),
         (0x70, UefiServiceId::BsCloseEvent),
         (0x78, UefiServiceId::BsCheckEvent),
+        (0x80, UefiServiceId::BsUnsupported), // InstallProtocolInterface
+        (0x88, UefiServiceId::BsUnsupported), // ReinstallProtocolInterface
+        (0x90, UefiServiceId::BsUnsupported), // UninstallProtocolInterface
         (0x98, UefiServiceId::BsHandleProtocol),
+        // 0xA0 is Reserved per UEFI 2.70 §4.4.
+        (0xA8, UefiServiceId::BsUnsupported), // RegisterProtocolNotify
         (0xB0, UefiServiceId::BsLocateHandle),
-        (0xE0, UefiServiceId::BsGetNextMonotonicCount),
+        (0xB8, UefiServiceId::BsUnsupported), // LocateDevicePath
+        (0xC0, UefiServiceId::BsUnsupported), // InstallConfigurationTable
+        (0xC8, UefiServiceId::BsUnsupported), // LoadImage
+        (0xD0, UefiServiceId::BsUnsupported), // StartImage
+        (0xD8, UefiServiceId::BsUnsupported), // Exit
+        (0xE0, UefiServiceId::BsUnsupported), // UnloadImage
         (0xE8, UefiServiceId::BsExitBootServices),
+        (0xF0, UefiServiceId::BsGetNextMonotonicCount),
         (0xF8, UefiServiceId::BsStall),
         (0x100, UefiServiceId::BsSetWatchdogTimer),
         (0x108, UefiServiceId::BsUnsupported), // ConnectController
         (0x110, UefiServiceId::BsUnsupported), // DisconnectController
         (0x118, UefiServiceId::BsOpenProtocol),
         (0x120, UefiServiceId::BsCloseProtocol),
+        (0x128, UefiServiceId::BsUnsupported), // OpenProtocolInformation
+        (0x130, UefiServiceId::BsUnsupported), // ProtocolsPerHandle
         (0x138, UefiServiceId::BsLocateHandleBuffer),
         (0x140, UefiServiceId::BsLocateProtocol),
+        (0x148, UefiServiceId::BsUnsupported), // InstallMultipleProtocolInterfaces
+        (0x150, UefiServiceId::BsUnsupported), // UninstallMultipleProtocolInterfaces
         (0x158, UefiServiceId::BsCalculateCrc32),
         (0x160, UefiServiceId::BsCopyMem),
         (0x168, UefiServiceId::BsSetMem),
@@ -469,6 +509,8 @@ pub fn install_uefi_dispatch_env(
             .to_le_bytes(),
     );
     rs[0x68..0x70].copy_from_slice(&UefiServiceId::RsResetSystem.trap_addr().to_le_bytes());
+    rs[0x70..0x78].copy_from_slice(&UefiServiceId::RsUnsupported.trap_addr().to_le_bytes()); // UpdateCapsule
+    rs[0x78..0x80].copy_from_slice(&UefiServiceId::RsUnsupported.trap_addr().to_le_bytes()); // QueryCapsuleCapabilities
     rs[0x80..0x88].copy_from_slice(&UefiServiceId::RsQueryVariableInfo.trap_addr().to_le_bytes());
     let rs_crc = efi_crc32(&rs);
     rs[16..20].copy_from_slice(&rs_crc.to_le_bytes());
@@ -506,7 +548,6 @@ pub fn install_uefi_dispatch_env(
         config_table,
         gop_protocol,
     };
-    let fw = UefiFirmware::new(heap_base, heap_size, gop, gop_protocol);
     Ok((env, fw))
 }
 
@@ -580,6 +621,39 @@ fn dispatch_monotonic_count(fw: &mut UefiFirmware, bus: &mut SystemBus, out_ptr:
     }
     let val = fw.get_next_monotonic_count();
     let _ = bus.write_phys_bytes(out_ptr, &val.to_le_bytes());
+    EFI_SUCCESS
+}
+
+fn dispatch_gop_query_mode(
+    fw: &mut UefiFirmware,
+    bus: &mut SystemBus,
+    mode_number: u64,
+    size_ptr: u64,
+    info_out_ptr: u64,
+) -> u64 {
+    if mode_number != 0 || size_ptr == 0 || info_out_ptr == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let mode = fw.gop;
+    let info_addr = match fw.allocate_pool(36) {
+        Ok(addr) => addr,
+        Err(st) => return st,
+    };
+    let mut info = [0u8; 36];
+    info[4..8].copy_from_slice(&mode.width.to_le_bytes());
+    info[8..12].copy_from_slice(&mode.height.to_le_bytes());
+    info[12..16].copy_from_slice(&1u32.to_le_bytes()); // PixelBlueGreenRedReserved8BitPerColor
+    info[32..36].copy_from_slice(&mode.pixels_per_scan_line.to_le_bytes());
+    if bus.write_phys_bytes(info_addr, &info).is_err()
+        || bus
+            .write_phys_bytes(size_ptr, &36u64.to_le_bytes())
+            .is_err()
+        || bus
+            .write_phys_bytes(info_out_ptr, &info_addr.to_le_bytes())
+            .is_err()
+    {
+        return EFI_INVALID_PARAMETER;
+    }
     EFI_SUCCESS
 }
 
@@ -750,16 +824,26 @@ pub fn dispatch_uefi_call(
             if bus.read_phys_bytes(rdx, &mut guid).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
+            let attr_ptr = r8;
             let data_size_ptr = r9;
+            if data_size_ptr == 0 {
+                return EFI_INVALID_PARAMETER;
+            }
             let data_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
-            match fw.get_variable(guid, &name) {
-                Ok(bytes) => {
+            match fw.get_variable_attrs(guid, &name) {
+                Ok((bytes, attrs)) => {
                     let cap = bus.read_phys_u64(data_size_ptr) as usize;
                     let _ =
                         bus.write_phys_bytes(data_size_ptr, &(bytes.len() as u64).to_le_bytes());
                     if cap < bytes.len() {
                         crate::system::boot::uefi_services::EFI_BUFFER_TOO_SMALL
                     } else {
+                        if attr_ptr != 0 {
+                            let _ = bus.write_phys_bytes(attr_ptr, &attrs.to_le_bytes());
+                        }
+                        if !bytes.is_empty() && data_ptr == 0 {
+                            return EFI_INVALID_PARAMETER;
+                        }
                         let _ = bus.write_phys_bytes(data_ptr, bytes);
                         EFI_SUCCESS
                     }
@@ -781,13 +865,17 @@ pub fn dispatch_uefi_call(
             if bus.read_phys_bytes(rdx, &mut guid).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
+            const MAX_NVRAM_VALUE_BYTES: usize = 1024 * 1024;
             let data_size = r9 as usize;
+            if data_size > MAX_NVRAM_VALUE_BYTES {
+                return EFI_INVALID_PARAMETER;
+            }
             let data_ptr = bus.read_phys_u64(rsp.wrapping_add(0x28));
             let mut data = vec![0u8; data_size];
             if data_size > 0 && bus.read_phys_bytes(data_ptr, &mut data).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
-            fw.set_variable(guid, &name, data)
+            fw.set_variable_with_attrs(guid, &name, r8 as u32, data)
         }
         UefiServiceId::BsHandleProtocol => {
             let mut guid = [0u8; 16];
@@ -836,8 +924,16 @@ pub fn dispatch_uefi_call(
         UefiServiceId::RsConvertPointer => dispatch_convert_pointer(fw, bus, rcx, rdx),
         UefiServiceId::BsGetNextMonotonicCount => dispatch_monotonic_count(fw, bus, rcx),
         UefiServiceId::RsGetNextHighMonotonicCount => dispatch_high_monotonic_count(fw, bus, rcx),
-        UefiServiceId::BsUnsupported | UefiServiceId::RsUnsupported => {
+        UefiServiceId::BsUnsupported | UefiServiceId::RsUnsupported | UefiServiceId::GopBlt => {
             crate::system::boot::uefi_services::EFI_UNSUPPORTED
+        }
+        UefiServiceId::GopQueryMode => dispatch_gop_query_mode(fw, bus, rdx, r8, r9),
+        UefiServiceId::GopSetMode => {
+            if rdx == 0 {
+                EFI_SUCCESS
+            } else {
+                crate::system::boot::uefi_services::EFI_UNSUPPORTED
+            }
         }
         UefiServiceId::SfsOpenVolume => match fw.sfs_open_volume() {
             Ok(root_ptr) => {
@@ -903,10 +999,17 @@ pub fn dispatch_uefi_call(
             }
         }
         UefiServiceId::BlockIoWriteBlocks => {
+            const MAX_BLOCK_IO_BYTES: usize = 16 * 1024 * 1024;
             let buf_addr = bus.read_phys_u64(rsp.wrapping_add(0x28));
             let len = r9 as usize;
+            if len == 0 || !len.is_multiple_of(512) {
+                return crate::system::boot::uefi_services::EFI_BAD_BUFFER_SIZE;
+            }
+            if len > MAX_BLOCK_IO_BYTES {
+                return EFI_INVALID_PARAMETER;
+            }
             let mut data = vec![0u8; len];
-            if len > 0 && bus.read_phys_bytes(buf_addr, &mut data).is_err() {
+            if bus.read_phys_bytes(buf_addr, &mut data).is_err() {
                 return EFI_INVALID_PARAMETER;
             }
             fw.block_write(rdx as u32, r8, &data)
@@ -1104,8 +1207,8 @@ pub fn dispatch_uefi_call(
     }
 }
 
-/// Install `EFI_BLOCK_IO_PROTOCOL` (48B) and `EFI_BLOCK_IO_MEDIA` (24B) backed by
-/// the mounted ESP disk image. Must be called after `install_simple_fs_protocol`.
+/// Install `EFI_BLOCK_IO_PROTOCOL` (48B) and `EFI_BLOCK_IO_MEDIA` (32B, UEFI 2.70 §13.9)
+/// backed by the mounted ESP disk image. Must be called after `install_simple_fs_protocol`.
 pub fn install_block_io_protocol(
     fw: &mut UefiFirmware,
     bus: &mut SystemBus,
@@ -1113,11 +1216,13 @@ pub fn install_block_io_protocol(
     media_addr: u64,
 ) -> Result<(), BusError> {
     let sectors = fw.block_sector_count().unwrap_or(0);
-    let mut media = [0u8; 24];
-    media[0..4].copy_from_slice(&1u32.to_le_bytes()); // MediaId = 1
-    media[5] = 1; // MediaPresent = true
-    media[12..16].copy_from_slice(&512u32.to_le_bytes()); // BlockSize
-    media[16..24].copy_from_slice(&sectors.saturating_sub(1).to_le_bytes()); // LastBlock
+    // EFI_BLOCK_IO_MEDIA: MediaId(+0x00), MediaPresent(+0x05), BlockSize(+0x0C),
+    // IoAlign(+0x10), pad(+0x14), LastBlock(+0x18).
+    let mut media = [0u8; 32];
+    media[0x00..0x04].copy_from_slice(&1u32.to_le_bytes()); // MediaId = 1
+    media[0x05] = 1; // MediaPresent = true
+    media[0x0C..0x10].copy_from_slice(&512u32.to_le_bytes()); // BlockSize
+    media[0x18..0x20].copy_from_slice(&sectors.saturating_sub(1).to_le_bytes()); // LastBlock
     bus.load_phys_bytes(media_addr, &media)?;
 
     let mut bio = [0u8; 48];
@@ -1137,12 +1242,18 @@ pub fn install_block_io_protocol(
 
 fn write_file_protocol_table(bus: &mut SystemBus, addr: u64) -> Result<(), BusError> {
     let mut fp = [0u8; 0x80];
+    let unsup = UefiServiceId::BsUnsupported.trap_addr().to_le_bytes();
     fp[0x00..0x08].copy_from_slice(&0x0001_0000u64.to_le_bytes()); // EFI_FILE_PROTOCOL_REVISION
     fp[0x08..0x10].copy_from_slice(&UefiServiceId::FileOpen.trap_addr().to_le_bytes());
     fp[0x10..0x18].copy_from_slice(&UefiServiceId::FileClose.trap_addr().to_le_bytes());
+    fp[0x18..0x20].copy_from_slice(&unsup); // Delete
     fp[0x20..0x28].copy_from_slice(&UefiServiceId::FileRead.trap_addr().to_le_bytes());
+    fp[0x28..0x30].copy_from_slice(&unsup); // Write
     fp[0x30..0x38].copy_from_slice(&UefiServiceId::FileGetPosition.trap_addr().to_le_bytes());
     fp[0x38..0x40].copy_from_slice(&UefiServiceId::FileSetPosition.trap_addr().to_le_bytes());
+    fp[0x40..0x48].copy_from_slice(&unsup); // GetInfo
+    fp[0x48..0x50].copy_from_slice(&unsup); // SetInfo
+    fp[0x50..0x58].copy_from_slice(&unsup); // Flush
     bus.load_phys_bytes(addr, &fp)
 }
 
@@ -1165,8 +1276,9 @@ pub fn install_simple_fs_protocol(
     Ok(())
 }
 
-/// Install an `EFI_LOADED_IMAGE_PROTOCOL` struct (80B) in guest RAM and register
-/// it under `EFI_LOADED_IMAGE_GUID` so `HandleProtocol(ImageHandle, ...)` succeeds.
+/// Install an `EFI_LOADED_IMAGE_PROTOCOL` struct (80B) plus an End-of-Hardware
+/// `EFI_DEVICE_PATH_PROTOCOL` node (`[0x7F, 0xFF, 0x04, 0x00]`) at `table_addr + 0x60`,
+/// wiring `DeviceHandle = 1` and `FilePath = dp_addr` per UEFI 2.70 §9.1.
 pub fn install_loaded_image_protocol(
     fw: &mut UefiFirmware,
     bus: &mut SystemBus,
@@ -1175,9 +1287,19 @@ pub fn install_loaded_image_protocol(
     image_base: u64,
     image_size: u64,
 ) -> Result<u64, BusError> {
+    let dp_addr = table_addr + 0x60;
+    // End of Hardware Device Path (Type 0x7F, SubType 0xFF, Length 4).
+    bus.load_phys_bytes(dp_addr, &[0x7F, 0xFF, 0x04, 0x00])?;
+    fw.register_protocol(
+        crate::system::boot::uefi_services::EFI_DEVICE_PATH_GUID,
+        dp_addr,
+    );
+
     let mut li = [0u8; 80];
     li[0x00..0x04].copy_from_slice(&0x1000u32.to_le_bytes()); // EFI_LOADED_IMAGE_PROTOCOL_REVISION
     li[0x10..0x18].copy_from_slice(&system_table.to_le_bytes());
+    li[0x18..0x20].copy_from_slice(&1u64.to_le_bytes()); // DeviceHandle
+    li[0x20..0x28].copy_from_slice(&dp_addr.to_le_bytes()); // FilePath
     li[0x40..0x48].copy_from_slice(&image_base.to_le_bytes());
     li[0x48..0x50].copy_from_slice(&image_size.to_le_bytes());
     bus.load_phys_bytes(table_addr, &li)?;
@@ -1366,8 +1488,37 @@ mod tests {
             EFI_SUCCESS
         );
         assert_eq!(bus.read_phys_u64(out_ptr), li_addr);
+        assert_eq!(bus.read_phys_u64(li_addr + 0x18), 1);
+        let fp_addr = bus.read_phys_u64(li_addr + 0x20);
+        assert_eq!(fp_addr, li_addr + 0x60);
         assert_eq!(bus.read_phys_u64(li_addr + 0x40), 0x10_0000);
         assert_eq!(bus.read_phys_u64(li_addr + 0x48), 0x5000);
+
+        // HandleProtocol resolves EFI_DEVICE_PATH_PROTOCOL_GUID on DeviceHandle=1.
+        let dp_guid_addr = 0x12_0120;
+        bus.write_phys_bytes(
+            dp_guid_addr,
+            &crate::system::boot::uefi_services::EFI_DEVICE_PATH_GUID,
+        )
+        .unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::from_trap_addr(hp_fn).unwrap(),
+                1,
+                dp_guid_addr,
+                out_ptr,
+                0,
+                0x18_0000,
+            ),
+            EFI_SUCCESS
+        );
+        let dp_ptr = bus.read_phys_u64(out_ptr);
+        assert_eq!(dp_ptr, fp_addr);
+        let mut node = [0u8; 4];
+        bus.read_phys_bytes(dp_ptr, &mut node).unwrap();
+        assert_eq!(node, [0x7F, 0xFF, 0x04, 0x00]);
 
         // SetMem + overlapping CopyMem.
         let set_fn = bus.read_phys_u64(env.boot_services + 0x168);
@@ -1948,6 +2099,35 @@ mod tests {
             EFI_SUCCESS
         );
         let bio = bus.read_phys_u64(0x12_1420);
+        // Verify EFI_BLOCK_IO_MEDIA offsets per UEFI 2.70 §13.9 (IoAlign at +0x10, LastBlock at +0x18).
+        let media = bus.read_phys_u64(bio + 0x08);
+        assert_eq!(bus.read_phys_u32(media + 0x0C), 512);
+        assert_eq!(bus.read_phys_u32(media + 0x10), 0);
+        assert_eq!(
+            bus.read_phys_u64(media + 0x18),
+            fw.block_sector_count().unwrap() - 1
+        );
+        // Verify EFI_FILE_PROTOCOL Delete/Write/GetInfo/SetInfo/Flush and ConOut slots are non-null.
+        for off in [0x18u64, 0x28, 0x40, 0x48, 0x50] {
+            assert_eq!(
+                UefiServiceId::from_trap_addr(bus.read_phys_u64(0x12_0100 + off)),
+                Some(UefiServiceId::BsUnsupported),
+                "FileProtocol slot 0x{off:X}"
+            );
+        }
+        for off in [0x00u64, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40] {
+            assert_eq!(
+                UefiServiceId::from_trap_addr(bus.read_phys_u64(env.con_out + off)),
+                Some(UefiServiceId::ConOutNoopSuccess),
+                "ConOut slot 0x{off:X}"
+            );
+        }
+        // ConOut->Mode (+0x48) must point to a valid SIMPLE_TEXT_OUTPUT_MODE struct.
+        let co_mode = bus.read_phys_u64(env.con_out + 0x48);
+        assert_ne!(co_mode, 0);
+        assert_eq!(bus.read_phys_u32(co_mode), 1); // MaxMode
+        assert_eq!(bus.read_phys_u32(co_mode + 0x04), 0); // Mode
+        assert_eq!(bus.read_phys_u32(co_mode + 0x08), 0x07); // Attribute
         let write_fn = bus.read_phys_u64(bio + 0x20);
         let read_blocks_fn = bus.read_phys_u64(bio + 0x18);
         let flush_fn = bus.read_phys_u64(bio + 0x28);
@@ -3178,24 +3358,60 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         assert_eq!(efi_crc32(&rs), rs_crc);
 
         for (off, expected) in [
-            (0xE0, UefiServiceId::BsGetNextMonotonicCount),
+            (0x80, UefiServiceId::BsUnsupported),
+            (0x88, UefiServiceId::BsUnsupported),
+            (0x90, UefiServiceId::BsUnsupported),
+            (0xA8, UefiServiceId::BsUnsupported),
+            (0xB8, UefiServiceId::BsUnsupported),
+            (0xC0, UefiServiceId::BsUnsupported),
+            (0xC8, UefiServiceId::BsUnsupported),
+            (0xD0, UefiServiceId::BsUnsupported),
+            (0xD8, UefiServiceId::BsUnsupported),
+            (0xE0, UefiServiceId::BsUnsupported), // UnloadImage
+            (0xF0, UefiServiceId::BsGetNextMonotonicCount),
             (0x108, UefiServiceId::BsUnsupported),
             (0x110, UefiServiceId::BsUnsupported),
+            (0x128, UefiServiceId::BsUnsupported),
+            (0x130, UefiServiceId::BsUnsupported),
+            (0x148, UefiServiceId::BsUnsupported),
+            (0x150, UefiServiceId::BsUnsupported),
         ] {
             assert_eq!(
                 UefiServiceId::from_trap_addr(bus.read_phys_u64(env.boot_services + off)),
-                Some(expected)
+                Some(expected),
+                "BS slot 0x{off:X}"
             );
+        }
+        // Reserved slot 0xA0 stays NULL; every other BS slot 0x18..0x178 is non-null.
+        assert_eq!(bus.read_phys_u64(env.boot_services + 0xA0), 0);
+        for off in (0x18..0x178).step_by(8) {
+            if off != 0xA0 {
+                assert_ne!(
+                    bus.read_phys_u64(env.boot_services + off),
+                    0,
+                    "BS slot 0x{off:X} must be non-null"
+                );
+            }
         }
         for (off, expected) in [
             (0x20, UefiServiceId::RsUnsupported),
             (0x28, UefiServiceId::RsUnsupported),
             (0x30, UefiServiceId::RsUnsupported),
             (0x60, UefiServiceId::RsGetNextHighMonotonicCount),
+            (0x70, UefiServiceId::RsUnsupported),
+            (0x78, UefiServiceId::RsUnsupported),
         ] {
             assert_eq!(
                 UefiServiceId::from_trap_addr(bus.read_phys_u64(env.runtime_services + off)),
-                Some(expected)
+                Some(expected),
+                "RS slot 0x{off:X}"
+            );
+        }
+        for off in (0x18..0x88).step_by(8) {
+            assert_ne!(
+                bus.read_phys_u64(env.runtime_services + off),
+                0,
+                "RS slot 0x{off:X} must be non-null"
             );
         }
 
@@ -3296,5 +3512,212 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
         bus.map_ram(0, 0x40_0000).unwrap();
         let loaded = load_pe32_plus_image(&mut bus, &img, 0x10_0000).unwrap();
         assert_eq!(loaded.entry_point, 0x10_0100);
+    }
+
+    #[test]
+    fn uefi_set_variable_and_block_write_reject_oversized_buffers_without_oom() {
+        use crate::system::boot::uefi_services::EFI_BAD_BUFFER_SIZE;
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let (_env, mut fw) = install_uefi_dispatch_env(
+            &mut bus,
+            0xE1000,
+            0xE0000,
+            0x20_0000,
+            0x10_0000,
+            GopMode::default_1024x768(0xE000_0000),
+        )
+        .unwrap();
+
+        let name: Vec<u8> = "Var\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bus.write_phys_bytes(0x19_0000, &name).unwrap();
+        bus.write_phys_bytes(0x19_0100, &[0u8; 16]).unwrap();
+
+        // SetVariable with huge data_size fails cleanly before allocating.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsSetVariable,
+                0x19_0000,
+                0x19_0100,
+                0,
+                usize::MAX as u64,
+                0x18_0000,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+
+        // BlockIoWriteBlocks rejects unaligned/zero and oversized lengths before allocating.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BlockIoWriteBlocks,
+                0,
+                1,
+                0,
+                513,
+                0x18_0000,
+            ),
+            EFI_BAD_BUFFER_SIZE
+        );
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BlockIoWriteBlocks,
+                0,
+                1,
+                0,
+                (usize::MAX & !511) as u64,
+                0x18_0000,
+            ),
+            EFI_INVALID_PARAMETER
+        );
+    }
+
+    #[test]
+    fn uefi_gop_query_set_mode_and_blt() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x40_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, mut fw) =
+            install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+
+        let qm = UefiServiceId::from_trap_addr(bus.read_phys_u64(env.gop_protocol)).unwrap();
+        let sm = UefiServiceId::from_trap_addr(bus.read_phys_u64(env.gop_protocol + 0x08)).unwrap();
+        let blt =
+            UefiServiceId::from_trap_addr(bus.read_phys_u64(env.gop_protocol + 0x10)).unwrap();
+        assert_eq!(qm, UefiServiceId::GopQueryMode);
+        assert_eq!(sm, UefiServiceId::GopSetMode);
+        assert_eq!(blt, UefiServiceId::GopBlt);
+
+        let size_ptr = 0x12_0000;
+        let info_out = 0x12_0010;
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                qm,
+                env.gop_protocol,
+                0,
+                size_ptr,
+                info_out,
+                0
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(size_ptr), 36);
+        let info_addr = bus.read_phys_u64(info_out);
+        assert_eq!(bus.read_phys_u32(info_addr + 4), 1024);
+        assert_eq!(bus.read_phys_u32(info_addr + 8), 768);
+        assert_eq!(bus.read_phys_u32(info_addr + 12), 1);
+        assert_eq!(bus.read_phys_u32(info_addr + 32), 1024);
+
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                qm,
+                env.gop_protocol,
+                1,
+                size_ptr,
+                info_out,
+                0
+            ),
+            EFI_INVALID_PARAMETER
+        );
+        assert_eq!(
+            dispatch_uefi_call(&mut fw, &mut bus, sm, env.gop_protocol, 0, 0, 0, 0),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            dispatch_uefi_call(&mut fw, &mut bus, sm, env.gop_protocol, 1, 0, 0, 0),
+            crate::system::boot::uefi_services::EFI_UNSUPPORTED
+        );
+        assert_eq!(
+            dispatch_uefi_call(&mut fw, &mut bus, blt, env.gop_protocol, 0, 0, 0, 0),
+            crate::system::boot::uefi_services::EFI_UNSUPPORTED
+        );
+    }
+
+    #[test]
+    fn uefi_nvram_roundtrips_attributes_and_conin_wait_for_key_tracks_queue() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x0040_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, mut fw) =
+            install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+
+        // 1) ConIn->WaitForKey (+0x10) is a valid non-null event tracking key_queue.
+        let con_in = bus.read_phys_u64(env.system_table + 0x30);
+        let wait_ev = bus.read_phys_u64(con_in + 0x10);
+        assert_ne!(wait_ev, 0);
+        let not_ready = crate::system::boot::uefi_services::EFI_NOT_READY;
+        assert_eq!(fw.check_event(wait_ev), not_ready);
+        fw.push_key(0, b'A' as u16);
+        assert_eq!(fw.check_event(wait_ev), EFI_SUCCESS);
+        assert_eq!(fw.read_key_stroke(), Ok((0, b'A' as u16)));
+        assert_eq!(fw.check_event(wait_ev), not_ready);
+        fw.push_key(0, b'B' as u16);
+        assert_eq!(fw.wait_for_event(&[wait_ev]), Ok(0));
+        assert_eq!(fw.reset_input(), EFI_SUCCESS);
+        assert_eq!(fw.check_event(wait_ev), not_ready);
+
+        // 2) SetVariable stores attributes (r8) and GetVariable writes them back (r8).
+        let name_ptr = 0x12_0000u64;
+        let guid_ptr = 0x12_0040u64;
+        let data_in = 0x12_0080u64;
+        let attrs_out = 0x12_0090u64;
+        let size_ptr = 0x12_00A0u64;
+        let data_out = 0x12_00B0u64;
+        let rsp = 0x12_0100u64;
+        let name_u16: Vec<u8> = "BootOrder\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let guid = [0x61u8; 16];
+        bus.write_phys_bytes(name_ptr, &name_u16).unwrap();
+        bus.write_phys_bytes(guid_ptr, &guid).unwrap();
+        bus.write_phys_bytes(data_in, &[0x01, 0x02]).unwrap();
+        bus.write_phys_u64(rsp + 0x28, data_in);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsSetVariable,
+                name_ptr,
+                guid_ptr,
+                0x06, // EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS
+                2,
+                rsp
+            ),
+            EFI_SUCCESS
+        );
+        bus.write_phys_u32(attrs_out, 0xDEAD_BEEF);
+        bus.write_phys_u64(size_ptr, 8);
+        bus.write_phys_u64(rsp + 0x28, data_out);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::RsGetVariable,
+                name_ptr,
+                guid_ptr,
+                attrs_out,
+                size_ptr,
+                rsp
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u32(attrs_out), 0x06);
+        assert_eq!(bus.read_phys_u64(size_ptr), 2);
+        let mut got = [0u8; 2];
+        bus.read_phys_bytes(data_out, &mut got).unwrap();
+        assert_eq!(got, [0x01, 0x02]);
     }
 }

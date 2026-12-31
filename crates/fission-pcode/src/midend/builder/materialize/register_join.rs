@@ -1,4 +1,5 @@
 use super::*;
+use crate::midend::builder::entry_float_reads::is_float_operation;
 
 impl<'a> PreviewBuilder<'a> {
     /// Reuse a prior materialization of the same register in this block.
@@ -904,6 +905,7 @@ impl<'a> PreviewBuilder<'a> {
                             block,
                             op_idx,
                             output,
+                            output.offset,
                             prior_width,
                         )
                     {
@@ -923,23 +925,152 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
+    /// Where the guarded write at `op_idx` lies in the wider variable `name` it
+    /// joins, as `(bytes of the variable, bits below the write)`, when the
+    /// variable's other bytes have to survive the write: `cmovg dx, ax` keeps
+    /// bits 16..63 of `rdx`.
+    ///
+    /// Splicing the write in takes integer masks and casts, so `None` when the
+    /// variable, the written value or the register may hold a floating-point
+    /// number (`vmovgt.f32 s2, s0` over a `d1`): there the masks do not type
+    /// and a cast converts the value instead of moving its bits. `None` also
+    /// when nothing reads the bytes the write leaves alone.
+    pub(super) fn guarded_write_lane_of_wider_variable(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        name: &str,
+        rhs: &PreHirExpr,
+    ) -> Option<(u32, u32)> {
+        if !is_register_varnode(output)
+            || !matches!(output.size, 1 | 2 | 4)
+            || !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+        {
+            return None;
+        }
+        // The nearest write that covers more than this one. Another guarded
+        // write of the same lane (a chain of cmovs) leaves the variable as
+        // wide as it was; any other write of the register ends the search.
+        let mut wide = None;
+        for (prior_idx, prior_op) in block.ops[..op_idx].iter().enumerate().rev() {
+            let Some(prior_out) = prior_op.output.as_ref() else {
+                if self.call_clobbers_register_varnode(output, prior_op) {
+                    return None;
+                }
+                continue;
+            };
+            if prior_out.space_id != output.space_id
+                || prior_out.offset >= output.offset + u64::from(output.size)
+                || output.offset >= prior_out.offset + u64::from(prior_out.size)
+            {
+                continue;
+            }
+            if prior_out.size > output.size && Self::varnode_covers(prior_out, output) {
+                wide = Some((prior_op, prior_out));
+                break;
+            }
+            if VarnodeKey::from(prior_out) != VarnodeKey::from(output)
+                || !self.op_is_inside_same_block_forward_cmov_body(block, prior_idx)
+            {
+                return None;
+            }
+        }
+        let (wide_op, wide_out) = wide?;
+        if self.register_key_zero_extends(&VarnodeKey::from(output), &VarnodeKey::from(wide_out))
+            || self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(wide_out, wide_op))
+                .is_none_or(|bound| bound != name)
+        {
+            return None;
+        }
+        let wide_bytes = match self.lookup_expr_source_type(&PreHirExpr::Var(name.to_string())) {
+            NirType::Int { bits, .. } => bits / 8,
+            _ => return None,
+        };
+        let below = u32::try_from(output.offset - wide_out.offset).ok()?;
+        let shift = self.ssa_piece_shift(wide_out.size, below, output.size);
+        if !matches!(wide_bytes, 2 | 4 | 8)
+            || output.size >= wide_bytes
+            || shift + output.size * 8 > wide_bytes * 8
+            || !matches!(
+                self.lookup_expr_source_type(rhs),
+                NirType::Int { .. } | NirType::Bool | NirType::Ptr(_)
+            )
+            || self.guarded_write_observed_only_at_its_own_width(
+                block,
+                op_idx,
+                output,
+                wide_out.offset,
+                wide_out.size,
+            )
+            || self.register_may_hold_float(wide_out)
+        {
+            return None;
+        }
+        Some((wide_bytes, shift))
+    }
+
+    /// Whether `register` belongs to the floating-point file, or any operation
+    /// of the function uses part of it as a floating-point number. A register's
+    /// variable can still be typed as an integer when its writes are lowered
+    /// (a load, a vector operation), so its type alone does not tell.
+    fn register_may_hold_float(&self, register: &Varnode) -> bool {
+        let overlaps = |vn: &Varnode| {
+            !vn.is_constant
+                && vn.space_id == register.space_id
+                && vn.offset < register.offset + u64::from(register.size)
+                && register.offset < vn.offset + u64::from(vn.size)
+        };
+        let namer = self.register_namer();
+        self.sla_hw_name(register.offset, register.size)
+            .is_some_and(|name| self.float_bank_abi().is_float_register(&name))
+            || (namer.float_return_registers().iter().any(overlaps)
+                && !namer.primary_return_registers().iter().any(overlaps))
+            || self
+                .pcode
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .any(|op| {
+                    let (reads_float, writes_float) = match op.opcode {
+                        PcodeOpcode::FloatInt2Float => (false, true),
+                        PcodeOpcode::FloatEqual
+                        | PcodeOpcode::FloatNotEqual
+                        | PcodeOpcode::FloatLess
+                        | PcodeOpcode::FloatLessEqual
+                        | PcodeOpcode::FloatNan
+                        | PcodeOpcode::FloatTrunc => (true, false),
+                        opcode => {
+                            let float = is_float_operation(opcode);
+                            (float, float)
+                        }
+                    };
+                    (reads_float && op.inputs.iter().any(overlaps))
+                        || (writes_float && op.output.as_ref().is_some_and(overlaps))
+                })
+    }
+
     /// Every read of the register after the guarded write at `op_idx` and
-    /// before an unconditional redefinition of the full prior width reads no
-    /// more than the `output.size` bytes the write covers, so the bytes above
-    /// them are never observed. A call, return or branch (an implicit reader),
-    /// or the end of the block without such a redefinition, answers `false`.
+    /// before an unconditional redefinition of the wider storage the write is
+    /// part of (`wide_offset`, `wide_size`) reads no more than the
+    /// `output.size` bytes the write covers, so the bytes around them are never
+    /// observed. A call, return or branch (an implicit reader), or the end of
+    /// the block without such a redefinition, answers `false`.
     fn guarded_write_observed_only_at_its_own_width(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
         output: &Varnode,
-        prior_size: u32,
+        wide_offset: u64,
+        wide_size: u32,
     ) -> bool {
         let overlaps = |vn: &Varnode| {
             !vn.is_constant
                 && vn.space_id == output.space_id
-                && vn.offset < output.offset + u64::from(prior_size)
-                && output.offset < vn.offset + u64::from(vn.size)
+                && vn.offset < wide_offset + u64::from(wide_size)
+                && wide_offset < vn.offset + u64::from(vn.size)
         };
         for (idx, op) in block.ops.iter().enumerate().skip(op_idx + 1) {
             if matches!(
@@ -959,8 +1090,8 @@ impl<'a> PreviewBuilder<'a> {
             }
             if let Some(written) = op.output.as_ref()
                 && overlaps(written)
-                && written.offset == output.offset
-                && written.size >= prior_size
+                && written.offset == wide_offset
+                && written.size >= wide_size
                 && !self.op_is_inside_same_block_forward_cmov_body(block, idx)
             {
                 return true;

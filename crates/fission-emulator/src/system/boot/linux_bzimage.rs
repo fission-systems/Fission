@@ -31,6 +31,8 @@ pub enum BzImageError {
     UnsupportedProtocol(u16),
     #[error("kernel payload offset 0x{offset:X} exceeds image length 0x{len:X}")]
     TruncatedPayload { offset: usize, len: usize },
+    #[error("initrd size ({size} bytes) exceeds available low RAM ({max} bytes)")]
+    InitrdTooLarge { size: usize, max: u64 },
     #[error("bus error loading bzImage: {0}")]
     Bus(#[from] BusError),
 }
@@ -135,6 +137,25 @@ pub struct LinuxBootPlan {
     pub initrd_addr: Option<u64>,
 }
 
+/// Install 4-level identity-mapped page tables covering `0..4 GiB`:
+/// - `PDPT[0]` -> `PD` (512 × 2 MiB huge pages for `0..1 GiB`)
+/// - `PDPT[1..4]` -> 1 GiB huge pages covering `1..4 GiB` (ECAM, GOP, IOAPIC, HPET, LAPIC)
+pub fn install_identity_4g_page_tables(
+    bus: &mut SystemBus,
+    pml4_addr: u64,
+    pdpt_addr: u64,
+    pd_addr: u64,
+) {
+    bus.write_phys_u64(pml4_addr, pdpt_addr | 0x03);
+    bus.write_phys_u64(pdpt_addr, pd_addr | 0x03);
+    for gi in 1..4u64 {
+        bus.write_phys_u64(pdpt_addr + gi * 8, (gi << 30) | 0x83);
+    }
+    for i in 0..512u64 {
+        bus.write_phys_u64(pd_addr + i * 8, (i << 21) | 0x83);
+    }
+}
+
 /// Load a Linux `bzImage` (plus optional `cmdline` and `initrd`) into `bus`.
 ///
 /// Sets up:
@@ -168,6 +189,13 @@ pub fn load_linux_bzimage(
     // Optional initramfs placed near top of RAM, page-aligned down.
     let (initrd_addr, initrd_size) = if let Some(rd) = initrd {
         let top = ram_bytes.min(0x2000_0000);
+        let max_initrd = top.saturating_sub(0x0020_0000);
+        if (rd.len() as u64) > max_initrd {
+            return Err(BzImageError::InitrdTooLarge {
+                size: rd.len(),
+                max: max_initrd,
+            });
+        }
         let addr = top.saturating_sub(rd.len() as u64) & !0x0FFF;
         bus.load_phys_bytes(addr, rd)?;
         (Some(addr), rd.len() as u32)
@@ -226,22 +254,16 @@ pub fn load_linux_bzimage(
         bus.write_phys_u64(GDT_ADDR + (i as u64) * 8, desc);
     }
 
-    // 64-bit identity map covering the full 4 GiB address space:
-    // - PDPT[0] -> PD (512 × 2 MiB pages for 0..1 GiB)
-    // - PDPT[1..4] -> 1 GiB huge pages covering 1..4 GiB (ECAM, GOP, IOAPIC, HPET, LAPIC)
     let _ = SegmentCache::flat_64_code(0x10, 0);
-    bus.write_phys_u64(PML4_ADDR, PDPT_ADDR | 0x03);
-    bus.write_phys_u64(PDPT_ADDR, PD_ADDR | 0x03);
-    for gi in 1..4u64 {
-        bus.write_phys_u64(PDPT_ADDR + gi * 8, (gi << 30) | 0x83);
-    }
-    for i in 0..512u64 {
-        let phys = i << 21;
-        bus.write_phys_u64(PD_ADDR + i * 8, phys | 0x83);
-    }
+    install_identity_4g_page_tables(bus, PML4_ADDR, PDPT_ADDR, PD_ADDR);
 
     // Per Linux 64-bit boot protocol, startup_64 sits at kernel_addr + 0x200.
-    let entry_rip = kernel_addr + 0x200;
+    let entry_rip = kernel_addr
+        .checked_add(0x200)
+        .ok_or(BzImageError::TruncatedPayload {
+            offset: 0x200,
+            len: image.len(),
+        })?;
     Ok(LinuxBootPlan {
         header,
         entry_rip,
@@ -530,5 +552,29 @@ SECTIONS {
             stats.serial_output,
             b"console=ttyS0 root=/dev/vda1 [initrd OK]\n"
         );
+    }
+
+    #[test]
+    fn bzimage_loader_rejects_oversized_initrd_without_overwriting_pt() {
+        let mut img = vec![0u8; 0x800];
+        img[0x1F1] = 1; // 1 setup sector -> payload at 0x400
+        img[0x1FE..0x200].copy_from_slice(&BOOT_FLAG_MAGIC.to_le_bytes());
+        img[0x201] = 0x50;
+        img[0x202..0x206].copy_from_slice(HDRS_MAGIC);
+        img[0x206..0x208].copy_from_slice(&0x020Cu16.to_le_bytes());
+
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x0040_0000).unwrap(); // 4 MiB RAM -> 2 MiB max initrd
+        let huge_initrd = vec![0xAAu8; 0x0030_0000]; // 3 MiB
+        assert!(matches!(
+            load_linux_bzimage(
+                &mut bus,
+                &img,
+                "console=ttyS0",
+                Some(&huge_initrd),
+                0x0040_0000
+            ),
+            Err(BzImageError::InitrdTooLarge { .. })
+        ));
     }
 }

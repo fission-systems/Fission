@@ -914,17 +914,37 @@ pub fn canonicalize_unsigned_compare_binding_casts(func: &mut PreHirFunction) ->
 /// extension. Constants are left alone: the printer writes a constant's
 /// stored value, which already carries the extension the lowering meant.
 ///
+/// A global has no binding here. Its access is spelled by name only when it
+/// covers the whole symbol, and the printer declares it unsigned unless
+/// something says otherwise, so a sign extension of it needs the view:
+/// `(long long)(int)G0`.
+///
 /// Runs after normalize's type recovery. Passes the decompiler runs after
 /// normalize (post-structuring copy propagation, call-site type propagation)
 /// can still put an operand of the other signedness under a cast; the
 /// sibling compare canonicalization has the same limit.
 pub fn canonicalize_extension_binding_casts(func: &mut PreHirFunction) -> bool {
-    let binding_types: HashMap<String, NirType> = func
+    let mut binding_types: HashMap<String, NirType> = func
         .params
         .iter()
         .chain(func.locals.iter())
         .map(|binding| (binding.name.clone(), binding.ty.clone()))
         .collect();
+    let mut named = HashSet::default();
+    crate::recovery::collect_all_vars_in_stmts(&func.body, &mut named);
+    let unbound = named
+        .into_iter()
+        .filter(|name| !binding_types.contains_key(*name))
+        .collect::<Vec<_>>();
+    for (global, size) in crate::pipeline::sized_globals(unbound) {
+        if matches!(size, 1 | 2 | 4 | 8) {
+            let unsigned = NirType::Int {
+                bits: size as u32 * 8,
+                signed: false,
+            };
+            binding_types.insert(global.to_string(), unsigned);
+        }
+    }
     rewrite_exprs_in_stmts(&mut func.body, &mut |expr| {
         canonicalize_extension_cast(expr, &binding_types, false)
     })

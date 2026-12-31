@@ -31,14 +31,34 @@ def dependency_tables(manifest):
             yield scope.get(table, {})
 
 
-def requested_features(manifest):
-    """Workspace packages a manifest asks for named features of."""
-    specs = [item for table in dependency_tables(manifest) for item in table.items()]
-    in_dependencies = {spec.get("package", name) for name, spec in specs
-                       if isinstance(spec, dict) and spec.get("features")}
-    enabled = [feature for features in manifest.get("features", {}).values() for feature in features]
-    in_features = {feature.split("/")[0].rstrip("?") for feature in enabled if "/" in feature}
-    return in_dependencies | in_features
+def requested_features():
+    """(asker, package, feature) for every feature of another workspace package
+    that is on when the packages are built with their default features, as the
+    split test jobs build them. An opt-in feature (`jit = ["fission-emulator/jit"]`)
+    turns on nothing until someone asks for it."""
+    asked = set()
+    enabled = {(name, "default") for name in WORKSPACE}
+    for name, manifest in MANIFESTS.items():
+        for table in dependency_tables(manifest):
+            for key, spec in table.items():
+                if isinstance(spec, dict):
+                    asked |= {(name, spec.get("package", key), feature)
+                              for feature in spec.get("features", [])}
+    enabled |= {(package, feature) for _, package, feature in asked}
+    pending = list(enabled)
+    while pending:
+        name, feature = pending.pop()
+        for item in MANIFESTS.get(name, {}).get("features", {}).get(feature, []):
+            package, slash, wanted = item.partition("/")
+            package = package.rstrip("?") if slash else name
+            wanted = wanted or item
+            if slash:
+                asked.add((name, package, wanted))
+            if (package, wanted) not in enabled:
+                enabled.add((package, wanted))
+                pending.append((package, wanted))
+    return {(name, package, feature) for name, package, feature in asked
+            if package in WORKSPACE and package != name}
 
 
 class SplitPackagesTests(unittest.TestCase):
@@ -89,14 +109,13 @@ class SplitPackagesTests(unittest.TestCase):
         # What a split by package rests on: Cargo unifies features over the
         # packages of one command, so a package whose features another one
         # turns on must be built with it, or its tests change.
-        pairs = {
-            (name, wanted)
-            for name, manifest in MANIFESTS.items()
-            for wanted in requested_features(manifest)
-            if wanted in WORKSPACE and wanted != name
-        }
-        self.assertIn(("fission-cli", "fission-dynamic"), pairs)
-        self.assertEqual({pair for pair in pairs if not set(pair) <= WITH_CLI}, set())
+        asked = requested_features()
+        self.assertIn(("fission-cli", "fission-dynamic", "provider"), asked)
+        # Through `default` -> `debugger`, not directly.
+        self.assertIn(("fission-cli", "fission-script", "emulator"), asked)
+        self.assertNotIn(("fission-cli", "fission-emulator", "jit"), asked)
+        apart = {ask for ask in asked if not set(ask[:2]) <= WITH_CLI}
+        self.assertEqual(apart, set())
 
 
 def cargo_packages(result):

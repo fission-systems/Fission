@@ -460,6 +460,7 @@ fn start_session(
             .path
             .as_deref()
             .context("a binary path is required unless --attach or --target is used")?;
+        crate::cli::unpack::refuse_model_file(std::path::Path::new(path))?;
         session
             .debugger
             .launch(path, &args.args)

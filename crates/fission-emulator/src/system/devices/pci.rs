@@ -219,7 +219,7 @@ impl IoDevice for PciBus {
         let (bdf, reg) = Self::decode_ecam(offset);
         match self.devices.get(&bdf) {
             Some(dev) => u64::from(dev.read_bytes_ext(reg, size.min(4))),
-            None => 0xFFFF_FFFF,
+            None => crate::system::bus::width_mask(size.min(4)),
         }
     }
 
@@ -319,6 +319,8 @@ mod tests {
         // ECAM address for 00:04.0 = 4 << 15 = 0x20000.
         let bdf_off = 4u64 << 15;
         assert_eq!(pci.mmio_read(bdf_off, 4), 0x0010_1B36);
+        assert_eq!(pci.mmio_read(5u64 << 15, 1), 0xFF);
+        assert_eq!(pci.mmio_read(5u64 << 15, 2), 0xFFFF);
 
         // Extended PCIe register at offset 0x100 is shared and writable.
         pci.mmio_write(bdf_off + 0x100, 4, 0xABCD_1234);
