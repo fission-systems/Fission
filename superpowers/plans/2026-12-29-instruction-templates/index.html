@@ -1,0 +1,2808 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/superpowers/plans/2026-12-29-instruction-templates/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Instruction Templates (COMP-08) Implementation Plan - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#instruction-templates-comp-08-implementation-plan" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Instruction Templates (COMP-08) Implementation Plan
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Cross-architecture qualification
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/CROSS_ARCHITECTURE_QUALIFICATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-architecture qualification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../KB_ABLATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    KB ablation (diagnostic)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_12" >
+        
+          
+          <label class="md-nav__link" for="__nav_12" id="__nav_12_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_12">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#global-constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Global Constraints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-focus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review Focus
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#file-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        File Structure
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="File Structure">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-1-baseline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 1: Baseline
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-2-declared-aliases-accepted-by-text" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 2: Declared aliases, accepted by text
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-3-one-decode-that-says-everything-the-proof-asks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 3: One decode that says everything the proof asks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-4-templates-and-their-interpreter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 4: Templates and their interpreter
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-5-forms-and-generation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 5: Forms and generation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-6-form-lists-and-checked-in-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 6: Form lists and checked-in tables
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-7-proof-core-then-time-it-on-a-runner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 7: Proof core, then time it on a runner
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-8-emit-through-templates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 8: Emit through templates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-9-the-rest-of-the-proof-and-the-pull-request-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 9: The rest of the proof and the pull-request checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-10-the-ci-job" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 10: The CI job
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-11-documents-sweeps-final-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 11: Documents, sweeps, final check
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="instruction-templates-comp-08-implementation-plan">Instruction Templates (COMP-08) Implementation Plan<a class="headerlink" href="#instruction-templates-comp-08-implementation-plan" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> The RV64I and AArch64 backends emit instructions from generated, exhaustively checked templates instead of searching SLEIGH at run time, with byte-identical output.</p>
+<p><strong>Architecture:</strong> <code>fission-sleigh</code> gains an ISA-independent <code>instruction_form</code> module (form model, template interpreter, generator, proof, source rendering) on top of the search encoder and the production decoder. <code>fission-compiler</code> declares the forms, checks in the generated tables, and hosts the generation and proof runs as ignored tests. A path-filtered CI job blocks merging.</p>
+<p><strong>Tech Stack:</strong> Rust, <code>fission-sleigh</code>, <code>cargo nextest</code>, <code>llvm-mc</code>, GitHub Actions. No new dependency.</p>
+<p><strong>Spec:</strong> <a href="../../../proposals/2026-12-29-fission-compiler-comp08/"><code>docs/proposals/2026-12-29-fission-compiler-comp08.md</code></a>, including its "Amendments" section.</p>
+<h2 id="global-constraints">Global Constraints<a class="headerlink" href="#global-constraints" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>fission-sleigh</code> library code gains no ISA name, instruction name or per-ISA branch (tests may name them).</li>
+<li>No bit position is written by hand: a shipped template's bits come from generation.</li>
+<li>The run time cannot produce a word the proof did not decode; the compiler never falls back to the search.</li>
+<li>Generation never narrows a domain or drops a form without failing.</li>
+<li>Decoding is not changed: new read-only entry points and visibility changes only.</li>
+<li>Output is unchanged: <code>fixtures/native_forms_*.hex</code> and <code>fixtures/native_text_*.hex</code> stay byte-identical. Never set <code>UPDATE_GOLDEN</code>.</li>
+<li>No <code>Cargo.lock</code> change (it stales the solver proofs).</li>
+<li>Target: warm object AArch64 ≤ 23 µs, RV64 ≤ 60 µs; a compile loads no SLEIGH spec.</li>
+<li>The whole proof finishes within about 30 minutes with a job matrix, or the design returns to the owner.</li>
+<li>Do not push, and do not run <code>cargo xtask remote</code> (it publishes the working tree to the public repository), without the owner's permission.</li>
+<li>Shared Mac: run <code>scripts/agent/machine_status.sh</code> before a heavy run; one heavy job at a time; <code>--target-dir</code>, never <code>CARGO_TARGET_DIR</code>; never <code>rustfmt</code> one file.</li>
+<li>Every commit ends with the repository's attribution trailer and passes <code>cargo fmt --all --check</code> and <code>cargo clippy -p fission-sleigh -p fission-compiler --all-targets --locked -- -D warnings -A clippy::style -A clippy::complexity</code>.</li>
+</ul>
+<h2 id="review-focus">Review Focus<a class="headerlink" href="#review-focus" title="Permanent link">&para;</a></h2>
+<ol>
+<li>A register outside a form's domain (a later register allocator passing <code>sp</code> to the shifted <code>add</code>): an error naming the instruction, never other bytes (Task 8).</li>
+<li>A branch beyond the field's reach (a function over 1 MiB): an error naming the instruction and address (Task 8).</li>
+<li>An immediate one past the field (<code>add</code> #4096, <code>addi</code> #-2049): an error (Tasks 4, 8).</li>
+<li>A spec edit without regeneration: the pull-request check fails and names the digest (Task 9).</li>
+<li>A user's <code>FISSION_SLEIGH_SPEC_DIR</code>: compiling is unaffected (Task 8), generating refuses (Task 6).</li>
+</ol>
+<h2 id="file-structure">File Structure<a class="headerlink" href="#file-structure" title="Permanent link">&para;</a></h2>
+<p><code>crates/fission-sleigh/src/</code>:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>runtime/spine/compiled_table/encode/{mod,syntax}.rs</code> (modify)</td>
+<td>alias declarations, <code>reads_as</code>, text-based acceptance</td>
+</tr>
+<tr>
+<td><code>runtime/spine/compiled_table/witness.rs</code> (create)</td>
+<td>one production decode: length, text, constructors, read end, address expressions</td>
+</tr>
+<tr>
+<td><code>runtime/constructor_coverage.rs</code>, <code>runtime/mod.rs</code> (modify)</td>
+<td><code>ConstructorTracer::witness</code>, re-exports</td>
+</tr>
+<tr>
+<td><code>runtime/frontend.rs</code>, <code>runtime/frontend_artifact.rs</code> (modify)</td>
+<td><code>new_uncached</code></td>
+</tr>
+<tr>
+<td><code>instruction_form/mod.rs</code> (create)</td>
+<td><code>Form</code>, <code>Domain</code></td>
+</tr>
+<tr>
+<td><code>instruction_form/template.rs</code> (create)</td>
+<td><code>InstructionTemplate</code> and its interpreter</td>
+</tr>
+<tr>
+<td><code>instruction_form/generate.rs</code> (create)</td>
+<td>derive a template from a form</td>
+</tr>
+<tr>
+<td><code>instruction_form/proof.rs</code> (create)</td>
+<td>check words, regions, shards, addresses</td>
+</tr>
+<tr>
+<td><code>instruction_form/source.rs</code> (create)</td>
+<td>table header and Rust source</td>
+</tr>
+</tbody>
+</table>
+<p><code>crates/fission-compiler/</code>:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/backend/native/declared/{mod,aarch64,riscv64}.rs</code> (create)</td>
+<td>the form lists</td>
+</tr>
+<tr>
+<td><code>src/backend/native/tables.rs</code>, <code>tables/{aarch64,riscv64}.rs</code> (create; the latter two generated)</td>
+<td>checked-in templates</td>
+</tr>
+<tr>
+<td><code>src/backend/native/target.rs</code> (create), <code>sleigh.rs</code> (delete)</td>
+<td>form id and operands to a word</td>
+</tr>
+<tr>
+<td><code>src/backend/native/template_gates.rs</code> (create, <code>#[cfg(test)]</code>)</td>
+<td>regeneration, proof shards, second assembler, cheap checks</td>
+</tr>
+<tr>
+<td><code>src/backend/native/{aarch64,riscv64,asm,mod}.rs</code> (modify)</td>
+<td>emit by form id</td>
+</tr>
+<tr>
+<td><code>benches/cold_start.rs</code> (create)</td>
+<td>first compile in a fresh process</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="task-1-baseline">Task 1: Baseline<a class="headerlink" href="#task-1-baseline" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-compiler/benches/cold_start.rs</code>
+- Modify: <code>crates/fission-compiler/Cargo.toml</code> (<code>[[bench]] name = "cold_start"</code>, <code>harness = false</code>)</p>
+<p><strong>Interfaces:</strong>
+- Produces: the "before" numbers Tasks 8 and 11 compare with.</p>
+<ul>
+<li>[ ] <strong>Step 1: Merge <code>origin/main</code></strong> (<code>git merge origin/main</code>; never rebase). Expected: no conflict.</li>
+<li>[ ] <strong>Step 2: Write <code>cold_start</code>.</strong> The parent re-runs <code>std::env::current_exe()</code> with <code>FISSION_COLD_START=aarch64|riscv64</code>; the child compiles the <code>throughput.rs</code> source once with <code>Compiler::compile_c</code> for that target and prints the elapsed microseconds. One discarded run per target first (warms the <code>.sla</code> cache), then 10 measured. Output per target: <code>cold_start_&lt;target&gt;: median &lt;ms&gt; ms, min &lt;ms&gt; ms (n=10)</code>.</li>
+<li>[ ] <strong>Step 3: Record the baseline.</strong></li>
+</ul>
+<p>Run: <code>cargo bench --profile quick-release -p fission-compiler --bench throughput</code> and <code>--bench cold_start</code>
+Expected: the <code>emit_riscv64_object</code> and <code>emit_aarch64_object</code> rows (milliseconds, not microseconds) and two <code>cold_start_</code> lines. Put all four numbers, with the machine load, in the commit message body.</p>
+<ul>
+<li>[ ] <strong>Step 4: Commit</strong> <code>bench(compiler): measure the first compile in a fresh process</code></li>
+</ul>
+<hr />
+<h3 id="task-2-declared-aliases-accepted-by-text">Task 2: Declared aliases, accepted by text<a class="headerlink" href="#task-2-declared-aliases-accepted-by-text" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>crates/fission-sleigh/src/runtime/spine/compiled_table/encode/{mod.rs,syntax.rs}</code>, <code>src/runtime/mod.rs</code>, <code>README.md</code>
+- Modify: <code>crates/fission-compiler/src/backend/native/{sleigh.rs,aarch64.rs,riscv64.rs}</code>
+- Test: <code>crates/fission-sleigh/tests/integration/encode.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Produces (exported from <code>fission_sleigh::runtime</code>):</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="cp">#[derive(Debug, Clone, Copy, PartialEq, Eq)]</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Required</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Register</span><span class="p">(</span><span class="o">&amp;'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">),</span><span class="w"> </span><span class="n">Immediate</span><span class="p">(</span><span class="kt">i64</span><span class="p">)</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="cp">#[derive(Debug, Clone, Copy, PartialEq, Eq)]</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Alias</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">mnemonic</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">syntax</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span><span class="w">                      </span><span class="c1">// `{N}` is request operand N</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">requires</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="p">[(</span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">Required</span><span class="p">)],</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="p">}</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="c1">// InstructionRequest::accept_aliases becomes &amp;'a [Alias&lt;'a&gt;]</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="cp">#[derive(Debug, Clone, Copy, PartialEq, Eq)]</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">ReadsAs</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Request</span><span class="p">,</span><span class="w"> </span><span class="n">Alias</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">reads_as</span><span class="p">(</span><span class="n">request</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">InstructionRequest</span><span class="o">&lt;'</span><span class="nb">_</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">mnemonic</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="n">operands_text</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="kt">str</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">ReadsAs</span><span class="o">&gt;</span><span class="p">;</span>
+</span></code></pre></div>
+<p>An alias matches only if every request operand is shown by a <code>{N}</code> or listed in <code>requires</code>, every requirement holds, and its tokens read the text.</p>
+<p>Acceptance in <code>read_back</code> (the forced read and the length check stay as they are), by <code>reads_as</code> of the normal decoder's text:</p>
+<table>
+<thead>
+<tr>
+<th><code>reads_as</code></th>
+<th>constructors</th>
+<th>result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>None</code></td>
+<td>any</td>
+<td><code>Shadowed { decoded_as }</code></td>
+</tr>
+<tr>
+<td><code>Some(Alias)</code></td>
+<td>any</td>
+<td>accepted, as a listed alias is today</td>
+</tr>
+<tr>
+<td><code>Some(Request)</code></td>
+<td>the candidate's</td>
+<td>accepted</td>
+</tr>
+<tr>
+<td><code>Some(Request)</code>, printed exactly</td>
+<td>others</td>
+<td>kept, returned only if no candidate and no respelled reading is accepted</td>
+</tr>
+<tr>
+<td><code>Some(Request)</code>, respelled</td>
+<td>others</td>
+<td><code>Shadowed { decoded_as }</code></td>
+</tr>
+</tbody>
+</table>
+<p>The last row keeps every byte returned today unchanged.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>encode.rs</code>. Declare the aliases as consts (<code>MOV_FROM_ADD</code>: <code>mov {0}, {1}</code> requires <code>(2, Immediate(0))</code>; <code>LDR_BARE</code>: <code>ldr {0}, [{1}]</code> requires <code>(2, Immediate(0))</code>; <code>LI</code>: <code>li {0}, {2}</code> requires <code>(1, Register("zero"))</code>).</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Test</th>
+<th>Request</th>
+<th>Aliases</th>
+<th>Expect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>a_zero_register_base_is_refused</code></td>
+<td><code>ldr x1, [xzr]</code>, <code>str x1, [xzr]</code></td>
+<td>none</td>
+<td><code>Shadowed</code></td>
+</tr>
+<tr>
+<td><code>an_alias_must_show_the_operands_asked_for</code></td>
+<td><code>add x1, xzr, #0</code>; <code>add sp, xzr, #0</code>; <code>add xzr, sp, #0</code></td>
+<td><code>MOV_FROM_ADD</code></td>
+<td><code>Shadowed { decoded_as: "mov" }</code></td>
+</tr>
+<tr>
+<td><code>a_declared_alias_is_accepted</code></td>
+<td><code>add x9, sp, #0</code> / <code>ldr x1, [x2, #0]</code></td>
+<td><code>MOV_FROM_ADD</code> / <code>LDR_BARE</code></td>
+<td>words <code>0x910003e9</code> / <code>0xf9400041</code></td>
+</tr>
+<tr>
+<td><code>a_same_text_reading_is_accepted</code></td>
+<td><code>add x1, sp, xzr</code> / <code>ubfx x0, xzr, #0, #8</code></td>
+<td>none</td>
+<td>words <code>0x8b3f63e1</code> / <code>0xd3401fe0</code></td>
+</tr>
+<tr>
+<td><code>another_mnemonic_is_still_refused</code></td>
+<td><code>cmp xzr, x1</code> (reads <code>negs</code>)</td>
+<td>none</td>
+<td><code>Shadowed</code></td>
+</tr>
+<tr>
+<td><code>an_alias_cannot_drop_an_operand_silently</code></td>
+<td><code>reads_as</code> of <code>addi a0, a1, 5</code> against text <code>mv a0,a1</code> with <code>requires: &amp;[]</code></td>
+<td>—</td>
+<td><code>None</code></td>
+</tr>
+</tbody>
+</table>
+<p>Update the existing tests that pass <code>&amp;["mv"]</code> and <code>&amp;["ldr"]</code> to declarations.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -P quick -p fission-sleigh encode</code>. Expected: does not compile (<code>Alias</code> not found).</li>
+<li>[ ] <strong>Step 3: Implement</strong> <code>Alias</code>, <code>Required</code>, <code>reads_as</code> and the table above. <code>syntax.rs</code> gets a second token builder for <code>{N}</code>; a <code>{</code> not followed by digits and <code>}</code> stays literal.</li>
+<li>[ ] <strong>Step 4: Move the compiler's alias names to declarations</strong> (<code>Insn::aliases: &amp;'static [Alias&lt;'static&gt;]</code>), exactly these:</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Instruction</th>
+<th>Alias <code>mnemonic syntax</code> (requires)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A64 <code>add</code></td>
+<td><code>mov {0}, {1}</code> (2=0)</td>
+</tr>
+<tr>
+<td>A64 <code>ldr ldrb ldrh ldrsb ldrsh ldrsw str strb strh</code></td>
+<td>the same mnemonic, <code>{0}, [{1}]</code> (2=0)</td>
+</tr>
+<tr>
+<td>RV <code>sub</code></td>
+<td><code>neg {0}, {2}</code> (1=zero)</td>
+</tr>
+<tr>
+<td>RV <code>addi</code></td>
+<td><code>nop</code> with empty syntax (0=zero, 1=zero, 2=0); <code>mv {0}, {1}</code> (2=0); <code>li {0}, {2}</code> (1=zero)</td>
+</tr>
+<tr>
+<td>RV <code>addiw</code></td>
+<td><code>sext.w {0}, {1}</code> (2=0)</td>
+</tr>
+<tr>
+<td>RV <code>xori</code></td>
+<td><code>not {0}, {1}</code> (2=-1)</td>
+</tr>
+<tr>
+<td>RV <code>jal</code></td>
+<td><code>j {1}</code> (0=zero)</td>
+</tr>
+<tr>
+<td>RV <code>jalr</code></td>
+<td><code>ret</code> with empty syntax (0=zero, 1=ra, 2=0); <code>jr {1}</code> (0=zero, 2=0); <code>jr {2}({1})</code> (0=zero)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>[ ] <strong>Step 5: Verify.</strong></li>
+</ul>
+<p>Run: <code>cargo nextest run -p fission-sleigh encode &amp;&amp; cargo nextest run -p fission-compiler</code>
+Expected: all pass, fixtures unchanged.</p>
+<ul>
+<li>[ ] <strong>Step 6: Sweep every language before and after</strong> (heavy): <code>cargo run --profile quick-release -p fission-sleigh --example encode_sweep &gt; &lt;file&gt;</code>, once at <code>HEAD~</code> in a scratch worktree and once here. Expected: no language's <code>ok</code> is lower and no <code>mismatch</code> is higher.</li>
+<li>[ ] <strong>Step 7: Commit</strong> <code>fix(sleigh): accept an alias only with the operands it shows</code></li>
+</ul>
+<hr />
+<h3 id="task-3-one-decode-that-says-everything-the-proof-asks">Task 3: One decode that says everything the proof asks<a class="headerlink" href="#task-3-one-decode-that-says-everything-the-proof-asks" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-sleigh/src/runtime/spine/compiled_table/witness.rs</code>
+- Modify: <code>compiled_table/{mod,root_bindings,constructor_trace}.rs</code> (visibility only), <code>runtime/constructor_coverage.rs</code>, <code>runtime/mod.rs</code>
+- Test: <code>crates/fission-sleigh/tests/integration/instruction_form.rs</code> (add <code>mod instruction_form;</code> to <code>main.rs</code>)</p>
+<p><strong>Interfaces:</strong>
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="cp">#[derive(Debug, Clone, Copy, PartialEq, Eq)]</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Base</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">Instruction</span><span class="p">,</span><span class="w"> </span><span class="n">Page</span><span class="w"> </span><span class="p">}</span><span class="w">          </span><span class="c1">// Page is `address &amp; !0xfff`</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Witness</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">length</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">mnemonic</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w">                    </span><span class="c1">// as DecodedInstruction spells it</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">operands_text</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">constructors</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="p">(</span><span class="n">ConstructorKey</span><span class="p">,</span><span class="w"> </span><span class="kt">usize</span><span class="p">)</span><span class="o">&gt;</span><span class="p">,</span><span class="w">  </span><span class="c1">// as the production decoder binds them</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">address_bases</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">Base</span><span class="o">&gt;&gt;</span><span class="p">,</span><span class="w">    </span><span class="c1">// one per bound operand expression that reads the address</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">read_end</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span>
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="p">}</span>
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="k">impl</span><span class="w"> </span><span class="n">ConstructorTracer</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">witness</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">bytes</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="kt">u8</span><span class="p">],</span><span class="w"> </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">anyhow</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Witness</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-1-14"><a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>Bind with the production path (<code>select_primary_constructor</code> and <code>bind_instruction_fast</code>, default context, no kept binding), reads tracked: <code>root_bindings::bind_witnessed</code> does this. An expression is <code>Some(Instruction)</code> when it is <code>InstStart + E</code> or <code>E + InstStart</code>, <code>Some(Page)</code> when the address term is <code>InstStart &amp; !0xfff</code>, with <code>E</code> free of <code>InstStart</code>, <code>InstNext</code> and <code>InstNext2</code>; any other use of them is <code>None</code>. Replaced wrappers are absent from <code>constructors</code>; that is intended. A constructor missing from <code>ConstructorIndex</code> is an error, not an omission.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing test</strong> <code>a_witness_agrees_with_the_decoder</code> over AArch64 words <code>8b0b0149 f9400149 14000001 90000009 d2800009</code> and RV64 words <code>00500513 0080006f 00008067</code>, at <code>0x1000</code>: <code>mnemonic</code> and <code>operands_text</code> equal <code>decode_instruction_with_context_override</code>'s; <code>length == 4</code>; <code>read_end == 4</code>; every entry of <code>constructors</code> is in <code>ConstructorTracer::trace</code>'s list; <code>address_bases</code> is <code>[Some(Instruction)]</code> for <code>14000001</code> and <code>0080006f</code>, <code>[Some(Page)]</code> for <code>90000009</code>, empty for <code>8b0b0149</code>.</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-sleigh instruction_form</code>. Expected: does not compile.</li>
+<li>[ ] <strong>Step 3: Implement</strong> as above.</li>
+<li>[ ] <strong>Step 4: Run again.</strong> Expected: PASS.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(sleigh): report one decode's text, tree and read end</code></li>
+</ul>
+<hr />
+<h3 id="task-4-templates-and-their-interpreter">Task 4: Templates and their interpreter<a class="headerlink" href="#task-4-templates-and-their-interpreter" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-sleigh/src/instruction_form/{mod.rs,template.rs}</code>
+- Modify: <code>crates/fission-sleigh/src/lib.rs</code> (<code>pub mod instruction_form;</code>)
+- Test: unit tests in <code>template.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>runtime::{Base, Operand, Alias}</code>.
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">BitRun</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">from</span><span class="p">:</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">to</span><span class="p">:</span><span class="w"> </span><span class="kt">u8</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">len</span><span class="p">:</span><span class="w"> </span><span class="kt">u8</span><span class="w"> </span><span class="p">}</span><span class="w">   </span><span class="c1">// encoded-value bits -&gt; word bits</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Range</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">min</span><span class="p">:</span><span class="w"> </span><span class="kt">i64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">max</span><span class="p">:</span><span class="w"> </span><span class="kt">i64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">stride</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Field</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">    </span><span class="n">Register</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">names</span><span class="p">:</span><span class="w"> </span><span class="nc">Cow</span><span class="o">&lt;'</span><span class="nb">static</span><span class="p">,</span><span class="w"> </span><span class="p">[(</span><span class="o">&amp;'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="kt">u32</span><span class="p">)]</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">runs</span><span class="p">:</span><span class="w"> </span><span class="nc">Cow</span><span class="o">&lt;'</span><span class="nb">static</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="n">BitRun</span><span class="p">]</span><span class="o">&gt;</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">    </span><span class="n">Integer</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">domain</span><span class="p">:</span><span class="w"> </span><span class="nc">Cow</span><span class="o">&lt;'</span><span class="nb">static</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="n">Range</span><span class="p">]</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">bias</span><span class="p">:</span><span class="w"> </span><span class="kt">i64</span><span class="p">,</span><span class="w"> </span><span class="n">signed</span><span class="p">:</span><span class="w"> </span><span class="kt">bool</span><span class="p">,</span><span class="w"> </span><span class="n">invert</span><span class="p">:</span><span class="w"> </span><span class="kt">bool</span><span class="p">,</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">              </span><span class="n">runs</span><span class="p">:</span><span class="w"> </span><span class="nc">Cow</span><span class="o">&lt;'</span><span class="nb">static</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="n">BitRun</span><span class="p">]</span><span class="o">&gt;</span><span class="w"> </span><span class="p">},</span><span class="w">            </span><span class="c1">// encodes value - bias</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">    </span><span class="n">Address</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">base</span><span class="p">:</span><span class="w"> </span><span class="nc">Base</span><span class="p">,</span><span class="w"> </span><span class="n">domain</span><span class="p">:</span><span class="w"> </span><span class="nc">Cow</span><span class="o">&lt;'</span><span class="nb">static</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="n">Range</span><span class="p">]</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">runs</span><span class="p">:</span><span class="w"> </span><span class="nc">Cow</span><span class="o">&lt;'</span><span class="nb">static</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="n">BitRun</span><span class="p">]</span><span class="o">&gt;</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="p">}</span><span class="w">                                                        </span><span class="c1">// encodes target - base(address), signed</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">InstructionTemplate</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">word</span><span class="p">:</span><span class="w"> </span><span class="kt">u32</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">fields</span><span class="p">:</span><span class="w"> </span><span class="nc">Cow</span><span class="o">&lt;'</span><span class="nb">static</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="n">Field</span><span class="p">]</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">TemplateError</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">OperandCount</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">expected</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">got</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="n">Operand</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">index</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a><span class="k">impl</span><span class="w"> </span><span class="n">InstructionTemplate</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">encode</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">operands</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">Operand</span><span class="p">],</span><span class="w"> </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="kt">u32</span><span class="p">,</span><span class="w"> </span><span class="n">TemplateError</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a><span class="p">}</span>
+</span></code></pre></div>
+<p><code>encode</code> checks the domain, places the bits, reads the value back from the placed bits (uncovered low bits are zero; high bits sign- or zero-extend), and refuses on any difference. Empty <code>runs</code> means the domain has one value and only that value is accepted. Address differences use wrapping arithmetic.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing unit tests</strong> on hand-made toy layouts: <code>register_names_go_to_their_bits</code>, <code>a_value_off_the_stride_is_refused</code>, <code>a_negative_value_round_trips_a_signed_field</code>, <code>a_biased_field_stores_the_difference</code>, <code>a_page_address_is_the_difference_of_pages</code>, <code>a_value_the_runs_cannot_hold_is_refused</code> (domain 0..=31, four bits, value 16 → <code>Operand { index: 0 }</code>), <code>a_wrong_operand_count_is_refused</code>.</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-sleigh instruction_form</code>. Expected: does not compile.</li>
+<li>[ ] <strong>Step 3: Implement.</strong></li>
+<li>[ ] <strong>Step 4: Run again.</strong> Expected: PASS.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(sleigh): place operands with an instruction template</code></li>
+</ul>
+<hr />
+<h3 id="task-5-forms-and-generation">Task 5: Forms and generation<a class="headerlink" href="#task-5-forms-and-generation" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-sleigh/src/instruction_form/generate.rs</code>; extend <code>mod.rs</code>
+- Test: <code>tests/integration/instruction_form.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Domain</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">    </span><span class="n">Registers</span><span class="p">(</span><span class="o">&amp;'</span><span class="nb">static</span><span class="w"> </span><span class="p">[</span><span class="o">&amp;'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">]),</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">    </span><span class="n">Integers</span><span class="p">(</span><span class="o">&amp;'</span><span class="nb">static</span><span class="w"> </span><span class="p">[</span><span class="n">Range</span><span class="p">]),</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="n">Address</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">base</span><span class="p">:</span><span class="w"> </span><span class="nc">Base</span><span class="p">,</span><span class="w"> </span><span class="n">displacements</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="p">[</span><span class="n">Range</span><span class="p">]</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="p">}</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Form</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">name</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">mnemonic</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">syntax</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">domains</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="p">[</span><span class="n">Domain</span><span class="p">],</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">aliases</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="p">[</span><span class="n">Alias</span><span class="o">&lt;'</span><span class="nb">static</span><span class="o">&gt;</span><span class="p">],</span>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="p">}</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="k">impl</span><span class="w"> </span><span class="n">Domain</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">count</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">u64</span><span class="p">;</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">operand</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">index</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Operand</span><span class="p">;</span>
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="p">}</span>
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="k">impl</span><span class="w"> </span><span class="n">Form</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">count</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kt">u64</span><span class="p">;</span><span class="w">                                   </span><span class="c1">// product; 1 with no operand</span>
+</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">operands</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">index</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Operand</span><span class="o">&gt;</span><span class="p">;</span><span class="w">  </span><span class="c1">// last operand fastest</span>
+</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">request</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="p">(</span><span class="o">&amp;'</span><span class="na">a</span><span class="w"> </span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">operands</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="p">[</span><span class="n">Operand</span><span class="p">])</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">InstructionRequest</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a><span class="p">}</span>
+</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">GenerateError</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a><span class="w">    </span><span class="n">Base</span><span class="p">(</span><span class="n">EncodeError</span><span class="p">),</span>
+</span><span id="__span-3-21"><a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a><span class="w">    </span><span class="n">Value</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">operand</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">value</span><span class="p">:</span><span class="w"> </span><span class="nc">Operand</span><span class="p">,</span><span class="w"> </span><span class="n">error</span><span class="p">:</span><span class="w"> </span><span class="nc">EncodeError</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-3-22"><a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="w">    </span><span class="n">Undecided</span><span class="p">,</span>
+</span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="w">    </span><span class="n">Interaction</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">operand</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-3-24"><a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a><span class="w">    </span><span class="n">Unexplained</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">operand</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-3-25"><a id="__codelineno-3-25" name="__codelineno-3-25" href="#__codelineno-3-25"></a><span class="w">    </span><span class="n">Address</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">operand</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-3-26"><a id="__codelineno-3-26" name="__codelineno-3-26" href="#__codelineno-3-26"></a><span class="p">}</span><span class="w">                                  </span><span class="c1">// Display names the form</span>
+</span><span id="__span-3-27"><a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Generator</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* Encoder, ConstructorTracer */</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-3-28"><a id="__codelineno-3-28" name="__codelineno-3-28" href="#__codelineno-3-28"></a><span class="k">impl</span><span class="w"> </span><span class="n">Generator</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-3-29"><a id="__codelineno-3-29" name="__codelineno-3-29" href="#__codelineno-3-29"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">new</span><span class="p">(</span><span class="n">frontend</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">RuntimeSleighFrontend</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">anyhow</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="bp">Self</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-30"><a id="__codelineno-3-30" name="__codelineno-3-30" href="#__codelineno-3-30"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">derive</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Form</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">InstructionTemplate</span><span class="p">,</span><span class="w"> </span><span class="n">GenerateError</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-3-31"><a id="__codelineno-3-31" name="__codelineno-3-31" href="#__codelineno-3-31"></a><span class="p">}</span>
+</span></code></pre></div>
+<p><code>derive</code> runs at the fixed address <code>0x1000_0000</code>. Every search-encoder result it uses (base, sample or random tuple) must have an all-zero <code>unspecified</code> mask, else <code>Undecided</code>.
+1. Base request: every operand at index <code>count / 3</code> of its domain (registers, numbers and displacements alike). The search encoder's word is the base word.
+2. Vary one operand at a time: every register; every integer if the domain has at most 4096, else both ends, <code>end ∓ stride·2^k</code> for every k that stays inside, and 256 values from a fixed-seed generator. The operand's bits are the OR of <code>word ^ base</code>.
+3. Two operands owning one bit is <code>Interaction</code>.
+4. A register's number is its word's bits at the operand's runs, packed low first. An integer's runs come from finding, for every owned bit, the one value bit (of <code>value - bias</code>, <code>bias</code> 0 then 1, plain or inverted) that equals it in all samples; none, or two, is <code>Unexplained</code>. When the domain has a negative value (<code>signed</code>, and every address field), only value bits below the domain's two's-complement width are candidates, that is the smallest <code>n</code> with every <code>value - bias</code> in <code>-2^(n-1) .. 2^(n-1)</code>: the bits above are sign copies and would all match.
+5. An address form requires the base word's <code>address_bases</code> to be exactly <code>[Some(declared base)]</code>; a form without one requires it empty. Otherwise <code>Address</code>.
+6. <code>encode</code> must reproduce the search encoder's word on every sample and on 256 random full operand tuples, else <code>Unexplained</code> / <code>Interaction</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> (forms declared in the test file): <code>derived_templates_match_the_search_encoder</code> for AArch64 shifted <code>add</code>, <code>ldr x,[x,#imm]</code>, <code>ubfx</code> (lsb domain <code>{0}</code>), <code>b</code>, <code>adrp</code>, and RV64 <code>addi</code> and <code>jal</code> with 256 random tuples each; <code>a_wrong_address_base_fails_generation</code> (<code>adrp</code> declared <code>Instruction</code> → <code>Address</code>); <code>a_value_that_reads_as_another_instruction_fails_generation</code> (<code>sbfx</code> widths 1..=63 → <code>Value { operand: 3, .. }</code>); <code>an_undecided_bit_fails_generation</code> (<code>ldar {}, [{}]</code> → <code>Undecided</code>).</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-sleigh instruction_form</code>. Expected: does not compile.</li>
+<li>[ ] <strong>Step 3: Implement.</strong> If a test form cannot be derived by the rules above, stop and report the word and its text; do not add a rule kind.</li>
+<li>[ ] <strong>Step 4: Run again.</strong> Expected: PASS.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(sleigh): derive instruction templates from SLEIGH</code></li>
+</ul>
+<hr />
+<h3 id="task-6-form-lists-and-checked-in-tables">Task 6: Form lists and checked-in tables<a class="headerlink" href="#task-6-form-lists-and-checked-in-tables" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-compiler/src/backend/native/declared/{mod,aarch64,riscv64}.rs</code>, <code>tables.rs</code>, <code>tables/{aarch64,riscv64}.rs</code>, <code>template_gates.rs</code>
+- Create: <code>crates/fission-sleigh/src/instruction_form/source.rs</code>
+- Modify: <code>crates/fission-sleigh/src/runtime/{frontend.rs,frontend_artifact.rs}</code>, <code>crates/fission-compiler/src/backend/native/mod.rs</code>
+- Test: <code>crates/fission-sleigh/tests/integration/instruction_form.rs</code>; <code>template_gates.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1">// fission-sleigh</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="k">impl</span><span class="w"> </span><span class="n">RuntimeSleighFrontend</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="sd">/// Compiles the embedded spec afresh; refuses a spec root override.</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">new_uncached</span><span class="p">(</span><span class="n">language_name</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="kt">str</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">anyhow</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="bp">Self</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="p">}</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">TableHeader</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">spec_digest</span><span class="p">:</span><span class="w"> </span><span class="nc">Cow</span><span class="o">&lt;'</span><span class="nb">static</span><span class="p">,</span><span class="w"> </span><span class="kt">str</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">context</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="kt">u32</span><span class="p">;</span><span class="w"> </span><span class="mi">16</span><span class="p">],</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">context_known</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="kt">u32</span><span class="p">;</span><span class="w"> </span><span class="mi">16</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="k">impl</span><span class="w"> </span><span class="n">TableHeader</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">current</span><span class="p">(</span><span class="n">frontend</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">RuntimeSleighFrontend</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">anyhow</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="bp">Self</span><span class="o">&gt;</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">render_table</span><span class="p">(</span><span class="n">header</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">TableHeader</span><span class="p">,</span><span class="w"> </span><span class="n">templates</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[(</span><span class="o">&amp;</span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="n">InstructionTemplate</span><span class="p">)])</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">String</span><span class="p">;</span>
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a><span class="c1">// fission-compiler, backend::native</span>
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">A64</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="o">..</span><span class="w"> </span><span class="p">}</span><span class="w">        </span><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">A64_FORMS</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">Form</span><span class="p">];</span><span class="w">   </span><span class="c1">// index = id as usize</span>
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Rv64</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="o">..</span><span class="w"> </span><span class="p">}</span><span class="w">       </span><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">RV64_FORMS</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">Form</span><span class="p">];</span>
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="c1">// tables.rs: `pub(super) mod aarch64 { include!("tables/aarch64.rs"); }`, same for riscv64</span>
+</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="c1">// each generated file, as `render_table` writes it:</span>
+</span><span id="__span-4-15"><a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="cp">#[cfg_attr(not(test), allow(dead_code))]</span><span class="w">     </span><span class="c1">// only tests read the header</span>
+</span><span id="__span-4-16"><a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a><span class="k">pub</span><span class="p">(</span><span class="k">in</span><span class="w"> </span><span class="k">crate</span><span class="p">::</span><span class="n">backend</span><span class="p">::</span><span class="n">native</span><span class="p">)</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">HEADER</span><span class="p">:</span><span class="w"> </span><span class="nc">TableHeader</span><span class="p">;</span>
+</span><span id="__span-4-17"><a id="__codelineno-4-17" name="__codelineno-4-17" href="#__codelineno-4-17"></a><span class="k">pub</span><span class="p">(</span><span class="k">in</span><span class="w"> </span><span class="k">crate</span><span class="p">::</span><span class="n">backend</span><span class="p">::</span><span class="n">native</span><span class="p">)</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">TEMPLATES</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">InstructionTemplate</span><span class="p">];</span>
+</span></code></pre></div>
+<p>A <code>forms!</code> macro in <code>declared/mod.rs</code> defines an id enum and its <code>const</code> list from one token list, with <code>Form::name = stringify!(Variant)</code>, so they cannot drift. The override refusal is <code>fission_sleigh_specs::is_embedded_tree(&amp;sleigh_specs_root())</code>; <code>new_uncached</code> uses <code>frontend_sources</code> and <code>compile_frontend_from_sources</code>, then the same <code>strip_compiler_only</code>, <code>precompute_walk_facts</code> and language-variant steps the cached path uses. <code>render_table</code> writes each inner array as its own <code>const</code> item and a <code>// &lt;form name&gt;</code> comment per template; <code>include!</code> keeps <code>rustfmt</code> off the files.</p>
+<p><strong>The lists.</strong> Register classes: <code>X</code> = x0–x30, xzr; <code>XSP</code> = x0–x30, sp; <code>W</code> = w0–w30, wzr; <code>R</code> = the 32 RV names as the tables print them. Aliases are those of Task 2.</p>
+<p>AArch64 (57 forms; mnemonic and syntax are what <code>aarch64.rs</code> passes today):</p>
+<table>
+<thead>
+<tr>
+<th>Forms</th>
+<th>Domains</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MovHw0</code></td>
+<td>X; 0..=65535</td>
+</tr>
+<tr>
+<td><code>MovHw1</code>, <code>MovHw2</code></td>
+<td>X; h·2^16 and h·2^32, h in 1..=65535</td>
+</tr>
+<tr>
+<td><code>MovHw3</code></td>
+<td>X; h·2^48, h in 1..=65535, as <code>i64</code> (two ranges)</td>
+</tr>
+<tr>
+<td><code>MovkLsl16/32/48</code></td>
+<td>X; 0..=65535</td>
+</tr>
+<tr>
+<td><code>AddShifted</code></td>
+<td>X, X, X</td>
+</tr>
+<tr>
+<td><code>SubShifted</code></td>
+<td>X, X without xzr, X</td>
+</tr>
+<tr>
+<td><code>AddSpBase</code>, <code>SubSpBase</code></td>
+<td>XSP, {sp}, X</td>
+</tr>
+<tr>
+<td><code>AddImm</code>, <code>SubImm</code></td>
+<td>XSP, XSP, 0..=4095</td>
+</tr>
+<tr>
+<td><code>And Eor Lsl Lsr Asr Mul Sdiv Udiv</code></td>
+<td>X, X, X</td>
+</tr>
+<tr>
+<td><code>Orr</code></td>
+<td>X, X without xzr, X</td>
+</tr>
+<tr>
+<td><code>Msub</code></td>
+<td>X, X, X, X without xzr</td>
+</tr>
+<tr>
+<td><code>MovReg</code></td>
+<td>X, X</td>
+</tr>
+<tr>
+<td><code>Sxtb Sxth Sxtw</code></td>
+<td>X, W</td>
+</tr>
+<tr>
+<td><code>Sbfx</code></td>
+<td>X, X, {0}, 1..=63 without 8, 16, 32</td>
+</tr>
+<tr>
+<td><code>Ubfx</code></td>
+<td>X, X, {0}, 1..=63</td>
+</tr>
+<tr>
+<td><code>Cmp</code></td>
+<td>X without xzr, X</td>
+</tr>
+<tr>
+<td><code>CsetEq Ne Lt Cc Le Ls</code></td>
+<td>X</td>
+</tr>
+<tr>
+<td><code>LdrX LdrW Ldrb Ldrsb Ldrh Ldrsh Ldrsw StrX StrW Strb Strh</code></td>
+<td>rt (X or W as <code>aarch64.rs</code> uses), XSP</td>
+</tr>
+<tr>
+<td><code>LdrXImm</code>, <code>StrXImm</code></td>
+<td>X, XSP, 0..=32760 step 8</td>
+</tr>
+<tr>
+<td><code>Adrp</code></td>
+<td>X; page displacement {0}</td>
+</tr>
+<tr>
+<td><code>B</code></td>
+<td>instruction displacement −2^27..=2^27−4 step 4</td>
+</tr>
+<tr>
+<td><code>Bl</code></td>
+<td>instruction displacement {0}</td>
+</tr>
+<tr>
+<td><code>Cbz</code>, <code>Cbnz</code></td>
+<td>X; instruction displacement −2^20..=2^20−4 step 4</td>
+</tr>
+<tr>
+<td><code>Blr</code> / <code>Brk</code> / <code>Ret</code></td>
+<td>X / 0..=65535 / none</td>
+</tr>
+</tbody>
+</table>
+<p>RV64 (38 forms):</p>
+<table>
+<thead>
+<tr>
+<th>Forms</th>
+<th>Domains</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Add Sub Sll Slt Sltu Xor Srl Sra Or And</code></td>
+<td>R, R, R</td>
+</tr>
+<tr>
+<td><code>Addi Addiw Andi Ori Xori Sltiu Jalr</code></td>
+<td>R, R, −2048..=2047</td>
+</tr>
+<tr>
+<td><code>Slli Srli Srai</code></td>
+<td>R, R, 0..=63</td>
+</tr>
+<tr>
+<td><code>Lb Lh Lw Ld Lbu Lhu Lwu Sb Sh Sw Sd</code></td>
+<td>R, −2048..=2047, R</td>
+</tr>
+<tr>
+<td><code>Lui</code></td>
+<td>R, 0..=0xFFFFF</td>
+</tr>
+<tr>
+<td><code>Auipc</code></td>
+<td>R, {0}</td>
+</tr>
+<tr>
+<td><code>Jal</code></td>
+<td>R; instruction displacement −2^20..=2^20−2 step 2</td>
+</tr>
+<tr>
+<td><code>Beq Bne Bltu</code></td>
+<td>R, R; instruction displacement −4096..=4094 step 2</td>
+</tr>
+<tr>
+<td><code>Ebreak</code></td>
+<td>none</td>
+</tr>
+</tbody>
+</table>
+<p>Every exclusion carries a comment quoting what the excluded word reads as. When generation or the proof rejects a value these tables allow: if the word reads as another mnemonic, narrow the declaration with that comment; if it reads as the same instruction, stop and report.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests.</strong> <code>fission-sleigh/tests/integration/instruction_form.rs</code>: <code>an_overridden_spec_root_is_refused</code> re-runs the test binary as a child with <code>FISSION_SLEIGH_SPEC_DIR</code> set to a temporary copy of the specs; the child calls <code>new_uncached</code> and gets an error naming the override. <code>template_gates.rs</code>: <code>the_tables_are_what_generation_produces</code> (<code>#[ignore = "regenerates both tables"]</code>; for each target derive every form from <code>new_uncached</code>, render, compare with the checked-in file; with <code>UPDATE_TEMPLATES=1</code> write it first; read <code>CARGO_MANIFEST_DIR</code> at run time as <code>forms.rs</code> does).</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-compiler --run-ignored only the_tables_are</code>. Expected: does not compile.</li>
+<li>[ ] <strong>Step 3: Implement</strong> <code>new_uncached</code>, <code>source.rs</code>, the lists and <code>tables.rs</code>. The generator is a test of the crate that includes its output, so first write two stub table files by hand (zeroed <code>HEADER</code>, <code>TEMPLATES: &amp;[]</code>). Until Task 8 uses them, <code>declared</code> and <code>tables</code> carry <code>#[cfg_attr(not(test), allow(dead_code))]</code>.</li>
+<li>[ ] <strong>Step 4: Generate.</strong></li>
+</ul>
+<p>Run: <code>UPDATE_TEMPLATES=1 cargo test --profile quick-release -p fission-compiler --lib the_tables_are -- --ignored</code>, then the same without <code>UPDATE_TEMPLATES</code>.
+Expected: both PASS; <code>git diff</code> after the second run is empty; <code>cargo fmt --all --check</code> leaves the tables alone.</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit</strong> <code>feat(compiler): generate the instruction tables</code></li>
+</ul>
+<hr />
+<h3 id="task-7-proof-core-then-time-it-on-a-runner">Task 7: Proof core, then time it on a runner<a class="headerlink" href="#task-7-proof-core-then-time-it-on-a-runner" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-sleigh/src/instruction_form/proof.rs</code>
+- Modify: <code>crates/fission-compiler/src/backend/native/template_gates.rs</code>, <code>.config/nextest.toml</code>
+- Test: <code>tests/integration/instruction_form.rs</code>, <code>template_gates.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>ConstructorTracer::witness</code>, <code>reads_as</code>, <code>Form</code>, <code>InstructionTemplate</code>.
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Prover</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* ConstructorTracer, Encoder */</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Regions</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* special registers, key -&gt; constructors and address_bases */</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">Why</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="n">Template</span><span class="p">(</span><span class="n">TemplateError</span><span class="p">),</span><span class="w"> </span><span class="n">Decode</span><span class="p">(</span><span class="nb">String</span><span class="p">),</span><span class="w"> </span><span class="n">Length</span><span class="p">(</span><span class="kt">usize</span><span class="p">),</span><span class="w"> </span><span class="n">ReadPastWord</span><span class="p">(</span><span class="kt">usize</span><span class="p">),</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="n">Text</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">mnemonic</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="n">operands_text</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="n">Tree</span><span class="p">,</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">    </span><span class="n">Representative</span><span class="p">(</span><span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Vec</span><span class="o">&lt;</span><span class="kt">u8</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">EncodeError</span><span class="o">&gt;</span><span class="p">),</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="p">}</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">ProofFailure</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">operands</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Operand</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">why</span><span class="p">:</span><span class="w"> </span><span class="nc">Why</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="k">impl</span><span class="w"> </span><span class="n">Prover</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">new</span><span class="p">(</span><span class="n">frontend</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">RuntimeSleighFrontend</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">anyhow</span><span class="p">::</span><span class="nb">Result</span><span class="o">&lt;</span><span class="bp">Self</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">regions</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Form</span><span class="p">,</span><span class="w"> </span><span class="n">template</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">InstructionTemplate</span><span class="p">,</span><span class="w"> </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Regions</span><span class="p">,</span><span class="w"> </span><span class="n">ProofFailure</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">check_word</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Form</span><span class="p">,</span><span class="w"> </span><span class="n">template</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">InstructionTemplate</span><span class="p">,</span><span class="w"> </span><span class="n">operands</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">Operand</span><span class="p">],</span>
+</span><span id="__span-5-13"><a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="w">                      </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="n">regions</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">mut</span><span class="w"> </span><span class="n">Regions</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span><span class="w"> </span><span class="n">ProofFailure</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-5-14"><a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">check_shard</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Form</span><span class="p">,</span><span class="w"> </span><span class="n">template</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">InstructionTemplate</span><span class="p">,</span><span class="w"> </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span>
+</span><span id="__span-5-15"><a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a><span class="w">                       </span><span class="n">shard</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="n">shards</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="n">ProofFailure</span><span class="o">&gt;</span><span class="p">;</span><span class="w">  </span><span class="c1">// words checked</span>
+</span><span id="__span-5-16"><a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a><span class="p">}</span>
+</span></code></pre></div>
+<p><code>check_word</code>: encode; witness the 4 bytes followed by 16 zeros; <code>length == 4</code>; <code>read_end &lt;= 4</code>; <code>reads_as</code> is <code>Some</code>; the word's region has these constructors; in an address form <code>address_bases</code> is <code>[Some(declared base)]</code>, in any other it is empty.
+<code>regions</code>: vary each register operand with the others at index <code>count / 3</code>; a register whose constructors differ from the most common ones at any position is special for every position. A word's key is, per operand, the register name if special (else "other"), or for a number 0, −1 or "other". The first word of a key is recorded only if the search encoder returns that same word, with no unspecified bit, for its request (<code>Representative</code> otherwise); later words must match it (<code>Tree</code>).
+<code>check_shard</code> checks the indices <code>shard, shard + shards, …</code> below <code>form.count()</code>.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> (<code>instruction_form.rs</code>): <code>shards_cover_every_value_once</code> (RV64 <code>slli</code> restricted to two registers, 3 shards, counts sum to <code>form.count()</code>); <code>a_flipped_template_bit_fails</code>; <code>swapped_register_numbers_fail</code>; <code>an_undeclared_alias_fails</code> (derive <code>sub</code> with its <code>neg</code> alias, prove against the form with <code>neg</code> requiring <code>(1, "t0")</code> → <code>Why::Text</code>); <code>a_value_that_reads_as_another_instruction_fails_the_proof</code> (derive <code>cmp</code> without <code>xzr</code>, then add <code>xzr</code> to the derived template's and the form's first domain → <code>Text</code>); <code>a_duplicate_encoding_fails</code> (derive <code>MovHw1</code>, then widen both domains to h = 0 → <code>Representative</code>); <code>other_constructors_in_a_region_fail</code> (check a word of RV64 <code>add</code>, then a word of <code>sub</code> with the same <code>Regions</code> → <code>Tree</code>).</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-sleigh instruction_form</code>. Expected: does not compile.</li>
+<li>[ ] <strong>Step 3: Implement.</strong></li>
+<li>[ ] <strong>Step 4: Run again.</strong> Expected: PASS.</li>
+<li>[ ] <strong>Step 5: Add the shard harness</strong> to <code>template_gates.rs</code>: a macro defining <code>proof_shard_00</code> … <code>proof_shard_31</code>, each <code>#[ignore = "exhaustive: runs in the template-proof job"]</code>, each checking shard N of 32 of every form of both targets at <code>0x1000_0ffc</code> and printing <code>shard NN: &lt;words&gt; words in &lt;s&gt; s</code>. In <code>.config/nextest.toml</code> add an override <code>package(fission-compiler) &amp; test(proof_shard_)</code> with <code>slow-timeout = { period = "300s", terminate-after = 12 }</code>.</li>
+<li>[ ] <strong>Step 6: Commit</strong> <code>test(compiler): prove the instruction tables by shard</code></li>
+<li>[ ] <strong>Step 7: Time four concurrent shards on a runner. Ask the owner first.</strong></li>
+</ul>
+<p>Run: <code>cargo xtask remote -- nextest run -p fission-compiler --cargo-profile quick-release --run-ignored only --success-output immediate --test-threads 4 -E 'test(proof_shard_00)|test(proof_shard_01)|test(proof_shard_02)|test(proof_shard_03)'</code>
+Expected: four PASS lines with word counts and seconds. A failure is a real finding: handle it by Task 6's narrowing rule.</p>
+<ul>
+<li>[ ] <strong>Step 8: Gate.</strong> Whole proof on one 4-vCPU runner ≈ 8 × (slowest of the four). Divide by the matrix size, at most 4. If that exceeds 30 minutes, <strong>stop and return to the owner</strong> with the numbers. Otherwise record the chosen matrix size in the ledger.</li>
+</ul>
+<hr />
+<h3 id="task-8-emit-through-templates">Task 8: Emit through templates<a class="headerlink" href="#task-8-emit-through-templates" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>crates/fission-compiler/src/backend/native/target.rs</code>
+- Modify: <code>aarch64.rs</code>, <code>riscv64.rs</code>, <code>asm.rs</code>, <code>mod.rs</code>, <code>forms.rs</code> (constructors only)
+- Delete: <code>sleigh.rs</code>
+- Test: unit tests in <code>target.rs</code>, <code>aarch64.rs</code>; <code>tests/integration/boundary.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Target</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">forms</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="p">[</span><span class="n">Form</span><span class="p">],</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">templates</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="p">[</span><span class="n">InstructionTemplate</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">AARCH64</span><span class="p">:</span><span class="w"> </span><span class="nc">Target</span><span class="p">;</span><span class="w">   </span><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">RISCV64</span><span class="p">:</span><span class="w"> </span><span class="nc">Target</span><span class="p">;</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="k">impl</span><span class="w"> </span><span class="n">Target</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">word</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="n">operands</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="p">[</span><span class="n">Operand</span><span class="p">],</span><span class="w"> </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="kt">u32</span><span class="p">,</span><span class="w"> </span><span class="nb">String</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">    </span><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">branch</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">pending</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Pending</span><span class="p">,</span><span class="w"> </span><span class="n">address</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="n">target</span><span class="p">:</span><span class="w"> </span><span class="kt">u64</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="kt">u32</span><span class="p">,</span><span class="w"> </span><span class="nb">String</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="p">}</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="c1">// asm.rs</span>
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="k">pub</span><span class="p">(</span><span class="k">super</span><span class="p">)</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Pending</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w"> </span><span class="k">pub</span><span class="w"> </span><span class="n">operands</span><span class="p">:</span><span class="w"> </span><span class="nb">Vec</span><span class="o">&lt;</span><span class="n">Operand</span><span class="o">&gt;</span><span class="w"> </span><span class="p">}</span>
+</span></code></pre></div>
+<p>Error text stays <code>"`{mnemonic} {syntax}` {operands:?} at {address:#x}: {why}"</code>. The backends choose the form: <code>AddSpBase</code>/<code>SubSpBase</code> when the first source is <code>sp</code>, the halfword form by shift, <code>[x]</code> against <code>[x, #imm]</code>, W against X.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests.</strong> <code>target.rs</code>: <code>a_value_that_does_not_fit_is_an_error_naming_the_instruction</code> (move it from <code>sleigh.rs</code>; assert the syntax, the operand and the address appear; <code>AddImm</code> 4096, <code>Addi</code> −2049); <code>sp_in_a_form_without_sp_is_an_error</code>; <code>a_branch_out_of_reach_is_an_error</code> (<code>Jal</code> target = address + 2^20). <code>boundary.rs</code>: <code>native_emission_loads_no_sleigh_spec</code> — re-run the test binary as a child with <code>FISSION_SLEIGH_CACHE_DIR</code> set to an empty temporary directory and <code>FISSION_SLEIGH_SPEC_DIR=/nonexistent</code>; the child emits an object for both targets; assert success and that the directory is still empty.</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-compiler</code>. Expected: the new tests fail to compile; record that <code>native_emission_loads_no_sleigh_spec</code> also fails against the old backend (run it alone before the change).</li>
+<li>[ ] <strong>Step 3: Implement</strong> and delete <code>sleigh.rs</code>. Its undecided-bits test is covered by Task 5's <code>an_undecided_bit_fails_generation</code>.</li>
+<li>[ ] <strong>Step 4: Verify bytes and behavior.</strong></li>
+</ul>
+<p>Run: <code>cargo nextest run -p fission-compiler</code>
+Expected: all pass, including <code>every_aarch64_form_is_encoded_as_recorded</code>, <code>every_riscv64_form_is_encoded_as_recorded</code>, <code>native_text_is_byte_identical_to_the_recorded_objects</code> and the execution tests; <code>git status</code> shows no fixture change. <code>rg '\bEncoder\b|\bsleigh::|mod sleigh' crates/fission-compiler/src/backend/native</code> finds nothing.</p>
+<ul>
+<li>[ ] <strong>Step 5: Measure</strong> with Task 1's two commands. Expected: warm AArch64 ≤ 23 µs, RV64 ≤ 60 µs; both cold starts below Task 1's. A miss is reported with numbers, not tuned away silently.</li>
+<li>[ ] <strong>Step 6: Commit</strong> <code>refactor(compiler): emit native code from templates</code></li>
+</ul>
+<hr />
+<h3 id="task-9-the-rest-of-the-proof-and-the-pull-request-checks">Task 9: The rest of the proof and the pull-request checks<a class="headerlink" href="#task-9-the-rest-of-the-proof-and-the-pull-request-checks" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>crates/fission-sleigh/src/instruction_form/proof.rs</code>, <code>crates/fission-compiler/src/backend/native/template_gates.rs</code></p>
+<p><strong>Interfaces:</strong>
+- Produces:</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="k">pub</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">ADDRESSES</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="kt">u64</span><span class="p">;</span><span class="w"> </span><span class="mi">8</span><span class="p">]</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span><span class="w"> </span><span class="mh">0xffc</span><span class="p">,</span><span class="w"> </span><span class="mh">0x1000</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="mi">31</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="mi">32</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="mi">1</span><span class="w"> </span><span class="o">&lt;&lt;</span><span class="w"> </span><span class="mi">63</span><span class="p">)</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mh">0x1000</span><span class="p">,</span><span class="w"> </span><span class="kt">u64</span><span class="p">::</span><span class="n">MAX</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mh">0xfff</span><span class="p">];</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="k">impl</span><span class="w"> </span><span class="n">Prover</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">    </span><span class="sd">/// Every address form at every address of `ADDRESSES`; returns words checked.</span>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">check_addresses</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">form</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Form</span><span class="p">,</span><span class="w"> </span><span class="n">template</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">InstructionTemplate</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="kt">u64</span><span class="p">,</span><span class="w"> </span><span class="n">ProofFailure</span><span class="o">&gt;</span><span class="p">;</span>
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="p">}</span>
+</span></code></pre></div>
+<p>Displacements tried: each range's ends, 0, −stride and stride where the domain has them. At <code>(1 &lt;&lt; 63) - 0x1000</code> a <code>Why::Decode</code> is accepted; a successful decode must still pass every check.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing tests</strong> in <code>template_gates.rs</code>:</li>
+<li><code>proof_shard_addresses</code> (ignored; matches the shard filter): <code>check_addresses</code> for every form.</li>
+<li><code>the_second_assembler_agrees</code> (ignored): <code>llvm-mc</code> from <code>FISSION_LLVM_MC</code>, else <code>PATH</code>, <strong>failing</strong> if absent. For every form, operand tuples with each operand at its ends, its base, 0 and −1, and 256 random ones; feed the witnessed text to one <code>llvm-mc -show-encoding</code> process per target (<code>-triple=aarch64</code>; <code>-triple=riscv64 -mattr=+m</code>), rewriting only the address operand of an address form from the absolute address to the offset from its base; every encoding equals the word.</li>
+<li><code>the_tables_match_their_declarations</code> (not ignored): header equals <code>TableHeader::current</code> (message names the digest); table and list have equal length; <code>check_word</code> with each operand at its ends, its base, 0 and −1 where the domain has them, and 64 random tuples per form.</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-compiler template_gates</code> and <code>--run-ignored only the_second_assembler proof_shard_addresses</code>. Expected: does not compile.</li>
+<li>[ ] <strong>Step 3: Implement.</strong> A spelling <code>llvm-mc</code> rejects or encodes differently is examined and reported, never skipped.</li>
+<li>[ ] <strong>Step 4: Run again.</strong> Expected: PASS.</li>
+<li>[ ] <strong>Step 5: See each gate fail.</strong> One at a time, then revert: flip one bit of a <code>word</code> in a table (<code>the_tables_match_their_declarations</code> fails); change one alias requirement (fails with <code>Text</code>); change the header digest (fails naming it). Record the three messages in the commit body.</li>
+<li>[ ] <strong>Step 6: Commit</strong> <code>test(compiler): check the tables at the edges and with llvm-mc</code></li>
+</ul>
+<hr />
+<h3 id="task-10-the-ci-job">Task 10: The CI job<a class="headerlink" href="#task-10-the-ci-job" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>scripts/ci/change_plan.py</code>, <code>scripts/ci/gate_registry.py</code>, <code>scripts/ci/test_change_plan.py</code>, <code>scripts/ci/test_gate_registry.py</code>, <code>.github/workflows/ci.yml</code>, <code>xtask/src/preflight.rs</code>, <code>docs/CI_RELEASE_GATES.md</code></p>
+<p><strong>Interfaces:</strong>
+- Produces: output <code>run_template_proof</code>, job <code>template-proof</code>.</p>
+<p><code>TEMPLATE_PROOF = ("crates/fission-sleigh/", "crates/fission-slacomp/", "crates/fission-compiler/src/backend/native/", ".github/actions/setup-decode-oracles/", ".config/nextest.toml", ".github/workflows/ci.yml")</code>. Fact <code>template_proof_match</code>; gate clauses as <code>run_decode_diff</code> has them. <code>ci.yml</code>: the output, the job, <code>ci-summary.needs</code>, one <code>require_if</code> line. <code>preflight.rs</code>: a <code>NOT_LOCAL</code> entry.</p>
+<p>The job: <code>ubuntu-24.04</code>, <code>timeout-minutes: 60</code>, checkout and Rust setup copied from the decode-diff job with <code>save-if: false</code>, <code>setup-decode-oracles</code>, a matrix of the size Task 7 recorded (<code>--partition count:K/N</code>). Every test step is <code>cargo nextest run --locked --no-tests=fail -p fission-compiler --cargo-profile quick-release --run-ignored only</code>, the profile Task 7 timed (the default test profile has debug assertions), followed by: the table regeneration test (first partition only); <code>-E 'test(proof_shard_)' --test-threads 4</code>; the second-assembler test with <code>FISSION_LLVM_MC</code> from the action.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write the failing test</strong> in <code>test_change_plan.py</code>: a path under <code>crates/fission-compiler/src/backend/native/</code> sets <code>run_template_proof</code>; <code>docs/README.md</code> does not.</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>python3 scripts/ci/test_change_plan.py</code>. Expected: FAIL.</li>
+<li>[ ] <strong>Step 3: Make the edits.</strong></li>
+<li>[ ] <strong>Step 4: Verify.</strong></li>
+</ul>
+<p>Run: <code>python3 scripts/ci/test_change_plan.py &amp;&amp; python3 scripts/ci/test_gate_registry.py &amp;&amp; python3 scripts/check/ci_hygiene.py &amp;&amp; cargo nextest run -p xtask</code>
+Expected: all pass. CI pins <code>llvm-mc</code> 18.1.3 and the spellings were checked with 22.1.8: the first CI run is the evidence for 18.1.3; if it rejects a spelling, report to the owner.</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit</strong> <code>ci: prove the instruction tables when they can change</code></li>
+</ul>
+<hr />
+<h3 id="task-11-documents-sweeps-final-check">Task 11: Documents, sweeps, final check<a class="headerlink" href="#task-11-documents-sweeps-final-check" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>crates/fission-sleigh/README.md</code>, <code>crates/fission-compiler/README.md</code>, <code>docs/proposals/2026-12-29-fission-compiler-comp08.md</code></p>
+<ul>
+<li>[ ] <strong>Step 1: Documents.</strong> The sleigh README's "Encoding" section covers alias declarations and <code>instruction_form</code>; the compiler README replaces the <code>Encoder</code> description and gives the regeneration command; the proposal's status becomes "Implemented", with the measured before/after numbers and the proof time.</li>
+<li>[ ] <strong>Step 2: Run</strong> <code>cargo nextest run -p fission-sleigh -p fission-compiler -p fission-cli &amp;&amp; cargo test --doc -p fission-sleigh -p fission-compiler &amp;&amp; cargo xtask preflight --quiet</code>. Expected: pass, or a failure that also occurs on clean <code>main</code>, named.</li>
+<li>[ ] <strong>Step 3: Repeat Task 2's encoder sweep.</strong> Expected: no language worse than Task 2's "before".</li>
+<li>[ ] <strong>Step 4: M2 sample sweep</strong> before a pull request: the frozen <code>m2-go</code> sample set, before (merge base) and after, on a runner or VM, with <code>freshbench sweep diff</code>. Expected: no output change and no new failure.</li>
+<li>[ ] <strong>Step 5: Commit</strong> <code>docs: describe the instruction templates</code></li>
+<li>[ ] <strong>Step 6: Use superpowers:finishing-a-development-branch.</strong> The pull request's <code>template-proof</code> job is the evidence that the whole proof passes; the design is not done before it is green.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -1236,6 +1236,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#instruction-template-proof-native-backend" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instruction template proof (native backend)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#qemu-differential-lift-and-interpreter-on-isas-no-runner-executes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2271,6 +2282,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#instruction-template-proof-native-backend" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instruction template proof (native backend)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#qemu-differential-lift-and-interpreter-on-isas-no-runner-executes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2914,6 +2936,34 @@ GNU binutils (<code>objdump -b binary -D</code>).</p>
   Locally:
   <code>FISSION_LLVM_MC=... FISSION_OBJDUMP=... cargo nextest run -p fission-sleigh --test integration --run-ignored only -E 'test(=decode_differential::decoders_agree)' --no-capture</code>
   (objdump must be a multi-target build).</li>
+</ul>
+<h2 id="instruction-template-proof-native-backend">Instruction template proof (native backend)<a class="headerlink" href="#instruction-template-proof-native-backend" title="Permanent link">&para;</a></h2>
+<p>The native backend of <code>fission-compiler</code> writes each instruction from a
+generated template: a fixed word and, for each operand, where its value goes
+(<a href="../proposals/2026-12-29-fission-compiler-comp08/">design</a>). The
+<code>template-proof</code> job proves that what a template can write is what SLEIGH
+reads back.</p>
+<ul>
+<li><strong>What.</strong> Every word of every form of both targets is decoded and must be
+  one 4-byte instruction, read as the requested text through the constructors
+  of its kind, with its addresses measured from the declared bases; address
+  forms are also written across the address space. <code>llvm-mc</code> must assemble the
+  decoded text of a fixed set of tuples to the same word, and the checked-in
+  tables must be what generation writes.</li>
+<li><strong>Where.</strong> On pull requests and merge candidates that touch
+  <code>crates/fission-sleigh/</code>, <code>crates/fission-slacomp/</code>,
+  <code>crates/fission-compiler/src/backend/native/</code>, the oracle action,
+  <code>.config/nextest.toml</code> or <code>ci.yml</code>, on <code>ubuntu-24.04</code>, the proof's 33 parts
+  split over two runners. <code>llvm-mc</code> is the pinned 18.1.3.</li>
+<li><strong>Quick check.</strong> <code>the_tables_match_their_declarations</code> runs with the crate's
+  ordinary tests: the tables are of the current spec, and the edges of every
+  operand of the current forms encode and read back. It does not compare a
+  template's domains with its form's, so a domain narrowed without
+  regeneration is caught by the proof job only.</li>
+<li><strong>Locally</strong> (the proof takes minutes of every core):
+  <code>cargo nextest run -p fission-compiler --cargo-profile quick-release --run-ignored only -E 'test(proof_shard_)'</code>.
+  After a spec or form change, rewrite the tables with
+  <code>UPDATE_TEMPLATES=1 cargo nextest run -p fission-compiler --cargo-profile quick-release --run-ignored only the_tables_are_what_generation_produces</code>.</li>
 </ul>
 <h2 id="qemu-differential-lift-and-interpreter-on-isas-no-runner-executes">QEMU differential (lift and interpreter on ISAs no runner executes)<a class="headerlink" href="#qemu-differential-lift-and-interpreter-on-isas-no-runner-executes" title="Permanent link">&para;</a></h2>
 <p>The native differential needs a CPU of the ISA, and the runners have two. The

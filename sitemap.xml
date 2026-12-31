@@ -981,6 +981,14 @@
          <lastmod>2026-12-31</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-29-fission-compiler-comp07/</loc>
+         <lastmod>2026-12-31</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-29-fission-compiler-comp08/</loc>
+         <lastmod>2026-12-31</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/reports/2026-10-05-ssa-value-emission/</loc>
          <lastmod>2026-12-31</lastmod>
     </url>
@@ -1054,6 +1062,14 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-28-decomp-dir/</loc>
+         <lastmod>2026-12-31</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-29-instruction-templates/</loc>
+         <lastmod>2026-12-31</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/superpowers/plans/2026-12-29-sleigh-encoder/</loc>
          <lastmod>2026-12-31</lastmod>
     </url>
     <url>
