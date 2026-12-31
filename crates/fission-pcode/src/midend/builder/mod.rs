@@ -1303,7 +1303,8 @@ impl<'a> PreviewBuilder<'a> {
 
         // A merged read lowered first already printed this definition's
         // name (`merged_read_name_claim`).
-        let mut name = self.merged_read_name_claims.get(&key).cloned();
+        let mut name = (self.merged_read_name_claims.get(&key).cloned())
+            .or_else(|| self.register_web_variable_of_definition(op, output));
         if name.is_none() && is_register_space_id(output.space_id) {
             if let Some(candidate) = self.temp_hardware_name(output) {
                 let is_flag = Self::is_x86_status_flag_output(output);
@@ -1420,6 +1421,14 @@ impl<'a> PreviewBuilder<'a> {
         {
             return binding.clone();
         }
+        let web_variable = self.register_web_variable_at_merge(block_idx, output);
+        if let Some(name) = &web_variable
+            && let Some(binding) = self.temps.get(name).cloned()
+        {
+            self.explicit_merge_bindings.insert(key, name.clone());
+            self.invalidate_materialization_dependent_caches();
+            return binding;
+        }
 
         let ty = type_from_size(output.size, false);
         // An ABI slot identifies the incoming value, not every later value
@@ -1460,7 +1469,9 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             None
         };
-        let name = if let Some(param) = param_name {
+        let name = if let Some(name) = web_variable {
+            name
+        } else if let Some(param) = param_name {
             param
         } else if let Some(hw) = hw_name {
             // Reuse an existing binding with the same hardware name if present.
