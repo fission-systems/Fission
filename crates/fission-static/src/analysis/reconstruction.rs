@@ -1,10 +1,10 @@
 //! Address-based evidence for auditing reconstruction coverage.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fmt::Write;
 
 use fission_loader::{Confidence, FunctionInfo, LoadedBinary};
 use fission_sleigh::runtime::{DecodedFlowKind, DecodedInstruction, RuntimeSleighFrontend};
+use fission_util::hex::to_hex;
 use serde::Serialize;
 
 use super::function_discovery::targets::normalize_target;
@@ -40,7 +40,7 @@ impl From<&DecodedInstruction> for InstructionEvidence {
     fn from(inst: &DecodedInstruction) -> Self {
         Self {
             address: inst.address,
-            bytes_hex: hex(&inst.bytes),
+            bytes_hex: to_hex(&inst.bytes),
             disassembly: inst.instruction_text(),
         }
     }
@@ -259,7 +259,7 @@ pub fn reconstruction_ledger(binary: &LoadedBinary) -> anyhow::Result<Reconstruc
         .collect();
     functions.sort_by_key(|row| row.address);
     Ok(ReconstructionLedger {
-        loaded_bytes_sha256: hex(&fission_util::sha256::sha256(binary.data.as_slice())),
+        loaded_bytes_sha256: to_hex(&fission_util::sha256::sha256(binary.data.as_slice())),
         direct_call_gaps,
         indirect_calls,
         data_pointers_into_code,
@@ -298,7 +298,7 @@ fn function_evidence(
                 decoded_bytes as usize
             };
             (
-                Some(hex(&bytes[..evidence_size])),
+                Some(to_hex(&bytes[..evidence_size])),
                 instructions.iter().map(InstructionEvidence::from).collect(),
                 extent_size == Some(decoded_bytes),
             )
@@ -340,12 +340,4 @@ fn function_evidence(
         signature_evidence,
         verification_status: VerificationStatus::Unverified,
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
 }
