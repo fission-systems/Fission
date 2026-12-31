@@ -4,7 +4,9 @@
 //! [`SystemBootConfig`] and prints the returned [`SystemBootReport`].
 
 use anyhow::{Context, Result};
-use fission_emulator::system::{SystemBootConfig, SystemBootKind, boot_system_file};
+use fission_emulator::system::{
+    StoppedBoot, SystemBootConfig, SystemBootKind, SystemBootReport, boot_system_file,
+};
 use serde::Serialize;
 
 use crate::cli::args::{BootArgs, BootFormatArg};
@@ -24,6 +26,8 @@ struct BootReportJson {
     console_output: String,
     boot_path: Option<String>,
     jit_compiled: bool,
+    /// The error that ended the run.
+    stopped_by: Option<String>,
 }
 
 fn kind_label(kind: SystemBootKind) -> &'static str {
@@ -71,12 +75,30 @@ pub(crate) fn run(args: &BootArgs) -> Result<()> {
             "warning: --jit has no effect: compiled code does not run a booted guest, whose memory is on the machine's bus"
         );
     }
-    let report = boot_system_file(&args.image, &cfg)
-        .with_context(|| format!("failed to boot {}", args.image.display()))?;
+    let booted = boot_system_file(&args.image, &cfg);
+    match &booted {
+        Ok(report) => print_report(report, None, args.json)?,
+        // What the guest wrote before the error helps to understand it.
+        Err(error) => {
+            if let Some(StoppedBoot(report)) = error.downcast_ref() {
+                print_report(report, Some(error), args.json)?;
+            }
+        }
+    }
+    booted
+        .map(drop)
+        .with_context(|| format!("failed to boot {}", args.image.display()))
+}
+
+fn print_report(
+    report: &SystemBootReport,
+    stopped_by: Option<&anyhow::Error>,
+    json: bool,
+) -> Result<()> {
     let serial = String::from_utf8_lossy(&report.stats.serial_output).into_owned();
     let jit_compiled = cfg!(feature = "jit");
 
-    if args.json {
+    if json {
         let out = BootReportJson {
             kind: kind_label(report.kind),
             entry_pc: format!("0x{:x}", report.entry_pc),
@@ -88,9 +110,14 @@ pub(crate) fn run(args: &BootArgs) -> Result<()> {
             reset_requested: report.stats.reset_requested,
             triple_faulted: report.stats.triple_faulted,
             serial_output: serial,
-            console_output: report.console_output,
-            boot_path: report.boot_path,
+            console_output: report.console_output.clone(),
+            boot_path: report.boot_path.clone(),
             jit_compiled,
+            // Without the first link, which says how far the run got.
+            stopped_by: stopped_by.map(|error| {
+                let causes: Vec<String> = error.chain().skip(1).map(ToString::to_string).collect();
+                causes.join(": ")
+            }),
         };
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {

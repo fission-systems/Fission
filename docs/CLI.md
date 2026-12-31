@@ -1402,7 +1402,9 @@ fission_cli boot disk.img --ram-mib 256 --json
 - **No operating system has been booted on it.** The
   [gap analysis](plans/qemu-system-gap-analysis.md) says what is implemented. A
   guest that needs something else makes the command fail with the address and
-  the reason, and so does an image that cannot be loaded as it asks.
+  the reason, after the report of what it did and wrote until then
+  (`stopped_by` in the JSON). An image that cannot be loaded as it asks is an
+  error without a report.
 - **The run ends** when the guest powers off, asks for a reset or triple
   faults, or after `--max-steps`; the report says which.
 - `--cpus` accepts only 1. `--jit` has no effect and prints a warning

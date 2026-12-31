@@ -97,6 +97,33 @@ impl SystemRunner {
     /// instruction cannot be decoded or is not implemented.
     pub fn run(&self, emu: &mut Emulator, max_steps: u64) -> Result<SystemRunStats> {
         let mut stats = SystemRunStats::default();
+        self.run_into(emu, max_steps, &mut stats)?;
+        Ok(stats)
+    }
+
+    /// [`Self::run`], with what the guest did before an error in `stats` too.
+    pub(super) fn run_into(
+        &self,
+        emu: &mut Emulator,
+        max_steps: u64,
+        stats: &mut SystemRunStats,
+    ) -> Result<()> {
+        let result = self.run_steps(emu, max_steps, stats);
+        stats.serial_output = self
+            .machine
+            .lock()
+            .expect("PcMachine lock poisoned")
+            .serial_output()
+            .to_vec();
+        result
+    }
+
+    fn run_steps(
+        &self,
+        emu: &mut Emulator,
+        max_steps: u64,
+        stats: &mut SystemRunStats,
+    ) -> Result<()> {
         let mut stepper = Stepper::new(emu);
         mirror_registers(
             emu,
@@ -148,7 +175,7 @@ impl SystemRunner {
                 }
             };
             if let Some(vector) = pending
-                && !self.deliver(emu, Event::external(vector), &mut stats)?
+                && !self.deliver(emu, Event::external(vector), stats)?
             {
                 break;
             }
@@ -210,7 +237,7 @@ impl SystemRunner {
                     stats.jit_blocks_run = stats.jit_blocks_run.saturating_add(1);
                     continue;
                 }
-                if !self.step_instruction(emu, width, &mut stepper, &mut stats)? {
+                if !self.step_instruction(emu, width, &mut stepper, stats)? {
                     break;
                 }
             }
@@ -224,14 +251,7 @@ impl SystemRunner {
             }
             m.tick_and_route(self.cycles_per_instruction);
         }
-
-        stats.serial_output = self
-            .machine
-            .lock()
-            .expect("PcMachine lock poisoned")
-            .serial_output()
-            .to_vec();
-        Ok(stats)
+        Ok(())
     }
 }
 

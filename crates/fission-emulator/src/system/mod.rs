@@ -1,12 +1,12 @@
 //! Cleanroom, pure-Rust full-system x86-64 emulation (ADR 0043).
 //!
-//! **Experimental.** No operating system has been booted on it, no result has
-//! been compared with QEMU, only `fission_cli boot` uses it, and its API may
-//! change in any release. `docs/plans/qemu-system-gap-analysis.md` lists what is
-//! implemented, what is refused and what has been run.
+//! **Experimental.** No operating system has been booted on it, only
+//! `fission_cli boot` uses it, and its API may change in any release.
+//! `docs/plans/qemu-system-gap-analysis.md` lists what is implemented, what is
+//! refused, which results are known to be wrong and what has been run.
 //!
-//! A guest gets the architectural result, or [`SystemRunner::run`] stops with
-//! [`UnsupportedGuest`] and says why.
+//! The rule: a guest gets the architectural result, or [`SystemRunner::run`]
+//! stops with [`UnsupportedGuest`] and says why.
 //!
 //! Kept strictly separate from user-mode OS HLE (`crate::os::linux`,
 //! `crate::os::windows`) so full-system support never changes user-mode
@@ -24,8 +24,8 @@ mod step;
 pub mod x86;
 
 pub use boot::{
-    SystemBootConfig, SystemBootKind, SystemBootReport, boot_system_bytes, boot_system_file,
-    detect_boot_kind,
+    StoppedBoot, SystemBootConfig, SystemBootKind, SystemBootReport, boot_system_bytes,
+    boot_system_file, detect_boot_kind,
 };
 pub use bus::{BusError, BusStats, DeviceId, IoDevice, SystemBus};
 pub use env::SystemEnv;

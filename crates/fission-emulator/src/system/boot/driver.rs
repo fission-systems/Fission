@@ -110,6 +110,19 @@ pub struct SystemBootReport {
     pub boot_path: Option<String>,
 }
 
+/// The report of a run that ended in an error: what the guest had done and
+/// written by then. [`boot_system_bytes`] returns it as the context of that
+/// error, for `anyhow::Error::downcast_ref`.
+#[derive(Clone, Debug)]
+pub struct StoppedBoot(pub SystemBootReport);
+
+impl std::fmt::Display for StoppedBoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let instructions = self.0.stats.instructions;
+        write!(f, "the guest stopped after {instructions} instructions")
+    }
+}
+
 /// The format of an image by its magic numbers. Whether it can be booted is for
 /// its loader to say, whose error names the reason.
 pub fn detect_boot_kind(image: &[u8]) -> SystemBootKind {
@@ -218,7 +231,8 @@ fn enter_uefi_application(
 }
 
 /// Load `image` on a new machine and run it until it powers off, resets, shuts
-/// down or has used up its steps.
+/// down or has used up its steps. An error of the run itself, as opposed to one
+/// of loading the image, has a [`StoppedBoot`] for its context.
 pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemBootReport> {
     ensure!(!image.is_empty(), "cannot boot empty guest image");
     ensure!(
@@ -333,21 +347,26 @@ pub fn boot_system_bytes(image: &[u8], cfg: &SystemBootConfig) -> Result<SystemB
         runner = runner.with_jit(Arc::new(Mutex::new(session)));
     }
 
-    let stats = runner.run(&mut emu, cfg.max_steps)?;
+    let mut stats = SystemRunStats::default();
+    let ended = runner.run_into(&mut emu, cfg.max_steps, &mut stats);
     let console_output = firmware.map_or_else(String::new, |fw| {
         let fw = fw.lock().expect("UefiFirmware lock poisoned");
         fw.console_output().to_string()
     });
     let vga_lines = shared.lock().expect("PcMachine lock poisoned").vga_lines();
 
-    Ok(SystemBootReport {
+    let report = SystemBootReport {
         kind,
         entry_pc: entry.pc,
         stats,
         console_output,
         vga_lines,
         boot_path: entry.boot_path,
-    })
+    };
+    match ended {
+        Ok(()) => Ok(report),
+        Err(error) => Err(error.context(StoppedBoot(report))),
+    }
 }
 
 #[cfg(test)]
@@ -775,6 +794,42 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
                 .unwrap_or_else(|| panic!("{code:02X?}: {error}"));
             assert!(refusal.what.contains(what), "{code:02X?}: {refusal}");
         }
+    }
+
+    /// What the guest wrote before it is often all that explains the error.
+    #[test]
+    fn a_run_that_ends_in_an_error_keeps_what_the_guest_wrote() {
+        #[rustfmt::skip]
+        let code = [
+            0x66, 0xBA, 0xF8, 0x03, // mov dx, 0x3F8
+            0xB0, b'K',             // mov al, 'K'
+            0xEE,                   // out dx, al
+            0x1E,                   // push ds, which is refused
+        ];
+        let error = run_protected(&code).unwrap_err();
+        assert!(error.downcast_ref::<UnsupportedGuest>().is_some());
+        let StoppedBoot(report) = error.downcast_ref::<StoppedBoot>().expect("a report");
+        assert_eq!(report.stats.serial_output, b"K");
+        assert_eq!(report.stats.instructions, 3);
+
+        // The firmware's console.
+        #[rustfmt::skip]
+        let code = [
+            0x48, 0x83, 0xEC, 0x28,             // sub rsp, 0x28
+            0x48, 0x8B, 0x4A, 0x40,             // mov rcx, [rdx + 0x40]
+            0x48, 0x8D, 0x15, 0x05, 0, 0, 0,    // lea rdx, [rip + 5]
+            0xFF, 0x51, 0x08,                   // call [rcx + 8]
+            0xD9, 0xF8,                         // fprem, which is refused
+            b'O', 0, b'K', 0, 0, 0,
+        ];
+        let image = build_pe(&[(0x1000, 0x1000, code.to_vec())], 0x2000, 0x1000);
+        let error = boot_system_bytes(&image, &SystemBootConfig::default()).unwrap_err();
+        let StoppedBoot(report) = error.downcast_ref::<StoppedBoot>().expect("a report");
+        assert_eq!(report.console_output, "OK");
+
+        // A machine that never ran has nothing to report.
+        let error = boot_system_bytes(&[], &SystemBootConfig::default()).unwrap_err();
+        assert!(error.downcast_ref::<StoppedBoot>().is_none());
     }
 
     #[test]

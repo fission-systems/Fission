@@ -19,6 +19,7 @@ mod aarch64_vector_userop_cli;
 mod analysis_cache_cli;
 mod analysis_db_cli;
 mod archive_member_cli;
+mod boot_cli;
 mod call_and_reverse_step_cli;
 mod call_argument_fixtures_cli;
 mod callee_arity_cli;

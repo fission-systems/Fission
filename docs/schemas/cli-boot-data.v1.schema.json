@@ -17,6 +17,7 @@
     "powered_off",
     "reset_requested",
     "serial_output",
+    "stopped_by",
     "triple_faulted",
     "uefi_calls"
   ],
@@ -64,6 +65,10 @@
     },
     "jit_compiled": {
       "type": "boolean"
+    },
+    "stopped_by": {
+      "description": "The error that ended the run, which the command then fails with, or null.",
+      "type": ["string", "null"]
     }
   }
 }

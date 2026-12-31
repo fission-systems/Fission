@@ -48,8 +48,8 @@ pub mod uefi_tables;
 mod uefi_virtual_map;
 
 pub use driver::{
-    SystemBootConfig, SystemBootKind, SystemBootReport, boot_system_bytes, boot_system_file,
-    detect_boot_kind,
+    StoppedBoot, SystemBootConfig, SystemBootKind, SystemBootReport, boot_system_bytes,
+    boot_system_file, detect_boot_kind,
 };
 
 pub use esp::{
