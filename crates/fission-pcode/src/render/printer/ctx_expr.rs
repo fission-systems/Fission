@@ -206,19 +206,44 @@ fn for_address(printed: Printed, ctx: &PrintCtx<'_>) -> Printed {
     }
 }
 
-/// A pointer operand, printed the same way for a load and a store.
+/// The object of `.` or `->`, which bind tighter than a cast.
+fn print_member_base(base: &HirExpr, depth: usize, ctx: &PrintCtx<'_>) -> String {
+    let printed = print_typed(base, depth, ctx);
+    let converted = printed.bytes.is_some();
+    let text = printed.into_at(110);
+    // A cast the printer elided (the variable is already declared with that
+    // type) leaves a bare name, which needs no parentheses.
+    let cast =
+        matches!(base, HirExpr::Cast { .. }) && !crate::render::globals::is_c_identifier(&text);
+    if converted || cast {
+        format!("({text})")
+    } else {
+        text
+    }
+}
+
+/// A pointer operand, printed the same way for a load and a store. The access
+/// names its own pointer type, so a byte-stepped address needs no other.
 pub(super) fn print_address(expr: &HirExpr, depth: usize, ctx: &PrintCtx<'_>) -> String {
-    for_address(print_typed(expr, depth, ctx), ctx).into_at(0)
+    for_address(print_typed(expr, depth, ctx).unconverted(), ctx).into_at(0)
 }
 
 /// A subscript, printed the same way for a load and a store. It has to be an
 /// integer, whatever the value was recovered as.
 pub(super) fn print_subscript(index: &HirExpr, depth: usize, ctx: &PrintCtx<'_>) -> String {
-    let text = print_address(index, depth, ctx);
-    if ctx.operand_prints_as_pointer(index) {
-        format!("(unsigned long long){text}")
+    let printed = for_address(print_typed(index, depth, ctx), ctx);
+    let declared = ctx.operand_prints_as_pointer(index);
+    if let Some(bytes) = &printed.bytes {
+        format!("(unsigned long long){}", bytes.at(110))
+    } else if !declared && printed.pointer.is_some() {
+        format!("(unsigned long long){}", printed.at(110))
     } else {
-        text
+        let text = printed.into_at(0);
+        if declared {
+            format!("(unsigned long long){text}")
+        } else {
+            text
+        }
     }
 }
 
@@ -240,17 +265,26 @@ fn print_demanded(
         );
     }
     match expr {
-        HirExpr::AddressOfLocal(name) => Printed::new(format!("&{name}"), 110),
+        HirExpr::AddressOfLocal(name) => {
+            Printed::new(format!("&{name}"), 110).pointing(Some(ctx.address_pointer(name)))
+        }
         HirExpr::PtrOffset { base, offset } => {
-            let inner = print_expr_prec_ctx(base, 0, depth + 1, ctx);
-            let text = if *offset == 0 {
-                inner
-            } else if *offset > 0 {
-                format!("(uint8_t *)({inner}) + {offset}")
+            let base = print_typed(base, depth + 1, ctx);
+            if *offset == 0 {
+                Printed {
+                    prec: 60,
+                    scalar: None,
+                    ..base
+                }
             } else {
-                format!("(uint8_t *)({inner}) - {}", offset.unsigned_abs())
-            };
-            Printed::new(text, 60)
+                let sign = if *offset > 0 { '+' } else { '-' };
+                let text = format!(
+                    "(uint8_t *)({}) {sign} {}",
+                    base.into_at(0),
+                    offset.unsigned_abs()
+                );
+                Printed::new(text, 60).pointing(Some(CPointer::bytes()))
+            }
         }
         HirExpr::FieldAccess {
             base,
@@ -258,39 +292,36 @@ fn print_demanded(
             ty,
             ..
         } => {
-            let mut inner = print_expr_prec_ctx(base, 110, depth + 1, ctx);
-            // A cast the printer elided (the variable is already declared
-            // with that type) leaves a bare name, which needs no parentheses.
-            if matches!(base.as_ref(), HirExpr::Cast { .. })
-                && !crate::render::globals::is_c_identifier(&inner)
-            {
-                inner = format!("({inner})");
-            }
+            let inner = print_member_base(base, depth + 1, ctx);
             let is_ptr = ctx.expr_is_pointer(base);
             let op = if is_ptr { "->" } else { "." };
-            Printed::new(format!("{inner}{op}{field_name}"), 110).with(ctx.node_scalar(ty))
+            Printed::new(format!("{inner}{op}{field_name}"), 110)
+                .with(ctx.node_scalar(ty))
+                .pointing(type_pointer(ty))
         }
         HirExpr::AddressOfGlobal(name) => {
             if fission_midend_core::ir::is_string_literal_name(name) {
-                Printed::new(print_literal_name(name), 120)
+                Printed::new(print_literal_name(name), 120).pointing(literal_pointer(name))
             } else {
-                Printed::new(format!("&{name}"), 110)
+                Printed::new(format!("&{name}"), 110).pointing(Some(ctx.address_pointer(name)))
             }
         }
-        HirExpr::Var(name) => {
-            Printed::new(print_literal_name(name), 120).with(ctx.var_scalar(name))
-        }
+        HirExpr::Var(name) => Printed::new(print_literal_name(name), 120)
+            .with(ctx.var_scalar(name))
+            .pointing(ctx.var_pointer(name)),
         HirExpr::Const(value, ty) => {
             if !matches!(ty, NirType::Float { .. })
                 && let Some(name) = ctx.constant_name(*value)
             {
-                Printed::new(print_literal_name(name), 120)
+                Printed::new(print_literal_name(name), 120).pointing(ctx.var_pointer(name))
             } else {
                 let text = ctx
                     .address_constant_text(*value, ty)
                     .unwrap_or_else(|| print_const(*value, ty));
                 let scalar = literal_scalar(&text, *value, ty);
-                Printed::new(text, 120).with(scalar)
+                Printed::new(text, 120)
+                    .with(scalar)
+                    .pointing(type_pointer(ty))
             }
         }
         HirExpr::Cast { ty, expr } => {
@@ -311,7 +342,8 @@ fn print_demanded(
                     .constant_name(*value)
                     .map(|name| print_literal_name(name).into_owned())
                     .unwrap_or_else(|| format!("0x{:x}", *value as u64));
-                return Printed::new(format!("({}){inner}", print_type(ty)), 110);
+                return Printed::new(format!("({}){inner}", print_type(ty)), 110)
+                    .pointing(type_pointer(ty));
             }
             // If casting from a pointer type to a non-pointer integer type (e.g. (uint)ptr),
             // insert an intermediate (ulonglong) cast to avoid invalid C (pointer-to-int truncation
@@ -323,7 +355,21 @@ fn print_demanded(
                     NirType::Int { bits, .. } => Some(*bits),
                     _ => None,
                 };
-                let inner = print_demanded(expr, demand, depth + 1, ctx).extended_by(expr);
+                let mut inner = print_demanded(expr, demand, depth + 1, ctx);
+                // Converting a byte-stepped result again needs only its bytes.
+                if !matches!(ty, NirType::Ptr(_)) {
+                    inner = inner.unconverted();
+                }
+                // How a pointer widens past its own size is the compiler's
+                // choice: a node typed as an integer says how.
+                if inner.pointer.is_some()
+                    && let NirType::Int { bits, .. } = ty
+                    && *bits > ctx.target.pointer_bits.unwrap_or(64)
+                    && let NirType::Int { signed, .. } = crate::render::expr_type(expr)
+                {
+                    inner = ctx.pointer_integer(inner, signed);
+                }
+                let inner = inner.extended_by(expr).zero_filled_for(ty, expr);
                 // A widening, or a conversion to a float or a pointer, reads
                 // the operand by its C type.
                 let inner = match (ty, inner.scalar) {
@@ -366,7 +412,9 @@ fn print_demanded(
             } else {
                 format!("({spelled}){inner}")
             };
-            Printed::new(text, 110).with(scalar)
+            Printed::new(text, 110)
+                .with(scalar)
+                .pointing(type_pointer(ty))
         }
         HirExpr::Unary { op, expr, ty } => {
             let symbol = match op {
@@ -386,8 +434,16 @@ fn print_demanded(
                     print_demanded(expr, demand, depth + 1, ctx),
                 ),
             };
+            // C has no `-p` or `~p`.
+            let pointer = matches!(op, HirUnaryOp::Neg | HirUnaryOp::BitNot)
+                && (operand.pointer.is_some() || ctx.expr_is_pointer(expr));
+            let operand = if pointer {
+                operand.unconverted()
+            } else {
+                operand
+            };
             let inner = separate_unary_minus(symbol, operand.into_at(110));
-            if matches!(op, HirUnaryOp::Neg | HirUnaryOp::BitNot) && ctx.expr_is_pointer(expr) {
+            if pointer {
                 Printed::new(format!("{symbol}(unsigned long long){inner}"), 110)
             } else {
                 Printed::new(format!("{symbol}{inner}"), 110).with(scalar)
@@ -411,6 +467,10 @@ fn print_demanded(
             let then_expr = print_typed(then_expr, depth + 1, ctx);
             let else_expr = print_typed(else_expr, depth + 1, ctx);
             let (then_expr, else_expr, scalar) = selection(ty, then_expr, else_expr);
+            let pointer = match (&then_expr.pointer, &else_expr.pointer) {
+                (Some(then), Some(other)) if then != other => Some(CPointer::unknown()),
+                (then, other) => then.clone().or_else(|| other.clone()),
+            };
             Printed::new(
                 format!(
                     "{cond} ? {} : {}",
@@ -420,6 +480,7 @@ fn print_demanded(
                 prec,
             )
             .with(scalar)
+            .pointing(pointer)
         }
         HirExpr::Call {
             target, args, ty, ..
@@ -462,6 +523,7 @@ fn print_demanded(
                     120,
                 )
                 .with(ctx.node_scalar(ty))
+                .pointing(type_pointer(ty))
             } else {
                 let callee = target.clone();
                 let target = print_callable_target(target, args, ty, Some(ctx));
@@ -474,21 +536,27 @@ fn print_demanded(
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                Printed::new(format!("{target}({args})"), 120).with(ctx.node_scalar(ty))
+                Printed::new(format!("{target}({args})"), 120)
+                    .with(ctx.node_scalar(ty))
+                    .pointing(type_pointer(ty))
             }
         }
         HirExpr::Load { ptr, ty } => {
             if let Some(name) = ctx.address_access_name(ptr, ty) {
-                Printed::new(name, 120).with(ctx.object_scalar(name, ty))
+                Printed::new(name, 120)
+                    .with(ctx.object_scalar(name, ty))
+                    .pointing(ctx.var_pointer(name))
             } else if ctx.simple_deref_target_matches_access(ptr, ty)
                 && let Some(target) = peel_simple_deref_target(ptr)
             {
                 Printed::new(format!("*{}", print_literal_name(target)), 110)
                     .with(ctx.pointee_scalar(target, ty))
+                    .pointing(ctx.element_pointer(target))
             } else {
                 let inner = print_address(ptr, depth + 1, ctx);
                 Printed::new(format!("*({} *)({inner})", print_type(ty)), 110)
                     .with(ctx.node_scalar(ty))
+                    .pointing(type_pointer(ty))
             }
         }
         HirExpr::Index {
@@ -499,6 +567,7 @@ fn print_demanded(
             let inner = print_expr_prec_ctx(base, 0, depth + 1, ctx);
             let index = print_subscript(index, depth + 1, ctx);
             let mut scalar = ctx.node_scalar(elem_ty);
+            let mut pointer = type_pointer(elem_ty);
             let text = if matches!(elem_ty, NirType::Aggregate { .. }) {
                 format!("(({} *)({inner}))[{index}]", print_type(elem_ty))
             } else {
@@ -509,15 +578,17 @@ fn print_demanded(
                             && !ctx.float_access_through_integer_pointee(name, elem_ty) =>
                     {
                         scalar = ctx.pointee_scalar(name, elem_ty);
+                        pointer = ctx.element_pointer(name);
                         format!("{}[{index}]", print_literal_name(name))
                     }
                     HirExpr::AddressOfGlobal(name) => {
+                        pointer = ctx.element_pointer(name);
                         format!("{}[{index}]", print_literal_name(name))
                     }
                     _ => format!("(({} *)({inner}))[{index}]", print_type(elem_ty)),
                 }
             };
-            Printed::new(text, 120).with(scalar)
+            Printed::new(text, 120).with(scalar).pointing(pointer)
         }
         HirExpr::AggregateCopy { src, size } => {
             let inner = print_expr_prec_ctx(src, 0, depth + 1, ctx);
@@ -549,6 +620,8 @@ pub(super) struct BinaryPrint {
     pub(super) rhs: Printed,
     /// The value before any narrowing wrap.
     pub(super) value: Option<Scalar>,
+    /// The node is computed in bytes, which no compound form says.
+    pub(super) in_bytes: bool,
 }
 
 fn print_binary_ctx(
@@ -612,6 +685,10 @@ fn print_binary_ctx(
         Some(name) => printed.named_cast(name, ctx.target),
         None => printed,
     };
+    let node = BinaryNode { op, lhs, rhs, ty };
+    // C takes no pointer for these, or reads one unsigned.
+    (left, right) = ctx.read_as_integers(node, left, right);
+    let (mut right, rhs_cast) = ctx.right_operand(node, &left, right);
     let value = match op {
         HirBinaryOp::Add
         | HirBinaryOp::Sub
@@ -699,34 +776,38 @@ fn print_binary_ctx(
         }
     }
 
-    // Pointer plus pointer, and pointer minus pointer of unrelated
-    // types, are both things C will not do. One side becomes an
-    // integer and the operation keeps the meaning the machine gave it.
-    // C subtracts an integer from a pointer and one pointer from
-    // another, but never a pointer from an integer -- so a pointer on
-    // the right of `-` always has to become one. Addition is
-    // commutative and only pointer *plus pointer* is out of bounds.
-    if ctx.operand_prints_as_pointer(rhs)
-        && (matches!(op, HirBinaryOp::Sub)
-            || (matches!(op, HirBinaryOp::Add) && ctx.operand_prints_as_pointer(lhs)))
-    {
+    if rhs_cast {
         rhs_str = format!("(unsigned long long){rhs_str}");
     }
     // Address arithmetic on a global or local is in bytes, while C
     // steps `&g` / `&v` by the declared size of the variable (a whole
-    // array can print as one wide scalar). Only a typed pointer
-    // variable is rescaled to elements upstream.
-    if matches!(op, HirBinaryOp::Add | HirBinaryOp::Sub) {
+    // array can print as one wide scalar). A declared pointer is stepped
+    // by `byte_step`.
+    let additive = matches!(op, HirBinaryOp::Add | HirBinaryOp::Sub);
+    let step = additive.then(|| {
+        ctx.byte_step(&Additive {
+            node,
+            left: &left,
+            right: &right,
+            rhs_cast,
+        })
+    });
+    let pointer = match step {
+        Some(Step::Bytes(printed)) => {
+            return BinaryPrint {
+                printed,
+                lhs: left,
+                rhs: right,
+                value: None,
+                in_bytes: true,
+            };
+        }
+        Some(Step::Keep(kept)) => kept,
+        None => None,
+    };
+    if additive {
         lhs_str = as_byte_address(lhs, lhs_str);
         rhs_str = as_byte_address(rhs, rhs_str);
-    }
-    if rejects_pointer_operands(op) {
-        if ctx.operand_prints_as_pointer(lhs) || printed_operand_is_pointer_var(&lhs_str, ctx) {
-            lhs_str = format!("(unsigned long long){lhs_str}");
-        }
-        if ctx.operand_prints_as_pointer(rhs) || printed_operand_is_pointer_var(&rhs_str, ctx) {
-            rhs_str = format!("(unsigned long long){rhs_str}");
-        }
     }
 
     let printed = if matches!(op, HirBinaryOp::Shr | HirBinaryOp::Shl) {
@@ -751,13 +832,16 @@ fn print_binary_ctx(
             Printed::new(rendered, precedence).with(value)
         }
     } else {
-        Printed::new(format!("{lhs_str} {} {rhs_str}", print_binary_op(op)), prec).with(value)
+        Printed::new(format!("{lhs_str} {} {rhs_str}", print_binary_op(op)), prec)
+            .with(value)
+            .pointing(pointer)
     };
     BinaryPrint {
         printed,
         lhs: left,
         rhs: right,
         value,
+        in_bytes: false,
     }
 }
 
@@ -822,14 +906,7 @@ pub(super) fn print_lvalue_ctx(lhs: &HirLValue, depth: usize, ctx: &PrintCtx<'_>
         HirLValue::FieldAccess {
             base, field_name, ..
         } => {
-            let mut inner = print_expr_prec_ctx(base, 110, depth + 1, ctx);
-            // A cast the printer elided (the variable is already declared
-            // with that type) leaves a bare name, which needs no parentheses.
-            if matches!(base.as_ref(), HirExpr::Cast { .. })
-                && !crate::render::globals::is_c_identifier(&inner)
-            {
-                inner = format!("({inner})");
-            }
+            let inner = print_member_base(base, depth + 1, ctx);
             let is_ptr = ctx.expr_is_pointer(base);
             let op = if is_ptr { "->" } else { "." };
             format!("{inner}{op}{field_name}")
@@ -889,35 +966,6 @@ pub(super) fn is_integer_bitop(op: HirBinaryOp) -> bool {
     )
 }
 
-/// Whether `expr` prints as a pointer using only what the node itself says.
-///
-/// The ctx-free printer has no declarations to consult, so this sees less than
-/// [`PrintCtx::operand_prints_as_pointer`] -- but `&global` and a cast to a
-/// pointer type are unambiguous without one, and those are what reach a bitop
-/// or a subtraction in practice.
-pub(super) fn expr_prints_as_pointer_ctx_free(expr: &HirExpr) -> bool {
-    match expr {
-        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => true,
-        HirExpr::Cast { ty, .. } => matches!(ty, NirType::Ptr(_)),
-        HirExpr::Load { ty, .. } | HirExpr::Index { elem_ty: ty, .. } => {
-            matches!(ty, NirType::Ptr(_))
-        }
-        HirExpr::Binary {
-            op: HirBinaryOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => expr_prints_as_pointer_ctx_free(lhs) || expr_prints_as_pointer_ctx_free(rhs),
-        HirExpr::Binary {
-            op: HirBinaryOp::Sub,
-            lhs,
-            rhs,
-            ..
-        } => expr_prints_as_pointer_ctx_free(lhs) && !expr_prints_as_pointer_ctx_free(rhs),
-        _ => false,
-    }
-}
-
 /// Operators C refuses a pointer operand for outright.
 ///
 /// `+` and `-` are not here: pointer plus integer is exactly what they are
@@ -960,26 +1008,6 @@ fn has_symbol_named_const(expr: &HirExpr, ctx: &PrintCtx<'_>) -> bool {
     }
 }
 
-pub(super) fn printed_operand_is_pointer_var(operand: &str, ctx: &PrintCtx<'_>) -> bool {
-    ctx.var_types
-        .get(operand)
-        .is_some_and(|ty| matches!(ty, NirType::Ptr(_)))
-}
-
-pub(super) fn pointer_scalar_compound_op(op: HirBinaryOp) -> Option<&'static str> {
-    match op {
-        HirBinaryOp::Mul => Some("*"),
-        HirBinaryOp::Div => Some("/"),
-        HirBinaryOp::Mod => Some("%"),
-        HirBinaryOp::And => Some("&"),
-        HirBinaryOp::Or => Some("|"),
-        HirBinaryOp::Xor => Some("^"),
-        HirBinaryOp::Shl => Some("<<"),
-        HirBinaryOp::Shr | HirBinaryOp::Sar => Some(">>"),
-        _ => None,
-    }
-}
-
 pub(super) fn try_compound_assignment(
     lhs: &HirLValue,
     rhs: &HirExpr,
@@ -1008,20 +1036,14 @@ pub(super) fn try_compound_assignment(
     // we cannot emit `ptr *= val` / `ptr &= val` (invalid C). Keep the same
     // surface variable but force the arithmetic through a pointer-sized scalar.
     let var_is_ptr = ctx.pointer_decl_names.contains(var_name.as_str());
-    if var_is_ptr && let Some(op_str) = pointer_scalar_compound_op(*op) {
+    if var_is_ptr && rejects_pointer_operands(*op) {
         let ptr_ty = ctx
             .decl_type_text
             .get(var_name.as_str())
             .cloned()
             .unwrap_or_else(|| "void *".to_string());
-        let mut rhs_str = print_expr_with_ctx(rhs_expr, ctx);
-        if ctx.operand_prints_as_pointer(rhs_expr) || printed_operand_is_pointer_var(&rhs_str, ctx)
-        {
-            rhs_str = format!("(unsigned long long){rhs_str}");
-        }
-        return Some(format!(
-            "{var_name} = ({ptr_ty})((unsigned long long){var_name} {op_str} {rhs_str});"
-        ));
+        let binary = print_binary_ctx(*op, lhs_expr, rhs_expr, ty, None, 0, ctx);
+        return Some(format!("{var_name} = ({ptr_ty})({});", binary.printed.text));
     }
 
     // The compound form is `x = x op y` computed from `x` as declared, so it
@@ -1031,6 +1053,9 @@ pub(super) fn try_compound_assignment(
         return None;
     }
     let binary = print_binary_ctx(*op, lhs_expr, rhs_expr, ty, target_bits, 0, ctx);
+    if binary.in_bytes {
+        return None;
+    }
     if binary.lhs.scalar.is_some() && binary.lhs.text != print_literal_name(var_name) {
         return None;
     }
@@ -1064,12 +1089,13 @@ pub(super) fn try_compound_assignment(
     };
 
     let mut rhs_str = binary.rhs.text;
-    // The compound form hides an operand, but C still reads it: `x &= p` is
-    // `x & p`, and `x += p` is pointer plus pointer when x is one too.
+    // The compound form hides an operand, but C still reads it: `x += p` is
+    // pointer plus pointer when x is one too. An integer operator's operand
+    // is already an integer.
     if ctx.operand_prints_as_pointer(rhs_expr)
-        && (rejects_pointer_operands(*op)
-            || (matches!(op, HirBinaryOp::Add | HirBinaryOp::Sub)
-                && ctx.operand_prints_as_pointer(lhs_expr)))
+        && matches!(op, HirBinaryOp::Add | HirBinaryOp::Sub)
+        && ctx.operand_prints_as_pointer(lhs_expr)
+        && binary.lhs.pointer.is_some()
     {
         rhs_str = format!("(unsigned long long){rhs_str}");
     }
@@ -1079,15 +1105,45 @@ pub(super) fn try_compound_assignment(
 
 /// `expr` as the initial or assigned value of an object of `bits` bits: C
 /// converts it by its own type, which has to widen it as the IR does.
-pub(super) fn print_stored_expr(expr: &HirExpr, bits: Option<u32>, ctx: &PrintCtx<'_>) -> String {
+/// `integer`: C declares the object an integer.
+pub(super) fn print_stored_expr(
+    expr: &HirExpr,
+    bits: Option<u32>,
+    integer: bool,
+    ctx: &PrintCtx<'_>,
+) -> String {
+    let value = stored_value(expr, bits, integer, ctx);
+    match integer_address(&value).filter(|_| integer) {
+        Some(address) => address,
+        None => value.into_at(0),
+    }
+}
+
+fn stored_value(expr: &HirExpr, bits: Option<u32>, integer: bool, ctx: &PrintCtx<'_>) -> Printed {
+    let value = |demand| {
+        let printed = print_demanded(expr, demand, 0, ctx);
+        if integer {
+            integer_form(printed)
+        } else {
+            printed
+        }
+    };
     match bits {
         // Conversion to `_Bool` tests every bit of the value C has.
-        Some(1) => print_typed(expr, 0, ctx).for_value().into_at(0),
-        Some(bits) => print_demanded(expr, Some(bits), 0, ctx)
-            .for_target(bits)
-            .into_at(0),
-        None => print_typed(expr, 0, ctx).into_at(0),
+        Some(1) => value(None).for_value(),
+        Some(bits) => value(Some(bits)).for_target(bits),
+        None => value(None),
     }
+}
+
+/// Whether `value` was converted back to exactly the type `ty` prints as, so a
+/// cast to it would be the second.
+fn already_converted_to(value: &Printed, ty: &NirType) -> bool {
+    value.bytes.is_some()
+        && value
+            .pointer
+            .as_ref()
+            .is_some_and(|pointer| pointer.name == print_type(ty))
 }
 
 /// The bits an object read as `object` keeps of what is stored in it.
@@ -1108,33 +1164,58 @@ fn lvalue_bits(lhs: &HirLValue, ctx: &PrintCtx<'_>) -> Option<u32> {
 pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCtx<'_>) -> String {
     let bits = lvalue_bits(lhs, ctx);
     let HirLValue::Var(var_name) = lhs else {
-        return print_stored_expr(rhs, bits, ctx);
+        // `bits` is the store's own type. Only `*(T *)address` declares the
+        // target with it; a bare name is whatever it was declared.
+        let casts = matches!(lhs, HirLValue::Deref { ptr, ty }
+            if ctx.address_access_name(ptr, ty).is_none()
+                && !(ctx.simple_deref_target_matches_access(ptr, ty)
+                    && peel_simple_deref_target(ptr).is_some()));
+        return print_stored_expr(rhs, bits, casts && bits.is_some(), ctx);
     };
+    let integer = ctx.var_scalar(var_name).is_some();
     let Some(lhs_ty) = ctx.var_types.get(var_name.as_str()) else {
-        return print_stored_expr(rhs, bits, ctx);
+        return print_stored_expr(rhs, bits, integer, ctx);
     };
-    let rhs_str = ctx
-        .bit_preserving_read(rhs, lhs_ty)
-        .unwrap_or_else(|| print_stored_expr(rhs, bits, ctx));
+    let mut converted = false;
+    let mut address = false;
+    let rhs_str = ctx.bit_preserving_read(rhs, lhs_ty).unwrap_or_else(|| {
+        let value = stored_value(rhs, bits, integer, ctx);
+        converted = already_converted_to(&value, lhs_ty);
+        match integer_address(&value).filter(|_| integer) {
+            Some(text) => {
+                address = true;
+                text
+            }
+            None => value.into_at(0),
+        }
+    });
     match lhs_ty {
         NirType::Ptr(_) => {
-            if !ctx.expr_has_pointer_like_result(rhs) {
+            if !converted && !ctx.expr_has_pointer_like_result(rhs) {
                 format!("({})({rhs_str})", print_type(lhs_ty))
             } else if ctx.pointer_assignment_needs_decl_cast(var_name, rhs) {
-                if let Some(declaration) = ctx.decl_type_text.get(var_name.as_str()) {
-                    format!("({declaration})({rhs_str})")
-                } else {
-                    rhs_str
+                match ctx.decl_type_text.get(var_name.as_str()) {
+                    // A result converted back to the declared type needs no
+                    // second cast to it.
+                    Some(declaration) if !(converted && *declaration == print_type(lhs_ty)) => {
+                        format!("({declaration})({rhs_str})")
+                    }
+                    _ => rhs_str,
                 }
             } else {
                 rhs_str
             }
         }
-        NirType::Int { .. } if ctx.expr_has_pointer_like_result(rhs) => {
+        NirType::Int { .. } if !address && ctx.expr_has_pointer_like_result(rhs) => {
             format!("({})(unsigned long long)({rhs_str})", print_type(lhs_ty))
         }
         _ => rhs_str,
     }
+}
+
+/// Whether the signature declares an integer result.
+fn returns_integer(ctx: &PrintCtx<'_>) -> bool {
+    ctx.return_bits().is_some() && !ctx.return_text.contains('*')
 }
 
 /// `expr` as the signature returns it. DWARF may declare more bits than the
@@ -1142,18 +1223,23 @@ pub(super) fn print_assignment_rhs(lhs: &HirLValue, rhs: &HirExpr, ctx: &PrintCt
 /// or wider: a narrower one takes a cast that cuts the result) and everything
 /// `expr` is computed from fits it, a wider node only spells what that
 /// conversion truncates (an x86 `lea`), so no more than it keeps is computed.
-fn print_returned(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
+fn returned_value(expr: &HirExpr, ctx: &PrintCtx<'_>) -> Printed {
+    let integer = returns_integer(ctx);
     match ctx.return_bits() {
         Some(bits) if bits > 1 => {
             // A recovered type narrower than an operand is not one to cut by.
             let body = int_width(ctx.return_type).filter(|&body| {
                 (CInt::INT.bits..bits).contains(&body) && operands_fit(expr, body, ctx)
             });
-            print_demanded(expr, Some(body.unwrap_or(bits)), 0, ctx)
-                .for_target(bits)
-                .into_at(0)
+            let printed = print_demanded(expr, Some(body.unwrap_or(bits)), 0, ctx);
+            let printed = if integer {
+                integer_form(printed)
+            } else {
+                printed
+            };
+            printed.for_target(bits)
         }
-        bits => print_stored_expr(expr, bits, ctx),
+        bits => stored_value(expr, bits, integer, ctx),
     }
 }
 
@@ -1194,14 +1280,26 @@ fn operands_fit(expr: &HirExpr, bits: u32, ctx: &PrintCtx<'_>) -> bool {
 }
 
 pub(super) fn print_return_expr(expr: &HirExpr, ctx: &PrintCtx<'_>) -> String {
+    let mut converted = false;
+    let mut address = false;
     let expr_str = ctx
         .bit_preserving_read(expr, ctx.return_type)
-        .unwrap_or_else(|| print_returned(expr, ctx));
+        .unwrap_or_else(|| {
+            let value = returned_value(expr, ctx);
+            converted = already_converted_to(&value, ctx.return_type);
+            match integer_address(&value).filter(|_| returns_integer(ctx)) {
+                Some(text) => {
+                    address = true;
+                    text
+                }
+                None => value.into_at(0),
+            }
+        });
     match ctx.return_type {
-        NirType::Ptr(_) if !ctx.expr_has_pointer_like_result(expr) => {
+        NirType::Ptr(_) if !converted && !ctx.expr_has_pointer_like_result(expr) => {
             format!("({})({expr_str})", print_type(ctx.return_type))
         }
-        NirType::Int { .. } if ctx.expr_has_pointer_like_result(expr) => {
+        NirType::Int { .. } if !address && ctx.expr_has_pointer_like_result(expr) => {
             format!(
                 "({})(unsigned long long)({expr_str})",
                 print_type(ctx.return_type)

@@ -42,6 +42,95 @@ Supporting types/functions:
 - `build_cfg_blocks`
 - `is_terminal_control_flow`
 
+## Encoding
+
+`runtime::Encoder` writes one instruction's bytes from the same tables the decoder
+reads: a mnemonic, the operand syntax as the decoder prints it (`{}` where an
+`Operand` goes, or the operand written out) and an address. It returns only bytes
+the decoder prints back as the request or as a declared alias of it, and it has no
+per-ISA code.
+
+```rust
+let frontend = RuntimeSleighFrontend::new_for_language("RISCV:LE:64:default")?;
+let encoder = Encoder::new(&frontend)?;
+let request = InstructionRequest {
+    mnemonic: "addi",
+    syntax: "{}, {}, {}",
+    operands: &[
+        Operand::Register("a0".to_string()),
+        Operand::Register("a1".to_string()),
+        Operand::Immediate(16),
+    ],
+    accept_aliases: &[],
+};
+let bytes = encoder.encode(&request, 0x1000)?.bytes;
+```
+
+Operands are matched as the decoder prints them: case and a printed `^` tell
+instructions apart. Only the mnemonic is case-insensitive. A `{}` number is a
+value, compared modulo 2^64. A written number keeps its sign (`-0xd` can be a
+negation, which `0xfffffffffffffff3` is not); it may be read back in another
+form (`16` as `0x10`) when no bytes read back as it was written.
+
+The decoder often prints an instruction as a pseudo-instruction. Each `Alias` in
+`accept_aliases` declares one such spelling, with `{N}` for request operand `N`
+and the values the spelling leaves out:
+
+```rust
+// `addi a0, a1, 0` prints as `mv a0,a1`.
+let mv = Alias {
+    mnemonic: "mv",
+    syntax: "{0}, {1}",
+    requires: &[(2, Required::Immediate(0))],
+};
+```
+
+An alias stands for a request only when every operand is shown or required, so a
+value cannot be lost unseen. When the decoder prints the request itself but picks
+other constructors than the ones written, those bytes are returned only if no
+others are. `runtime::reads_as` answers the same question for a decoded
+instruction.
+
+Limits:
+
+- `Encoded::unspecified` marks the bits that neither the tables nor the request
+  decided. They are zero; some hardware wants ones there (AArch64 `ldar`).
+- Only the language's default context is encoded, so a mode selected by context,
+  such as Thumb, is out of reach, as are prefixes that consume bytes.
+- A declared alias is trusted to mean the same as the request.
+- The search is bounded, so a form can be missed, or found longer than it has
+  to be.
+
+`cargo run -p fission-sleigh --profile quick-release --example encode_sweep`
+reports, for each language, how much of the decoder's output encodes back, and
+counts any bytes that read as something else.
+
+### Instruction templates
+
+A search takes tens of microseconds per instruction, too slow for a compiler to
+run for every one. For 4-byte instructions, `instruction_form` finds once what
+the search would find, as a *template*: a fixed word and, for each operand,
+where its value goes.
+
+- A `Form` is one way to write an instruction: mnemonic, syntax, accepted
+  aliases, and a `Domain` for each operand (register names, integer ranges, or
+  address displacements from a `Base`).
+- `Generator::derive` builds a form's `InstructionTemplate` from the encoder's
+  bytes. It fails on a bit the tables leave undecided, on operands that
+  interact and on a value no rule explains. `render_table` writes templates as
+  Rust source under a `TableHeader` naming the spec digest and context.
+- `InstructionTemplate::encode` is the only code that places operands, and it
+  refuses a value outside the operand's domain.
+- `Prover` decodes what a template makes: `check_shard` every word, in parts,
+  and `check_addresses` the edges of an address form across the address space.
+  A word must be one 4-byte instruction that reads as the request, through the
+  constructors of its kind, and the encoder writes the same bytes for one
+  representative of each kind.
+
+`fission-compiler` declares the forms of its targets and runs generation and the
+proof (`src/backend/native/template_gates.rs` there). This crate names no ISA or
+instruction.
+
 ## Current structure
 
 ```text

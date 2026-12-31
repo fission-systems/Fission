@@ -59,6 +59,7 @@ jobs:
       run_native_diff: ${{ steps.filter.outputs.run_native_diff }}
       run_decode_diff: ${{ steps.filter.outputs.run_decode_diff }}
       run_qemu_diff: ${{ steps.filter.outputs.run_qemu_diff }}
+      run_template_proof: ${{ steps.filter.outputs.run_template_proof }}
       run_loader_fixtures: ${{ steps.filter.outputs.run_loader_fixtures }}
       run_decomp_corpus: ${{ steps.filter.outputs.run_decomp_corpus }}
       run_verify_gate: ${{ steps.filter.outputs.run_verify_gate }}
@@ -630,6 +631,61 @@ jobs:
     with:
       suite: qemu-diff
 
+  # Every word the native backend's instruction templates can make is decoded
+  # and read back (docs/proposals/2026-12-29-fission-compiler-comp08.md). Runs
+  # when the tables, the SLEIGH decoder or specs, the spec compiler or this job
+  # can have changed. Built with quick-release: the default test profile keeps
+  # debug assertions, and the proof decodes some 289 million words.
+  template-proof:
+    name: Instruction template proof (${{ matrix.partition }}/2)
+    needs: [changes]
+    if: needs.changes.outputs.run_template_proof == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: decode-diff
+          save-if: false
+      - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
+        with:
+          tool: nextest
+      - name: Install llvm-mc 18.1.3
+        if: matrix.partition == 1
+        id: oracles
+        uses: ./.github/actions/setup-decode-oracles
+      - name: The tables are what generation writes
+        if: matrix.partition == 1
+        run: |
+          cargo nextest run --locked --no-tests=fail -p fission-compiler --cargo-profile quick-release --run-ignored only \
+            -E 'test(=backend::native::template_gates::the_tables_are_what_generation_produces)'
+      - name: Prove every word
+        env:
+          PARTITION: ${{ matrix.partition }}
+        run: |
+          cargo nextest run --locked --no-tests=fail -p fission-compiler --cargo-profile quick-release --run-ignored only \
+            -E 'test(proof_shard_)' --test-threads 4 --partition "count:${PARTITION}/2"
+      - name: A second assembler agrees
+        if: matrix.partition == 1
+        env:
+          FISSION_LLVM_MC: ${{ steps.oracles.outputs.llvm-mc }}
+        run: |
+          cargo nextest run --locked --no-tests=fail -p fission-compiler --cargo-profile quick-release --run-ignored only \
+            -E 'test(=backend::native::template_gates::the_second_assembler_agrees)'
+
   # One Linux `fission_cli` per run for every job that only runs it: the
   # fixture smokes and the verify gate used to compile the same release CLI
   # in each job (5.5 min median each, thin LTO). quick-release is release
@@ -921,6 +977,7 @@ jobs:
         native-diff,
         decode-diff,
         qemu-diff,
+        template-proof,
         release-cli,
         loader-fixtures,
         loader-fixtures-macos,
@@ -993,6 +1050,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_native_diff }}" "native-diff" "${{ needs.native-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_decode_diff }}" "decode-diff" "${{ needs.decode-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_qemu_diff }}" "qemu-diff" "${{ needs.qemu-diff.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_template_proof }}" "template-proof" "${{ needs.template-proof.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures" "${{ needs.loader-fixtures.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures-macos" "${{ needs.loader-fixtures-macos.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_decomp_corpus }}" "decomp-corpus" "${{ needs.decomp-corpus.result }}" || FAILED=1

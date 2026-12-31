@@ -382,7 +382,9 @@ impl<'a> PreviewBuilder<'a> {
         if diag {
             Self::report_large_statements(block_idx, &lowered);
         }
+        let from = body.len();
         body.extend(lowered);
+        self.apply_supervisor_call_plan(block_idx, from, &mut body);
         body.extend(self.composed_exit_stmts(block_idx));
         self.append_ssa_edge_copies(block_idx, &mut body)?;
         self.append_split_join_copies(block_idx, &mut body);
@@ -1388,8 +1390,9 @@ impl<'a> PreviewBuilder<'a> {
                 lhs: PreHirLValue::Var(name.clone()),
                 rhs,
             };
-            let mut pieces =
-                self.ssa_definition_piece_stmts(self.lowering_block_index(block), op_idx, &name);
+            let block_idx = self.lowering_block_index(block);
+            let mut pieces = self.ssa_definition_piece_stmts(block_idx, op_idx, &name);
+            pieces.extend(self.call_argument_merge_copy(block_idx, op_idx, output, &name));
             return Ok(Some(if pieces.is_empty() {
                 assignment
             } else {

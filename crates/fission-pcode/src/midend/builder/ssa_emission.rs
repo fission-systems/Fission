@@ -823,7 +823,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         self.ssa_emission.zero_values = self.ssa_zero_values();
         self.prepare_ssa_entry_values();
-        self.terminator_cache.clear();
+        self.clear_terminator_cache();
         if !self.prepare_ssa_conditional_copies() {
             discard!();
         }

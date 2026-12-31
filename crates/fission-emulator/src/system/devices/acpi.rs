@@ -135,6 +135,12 @@ pub fn install_acpi_tables(
     madt.extend_from_slice(&0u32.to_le_bytes()); // GSI base 0
     // Type 2: Interrupt Source Override (IRQ0 -> GSI2).
     madt.extend_from_slice(&[2, 10, 0, 0, 2, 0, 0, 0, 0, 0]);
+    if madt.len() > (mcfg_addr - madt_addr) as usize {
+        return Err(BusError::InvalidRange {
+            start: madt_addr,
+            len: madt.len() as u64,
+        });
+    }
     write_header(&mut madt, b"APIC", 3, b"FISSAPIC");
     finalize_table(&mut madt);
 
@@ -338,5 +344,18 @@ mod tests {
         assert!(pm.poweroff_requested());
         pm.pio_write(ACPI_RESET_PORT, 1, 0x06);
         assert!(pm.reset_requested());
+    }
+
+    #[test]
+    fn install_acpi_tables_rejects_madt_overflowing_into_mcfg() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x20_0000).unwrap();
+        // 24 CPUs -> 44 + 24*8 + 12 + 10 = 258 bytes > 256-byte MADT window.
+        assert!(matches!(
+            install_acpi_tables(&mut bus, 0xE0000, 24),
+            Err(BusError::InvalidRange { .. })
+        ));
+        // 23 CPUs -> 250 bytes <= 256-byte window, succeeds cleanly.
+        assert!(install_acpi_tables(&mut bus, 0xE0000, 23).is_ok());
     }
 }

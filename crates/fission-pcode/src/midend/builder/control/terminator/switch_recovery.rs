@@ -42,6 +42,36 @@ impl<'a> PreviewBuilder<'a> {
         targets.contains(&fallthrough).then_some(fallthrough)
     }
 
+    /// The terminator of `idx`, for a guard probe that reads conditionals only.
+    ///
+    /// Only a block that ends in a conditional branch lowers to a `Cond`. Any
+    /// other block is still lowered the first time, because lowering it records
+    /// bindings and type evidence that the output reflects, but not again: a
+    /// dispatch probes its own predecessors in turn and its result is not
+    /// always cached, so a chain of dispatches was lowered a number of times
+    /// exponential in its length.
+    fn lower_guard_terminator(&mut self, idx: usize) -> Option<LoweredTerminator> {
+        if !self.terminator_cache.contains_key(&idx)
+            && !self.ends_in_conditional_branch(idx)
+            && !self.dispatch.lowered_guards.insert(idx)
+        {
+            return None;
+        }
+        self.lower_block_terminator(idx).ok()
+    }
+
+    fn ends_in_conditional_branch(&self, idx: usize) -> bool {
+        let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(idx)) else {
+            return false;
+        };
+        self.block_terminator_index(block)
+            .and_then(|term| block.ops.get(term))
+            .is_some_and(|op| {
+                matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                    && op.inputs.len() >= 2
+            })
+    }
+
     /// The one block every guarding conditional sends the selector to
     /// instead of the dispatch block `idx`, if there is exactly one.
     ///
@@ -72,7 +102,7 @@ impl<'a> PreviewBuilder<'a> {
                 true_target,
                 false_target,
                 ..
-            } = self.lower_block_terminator(pred_idx).ok()?
+            } = self.lower_guard_terminator(pred_idx)?
             else {
                 return None;
             };
@@ -1809,7 +1839,7 @@ impl<'a> PreviewBuilder<'a> {
                 true_target,
                 false_target,
                 ..
-            } = self.lower_block_terminator(pred_idx).ok()?
+            } = self.lower_guard_terminator(pred_idx)?
             else {
                 return None;
             };

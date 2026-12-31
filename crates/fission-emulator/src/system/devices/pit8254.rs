@@ -158,6 +158,7 @@ pub struct Pit8254 {
     cycles_per_tick: u64,
     pending_irqs: Vec<IrqEvent>,
     irq0_pulses: u64,
+    irq0_asserted: bool,
 }
 
 impl Default for Pit8254 {
@@ -179,6 +180,17 @@ impl Pit8254 {
             cycles_per_tick: 1000,
             pending_irqs: Vec::new(),
             irq0_pulses: 0,
+            irq0_asserted: false,
+        }
+    }
+
+    fn release_irq0_pulse(&mut self) {
+        if self.irq0_asserted {
+            self.irq0_asserted = false;
+            self.pending_irqs.push(IrqEvent {
+                line: 0,
+                asserted: false,
+            });
         }
     }
 
@@ -260,15 +272,19 @@ impl IoDevice for Pit8254 {
         self.cycle_acc = self.cycle_acc.saturating_add(cycles);
         let ticks = self.cycle_acc / self.cycles_per_tick;
         if ticks == 0 {
+            self.release_irq0_pulse();
             return;
         }
         self.cycle_acc %= self.cycles_per_tick;
         if self.channels[0].advance(ticks) {
             self.irq0_pulses = self.irq0_pulses.saturating_add(1);
+            self.irq0_asserted = true;
             self.pending_irqs.push(IrqEvent {
                 line: 0,
                 asserted: true,
             });
+        } else {
+            self.release_irq0_pulse();
         }
         let _ = self.channels[1].advance(ticks);
         if (self.port_61 & 1) != 0 {
@@ -284,6 +300,7 @@ impl IoDevice for Pit8254 {
         ];
         self.port_61 = 0;
         self.cycle_acc = 0;
+        self.irq0_asserted = false;
         self.pending_irqs.clear();
     }
 
@@ -343,5 +360,41 @@ mod tests {
         assert_eq!(pit.pio_read(PORT_61, 1) & 0x20, 0);
         pit.tick(25);
         assert_eq!(pit.pio_read(PORT_61, 1) & 0x20, 0x20);
+    }
+
+    #[test]
+    fn pit_mode2_emits_falling_edge_so_ioapic_delivers_multiple_ticks() {
+        use crate::system::devices::ioapic::IOAPIC_DEFAULT_BASE;
+        use crate::system::devices::lapic::{LAPIC_DEFAULT_BASE, LocalApic};
+        use crate::system::machine::PcMachine;
+
+        let mut m = PcMachine::new(0x40_0000).unwrap();
+        m.bus
+            .device_mut::<Pit8254>(m.pit)
+            .unwrap()
+            .set_cycles_per_tick(1);
+        // Channel 0, lo/hi, mode 2, reload = 10 ticks.
+        m.bus.write_pio(PIT_CMD, 1, 0x34);
+        m.bus.write_pio(PIT_CH0, 1, 10);
+        m.bus.write_pio(PIT_CH0, 1, 0);
+        // Enable LAPIC and unmask IOAPIC GSI2 (IRQ0 ISO) as edge-triggered vector 0x32.
+        m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0F0, 0x1FF);
+        m.bus.write_phys_u32(IOAPIC_DEFAULT_BASE, 0x14);
+        m.bus.write_phys_u32(IOAPIC_DEFAULT_BASE + 0x10, 0x32);
+
+        let mut delivered = 0u32;
+        for _ in 0..35 {
+            m.tick_and_route(1);
+            if m.bus
+                .device_mut::<LocalApic>(m.lapic)
+                .unwrap()
+                .ack_next_vector()
+                == Some(0x32)
+            {
+                delivered += 1;
+                m.bus.write_phys_u32(LAPIC_DEFAULT_BASE + 0x0B0, 0); // EOI
+            }
+        }
+        assert_eq!(delivered, 3);
     }
 }

@@ -1656,7 +1656,7 @@ impl Emulator {
 
         // The in-process emulator has no guest handler for this exception.
         // Stop before the lifted indirect branch consumes a userop result.
-        if userop_name == "invalidInstructionException" {
+        if userop_name == "invalidInstructionException" && self.state.system_ram.is_none() {
             return Err(GuestTrap::InvalidInstruction {
                 pc: self.current_instruction_pc(),
             }

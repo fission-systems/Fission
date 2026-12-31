@@ -107,7 +107,7 @@ pub(super) struct CompiledDecisionProbeEvaluator<'a, 'b> {
 }
 
 impl<'a, 'b> CompiledDecisionProbeEvaluator<'a, 'b> {
-    fn new(ctx: &'a CompiledInstructionContext<'b>) -> Self {
+    pub(super) fn new(ctx: &'a CompiledInstructionContext<'b>) -> Self {
         Self { ctx }
     }
 }

@@ -449,6 +449,35 @@ GNU binutils (`objdump -b binary -D`).
   `FISSION_LLVM_MC=... FISSION_OBJDUMP=... cargo nextest run -p fission-sleigh --test integration --run-ignored only -E 'test(=decode_differential::decoders_agree)' --no-capture`
   (objdump must be a multi-target build).
 
+## Instruction template proof (native backend)
+
+The native backend of `fission-compiler` writes each instruction from a
+generated template: a fixed word and, for each operand, where its value goes
+([design](proposals/2026-12-29-fission-compiler-comp08.md)). The
+`template-proof` job proves that what a template can write is what SLEIGH
+reads back.
+
+- **What.** Every word of every form of both targets is decoded and must be
+  one 4-byte instruction, read as the requested text through the constructors
+  of its kind, with its addresses measured from the declared bases; address
+  forms are also written across the address space. `llvm-mc` must assemble the
+  decoded text of a fixed set of tuples to the same word, and the checked-in
+  tables must be what generation writes.
+- **Where.** On pull requests and merge candidates that touch
+  `crates/fission-sleigh/`, `crates/fission-slacomp/`,
+  `crates/fission-compiler/src/backend/native/`, the oracle action,
+  `.config/nextest.toml` or `ci.yml`, on `ubuntu-24.04`, the proof's 33 parts
+  split over two runners. `llvm-mc` is the pinned 18.1.3.
+- **Quick check.** `the_tables_match_their_declarations` runs with the crate's
+  ordinary tests: the tables are of the current spec, and the edges of every
+  operand of the current forms encode and read back. It does not compare a
+  template's domains with its form's, so a domain narrowed without
+  regeneration is caught by the proof job only.
+- **Locally** (the proof takes minutes of every core):
+  `cargo nextest run -p fission-compiler --cargo-profile quick-release --run-ignored only -E 'test(proof_shard_)'`.
+  After a spec or form change, rewrite the tables with
+  `UPDATE_TEMPLATES=1 cargo nextest run -p fission-compiler --cargo-profile quick-release --run-ignored only the_tables_are_what_generation_produces`.
+
 ## QEMU differential (lift and interpreter on ISAs no runner executes)
 
 The native differential needs a CPU of the ISA, and the runners have two. The

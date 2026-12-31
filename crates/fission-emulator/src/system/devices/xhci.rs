@@ -32,6 +32,7 @@ const USBSTS_HCH: u32 = 1 << 0;
 const USBSTS_EINT: u32 = 1 << 3;
 
 const TRB_NORMAL: u32 = 1;
+const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
 const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
@@ -53,6 +54,19 @@ const IMAN_IE: u32 = 1 << 1;
 
 const MAX_PORTS: usize = 4;
 const MAX_SLOTS: usize = 16;
+
+fn follow_link_trb(bus: &mut SystemBus, ptr: u64, control: u32, cycle: u32) -> Option<(u64, u32)> {
+    let next = bus.read_phys_u64(ptr) & !0x0F;
+    if next == 0 {
+        return None;
+    }
+    let next_cycle = if (control & (1 << 1)) != 0 {
+        cycle ^ 1
+    } else {
+        cycle
+    };
+    Some((next, next_cycle))
+}
 
 /// Cleanroom xHCI 1.1 controller supporting capability discovery, port reset,
 /// Command Ring TRBs (`No-Op`, `Enable Slot`, `Disable Slot`, `Address Device`),
@@ -133,10 +147,27 @@ impl XhciController {
         self.hid_pending = false;
         let mut ptr = self.hid_ring;
         let mut delivered = 0usize;
+        let mut link_hops = 0u32;
 
         while let Some(report) = self.hid_reports.front().copied() {
             let control = bus.read_phys_u32(ptr + 12);
-            if (control & 1) != self.hid_cycle || ((control >> 10) & 0x3F) != TRB_NORMAL {
+            if (control & 1) != self.hid_cycle {
+                break;
+            }
+            let trb_type = (control >> 10) & 0x3F;
+            if trb_type == TRB_LINK {
+                let Some((next, next_cycle)) = (link_hops < 16)
+                    .then(|| follow_link_trb(bus, ptr, control, self.hid_cycle))
+                    .flatten()
+                else {
+                    break;
+                };
+                ptr = next;
+                self.hid_cycle = next_cycle;
+                link_hops += 1;
+                continue;
+            }
+            if trb_type != TRB_NORMAL {
                 break;
             }
             let buf_gpa = bus.read_phys_u64(ptr);
@@ -247,16 +278,13 @@ impl XhciController {
                 break;
             }
             let trb_type = (control >> 10) & 0x3F;
-            if trb_type == 6 {
+            if trb_type == TRB_LINK {
                 // TRB_LINK: follow ring segment pointer and toggle cycle if TC (bit 1) set.
-                let next = bus.read_phys_u64(ptr) & !0x0F;
-                if next == 0 {
+                let Some((next, next_cycle)) = follow_link_trb(bus, ptr, control, cycle) else {
                     break;
-                }
+                };
                 ptr = next;
-                if (control & (1 << 1)) != 0 {
-                    cycle ^= 1;
-                }
+                cycle = next_cycle;
                 continue;
             }
             let slot_in = ((control >> 24) & 0xFF) as usize;
@@ -417,7 +445,7 @@ impl IoDevice for XhciController {
         } else {
             let aligned = offset & !3;
             let shift = (offset & 3) * 8;
-            u64::from(self.read_reg32(aligned) >> shift)
+            u64::from(self.read_reg32(aligned) >> shift) & crate::system::bus::width_mask(size)
         }
     }
 
@@ -454,8 +482,10 @@ mod tests {
         bus.map_ram(0, 0x10_0000).unwrap();
         let mut xhci = XhciController::new(14);
 
-        // Capability header: CAPLENGTH=0x20, HCIVERSION=0x0110.
+        // Capability header: CAPLENGTH=0x20 (1B), HCIVERSION=0x0110 (2B).
         assert_eq!(xhci.mmio_read(0x00, 4), 0x0110_0020);
+        assert_eq!(xhci.mmio_read(0x00, 1), 0x20);
+        assert_eq!(xhci.mmio_read(0x02, 2), 0x0110);
         // Reset port 0 -> enables port and sets PRC.
         xhci.mmio_write(OP_PORTSC_BASE, 4, 1 << 4);
         let p0 = xhci.mmio_read(OP_PORTSC_BASE, 4) as u32;
@@ -585,5 +615,45 @@ mod tests {
         xhci.mmio_write(DB_HOST, 4, 0);
         assert_eq!(xhci.process_command_ring(&mut bus), 1);
         assert!(xhci.slot_enabled(2));
+    }
+
+    #[test]
+    fn xhci_hid_transfer_ring_follows_trb_link_and_toggles_cycle() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_0000).unwrap();
+        let mut xhci = XhciController::new(14);
+        let ring = 0x2000u64;
+        let buf_a = 0x3000u64;
+        let buf_b = 0x3100u64;
+
+        // TRB[0]: Normal (8 bytes, cycle=1) -> buf_a
+        bus.write_phys_u64(ring, buf_a);
+        bus.write_phys_u32(ring + 8, 8);
+        bus.write_phys_u32(ring + 12, (TRB_NORMAL << 10) | 1);
+        // TRB[1]: Link -> ring, Toggle Cycle (bit 1)=1, cycle=1
+        bus.write_phys_u64(ring + 16, ring);
+        bus.write_phys_u32(ring + 16 + 12, (TRB_LINK << 10) | (1 << 1) | 1);
+
+        xhci.attach_hid_transfer_ring(ring, 1);
+        xhci.mmio_write(OP_USBCMD, 4, u64::from(USBCMD_RUN));
+        let r1 = [0x02, 0, 0x04, 0, 0, 0, 0, 0];
+        xhci.push_hid_key_report(r1);
+        xhci.mmio_write(DB_SLOT1, 4, 0);
+        assert_eq!(xhci.process_hid_transfers(&mut bus), 1);
+        let mut out_a = [0u8; 8];
+        bus.read_phys_bytes(buf_a, &mut out_a).unwrap();
+        assert_eq!(out_a, r1);
+
+        // Reuse TRB[0] with flipped cycle=0 -> buf_b; link TRB must advance and toggle cycle!
+        bus.write_phys_u64(ring, buf_b);
+        bus.write_phys_u32(ring + 8, 8);
+        bus.write_phys_u32(ring + 12, TRB_NORMAL << 10);
+        let r2 = [0x00, 0, 0x05, 0, 0, 0, 0, 0];
+        xhci.push_hid_key_report(r2);
+        xhci.mmio_write(DB_SLOT1, 4, 0);
+        assert_eq!(xhci.process_hid_transfers(&mut bus), 1);
+        let mut out_b = [0u8; 8];
+        bus.read_phys_bytes(buf_b, &mut out_b).unwrap();
+        assert_eq!(out_b, r2);
     }
 }

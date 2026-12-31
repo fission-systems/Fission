@@ -72,6 +72,32 @@ pub fn global_storage_names() -> FileScopeStorageNames {
     })
 }
 
+/// The globals among `names` whose size in bytes the symbol table gives, each
+/// with that size. A name several symbols of different sizes carry is left
+/// out. Empty when no context is installed.
+pub(crate) fn sized_globals<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, u64)> {
+    GLOBAL_SYMBOL_CONTEXT.with(|slot| {
+        let slot = slot.borrow();
+        let Some(context) = slot.as_ref() else {
+            return Vec::new();
+        };
+        let symbols = fission_midend_core::ir::GlobalNameIndex::of(&context.names);
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let mut sizes = symbols
+                    .addresses(name)
+                    .iter()
+                    .map(|address| context.sizes.get(address).copied());
+                let size = sizes.next()??;
+                sizes
+                    .all(|other| other == Some(size))
+                    .then_some((name, size))
+            })
+            .collect()
+    })
+}
+
 /// The names in `stmts` that denote file-scope storage, which a condition fact
 /// may not outlive a call or a store for. Empty unless the installed context
 /// sets [`NormalizeContext::calls_change_storage`].
