@@ -381,13 +381,13 @@ pub fn install_uefi_dispatch_env(
 
     let gop_protocol = gop.install(bus, gop_base)?;
 
-    // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL (Reset +0x00, OutputString +0x08, TestString +0x10, ClearScreen +0x30).
+    // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL (UEFI 2.70 §12.4: function slots +0x00..=+0x40).
     let mut co = [0u8; 80];
     let noop = UefiServiceId::ConOutNoopSuccess.trap_addr().to_le_bytes();
-    co[0x00..0x08].copy_from_slice(&noop);
+    for off in [0x00usize, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40] {
+        co[off..off + 8].copy_from_slice(&noop);
+    }
     co[0x08..0x10].copy_from_slice(&UefiServiceId::ConOutOutputString.trap_addr().to_le_bytes());
-    co[0x10..0x18].copy_from_slice(&noop);
-    co[0x30..0x38].copy_from_slice(&noop);
     bus.load_phys_bytes(con_out, &co)?;
 
     // EFI_SIMPLE_TEXT_INPUT_PROTOCOL (Reset +0x00, ReadKeyStroke +0x08).
@@ -1132,8 +1132,8 @@ pub fn dispatch_uefi_call(
     }
 }
 
-/// Install `EFI_BLOCK_IO_PROTOCOL` (48B) and `EFI_BLOCK_IO_MEDIA` (24B) backed by
-/// the mounted ESP disk image. Must be called after `install_simple_fs_protocol`.
+/// Install `EFI_BLOCK_IO_PROTOCOL` (48B) and `EFI_BLOCK_IO_MEDIA` (32B, UEFI 2.70 §13.9)
+/// backed by the mounted ESP disk image. Must be called after `install_simple_fs_protocol`.
 pub fn install_block_io_protocol(
     fw: &mut UefiFirmware,
     bus: &mut SystemBus,
@@ -1141,11 +1141,13 @@ pub fn install_block_io_protocol(
     media_addr: u64,
 ) -> Result<(), BusError> {
     let sectors = fw.block_sector_count().unwrap_or(0);
-    let mut media = [0u8; 24];
-    media[0..4].copy_from_slice(&1u32.to_le_bytes()); // MediaId = 1
-    media[5] = 1; // MediaPresent = true
-    media[12..16].copy_from_slice(&512u32.to_le_bytes()); // BlockSize
-    media[16..24].copy_from_slice(&sectors.saturating_sub(1).to_le_bytes()); // LastBlock
+    // EFI_BLOCK_IO_MEDIA: MediaId(+0x00), MediaPresent(+0x05), BlockSize(+0x0C),
+    // IoAlign(+0x10), pad(+0x14), LastBlock(+0x18).
+    let mut media = [0u8; 32];
+    media[0x00..0x04].copy_from_slice(&1u32.to_le_bytes()); // MediaId = 1
+    media[0x05] = 1; // MediaPresent = true
+    media[0x0C..0x10].copy_from_slice(&512u32.to_le_bytes()); // BlockSize
+    media[0x18..0x20].copy_from_slice(&sectors.saturating_sub(1).to_le_bytes()); // LastBlock
     bus.load_phys_bytes(media_addr, &media)?;
 
     let mut bio = [0u8; 48];
@@ -1165,12 +1167,18 @@ pub fn install_block_io_protocol(
 
 fn write_file_protocol_table(bus: &mut SystemBus, addr: u64) -> Result<(), BusError> {
     let mut fp = [0u8; 0x80];
+    let unsup = UefiServiceId::BsUnsupported.trap_addr().to_le_bytes();
     fp[0x00..0x08].copy_from_slice(&0x0001_0000u64.to_le_bytes()); // EFI_FILE_PROTOCOL_REVISION
     fp[0x08..0x10].copy_from_slice(&UefiServiceId::FileOpen.trap_addr().to_le_bytes());
     fp[0x10..0x18].copy_from_slice(&UefiServiceId::FileClose.trap_addr().to_le_bytes());
+    fp[0x18..0x20].copy_from_slice(&unsup); // Delete
     fp[0x20..0x28].copy_from_slice(&UefiServiceId::FileRead.trap_addr().to_le_bytes());
+    fp[0x28..0x30].copy_from_slice(&unsup); // Write
     fp[0x30..0x38].copy_from_slice(&UefiServiceId::FileGetPosition.trap_addr().to_le_bytes());
     fp[0x38..0x40].copy_from_slice(&UefiServiceId::FileSetPosition.trap_addr().to_le_bytes());
+    fp[0x40..0x48].copy_from_slice(&unsup); // GetInfo
+    fp[0x48..0x50].copy_from_slice(&unsup); // SetInfo
+    fp[0x50..0x58].copy_from_slice(&unsup); // Flush
     bus.load_phys_bytes(addr, &fp)
 }
 
@@ -2016,6 +2024,29 @@ mod tests {
             EFI_SUCCESS
         );
         let bio = bus.read_phys_u64(0x12_1420);
+        // Verify EFI_BLOCK_IO_MEDIA offsets per UEFI 2.70 §13.9 (IoAlign at +0x10, LastBlock at +0x18).
+        let media = bus.read_phys_u64(bio + 0x08);
+        assert_eq!(bus.read_phys_u32(media + 0x0C), 512);
+        assert_eq!(bus.read_phys_u32(media + 0x10), 0);
+        assert_eq!(
+            bus.read_phys_u64(media + 0x18),
+            fw.block_sector_count().unwrap() - 1
+        );
+        // Verify EFI_FILE_PROTOCOL Delete/Write/GetInfo/SetInfo/Flush and ConOut slots are non-null.
+        for off in [0x18u64, 0x28, 0x40, 0x48, 0x50] {
+            assert_eq!(
+                UefiServiceId::from_trap_addr(bus.read_phys_u64(0x12_0100 + off)),
+                Some(UefiServiceId::BsUnsupported),
+                "FileProtocol slot 0x{off:X}"
+            );
+        }
+        for off in [0x00u64, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40] {
+            assert_eq!(
+                UefiServiceId::from_trap_addr(bus.read_phys_u64(env.con_out + off)),
+                Some(UefiServiceId::ConOutNoopSuccess),
+                "ConOut slot 0x{off:X}"
+            );
+        }
         let write_fn = bus.read_phys_u64(bio + 0x20);
         let read_blocks_fn = bus.read_phys_u64(bio + 0x18);
         let flush_fn = bus.read_phys_u64(bio + 0x28);
