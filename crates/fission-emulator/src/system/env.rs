@@ -98,6 +98,18 @@ fn write_cpuid_regs(emu: &mut Emulator, res: crate::system::x86::CpuidResult) {
     }
 }
 
+fn write_rdtscp_regs(emu: &mut Emulator, tsc: u64, tsc_aux: u64) {
+    for (r64, r32, val) in [
+        ("RAX", "EAX", tsc & 0xFFFF_FFFF),
+        ("RDX", "EDX", tsc >> 32),
+        ("RCX", "ECX", tsc_aux & 0xFFFF_FFFF),
+    ] {
+        if emu.write_register_u64(r64, val).is_err() {
+            let _ = emu.write_register_u64(r32, val);
+        }
+    }
+}
+
 fn encode_descriptor_table(
     dt: crate::system::x86::DescriptorTableReg,
     is_64: bool,
@@ -530,10 +542,11 @@ impl OsEnvironment for SystemEnv {
             }
             "rdtscp" => {
                 emu.tsc_reads = emu.tsc_reads.wrapping_add(1);
-                emu.callother_result = emu
+                let tsc = emu
                     .inst_count
                     .saturating_mul(4)
                     .saturating_add(emu.tsc_reads);
+                emu.callother_result = tsc;
                 let tsc_aux = self
                     .machine
                     .lock()
@@ -541,7 +554,7 @@ impl OsEnvironment for SystemEnv {
                     .cpu
                     .msrs
                     .tsc_aux;
-                let _ = emu.write_register_u64("ECX", tsc_aux & 0xFFFF_FFFF);
+                write_rdtscp_regs(emu, tsc, tsc_aux);
                 Ok(HleResult::Continue)
             }
             name if name.starts_with("cpuid") => {
@@ -1346,5 +1359,35 @@ mod tests {
         let m = shared.lock().unwrap();
         assert_eq!(m.cpu.fs.base, 0x1122_3344_5566_7788);
         assert_eq!(m.cpu.gs.base, 0x8877_6655_4433_2211);
+    }
+
+    #[test]
+    fn x64_rdtscp_writes_zero_extended_rax_rdx_and_rcx() {
+        // Program IA32_TSC_AUX = 0x1234, poison upper 32 bits of RAX/RDX/RCX,
+        // and execute two RDTSCP instructions (0F 01 F9).
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0xB9, 0x03, 0x01, 0x00, 0xC0, // mov ecx, IA32_TSC_AUX (0xC000_0103)
+            0xB8, 0x34, 0x12, 0x00, 0x00, // mov eax, 0x1234
+            0x31, 0xD2,                   // xor edx, edx
+            0x0F, 0x30,                   // wrmsr
+            0x48, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // mov rax, -1
+            0x48, 0xBA, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // mov rdx, -1
+            0x48, 0xB9, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // mov rcx, -1
+            0x0F, 0x01, 0xF9,             // rdtscp
+            0x49, 0x89, 0xC0,             // mov r8, rax
+            0x0F, 0x01, 0xF9,             // rdtscp
+        ];
+        let (mut emu, _shared) = run_x64_kernel_snippet(code);
+        let t1 = emu.read_register_u64("R8").unwrap();
+        let t2 = emu.read_register_u64("RAX").unwrap();
+        let hi = emu.read_register_u64("RDX").unwrap();
+        let aux = emu.read_register_u64("RCX").unwrap();
+        assert_ne!(t1, u64::MAX, "RDTSCP must write EAX/RAX");
+        assert!(t2 > t1, "RDTSCP must advance: t1={t1}, t2={t2}");
+        assert_eq!(t1 >> 32, 0, "RDTSCP must zero RAX[63:32]");
+        assert_eq!(t2 >> 32, 0, "RDTSCP must zero RAX[63:32]");
+        assert_eq!(hi, 0, "RDTSCP must zero EDX/RDX");
+        assert_eq!(aux, 0x1234, "RDTSCP must write zero-extended IA32_TSC_AUX");
     }
 }
