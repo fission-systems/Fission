@@ -81,6 +81,8 @@ pub enum UefiServiceId {
     GopBlt = 55,
     BsLocateDevicePath = 56,
     BsExit = 57,
+    BsInstallConfigurationTable = 58,
+    ConOutQueryMode = 59,
 }
 
 impl UefiServiceId {
@@ -151,6 +153,8 @@ impl UefiServiceId {
             55 => Some(Self::GopBlt),
             56 => Some(Self::BsLocateDevicePath),
             57 => Some(Self::BsExit),
+            58 => Some(Self::BsInstallConfigurationTable),
+            59 => Some(Self::ConOutQueryMode),
             _ => None,
         }
     }
@@ -411,6 +415,7 @@ pub fn install_uefi_dispatch_env(
         co[off..off + 8].copy_from_slice(&noop);
     }
     co[0x08..0x10].copy_from_slice(&UefiServiceId::ConOutOutputString.trap_addr().to_le_bytes());
+    co[0x18..0x20].copy_from_slice(&UefiServiceId::ConOutQueryMode.trap_addr().to_le_bytes());
     co[0x48..0x50].copy_from_slice(&con_out_mode.to_le_bytes());
     bus.load_phys_bytes(con_out, &co)?;
 
@@ -453,7 +458,7 @@ pub fn install_uefi_dispatch_env(
         (0xA8, UefiServiceId::BsUnsupported), // RegisterProtocolNotify
         (0xB0, UefiServiceId::BsLocateHandle),
         (0xB8, UefiServiceId::BsLocateDevicePath),
-        (0xC0, UefiServiceId::BsUnsupported), // InstallConfigurationTable
+        (0xC0, UefiServiceId::BsInstallConfigurationTable),
         (0xC8, UefiServiceId::BsUnsupported), // LoadImage
         (0xD0, UefiServiceId::BsUnsupported), // StartImage
         (0xD8, UefiServiceId::BsExit),
@@ -525,6 +530,11 @@ pub fn install_uefi_dispatch_env(
     cfg[0..16].copy_from_slice(&ACPI_20_TABLE_GUID);
     cfg[16..24].copy_from_slice(&rsdp_addr.to_le_bytes());
     bus.load_phys_bytes(config_table, &cfg)?;
+    fw.set_config_table_layout(
+        system_table,
+        config_table,
+        vec![(ACPI_20_TABLE_GUID, rsdp_addr)],
+    );
 
     // EFI_SYSTEM_TABLE (120 bytes per UEFI 2.70 §4.3).
     let mut st = [0u8; 120];
@@ -1029,6 +1039,21 @@ pub fn dispatch_uefi_call(
             Err(status) => status,
         },
         UefiServiceId::ConOutNoopSuccess => EFI_SUCCESS,
+        UefiServiceId::ConOutQueryMode => {
+            // UEFI 2.70 §12.4: QueryMode(This, ModeNumber, &Columns, &Rows).
+            if rdx != 0 {
+                return crate::system::boot::EFI_UNSUPPORTED;
+            }
+            if r8 == 0 || r9 == 0 {
+                return EFI_INVALID_PARAMETER;
+            }
+            if bus.write_phys_bytes(r8, &80u64.to_le_bytes()).is_err()
+                || bus.write_phys_bytes(r9, &25u64.to_le_bytes()).is_err()
+            {
+                return EFI_INVALID_PARAMETER;
+            }
+            EFI_SUCCESS
+        }
         UefiServiceId::BsCalculateCrc32 => {
             const MAX_CRC: usize = 64 * 1024 * 1024;
             let len = rdx as usize;
@@ -1170,6 +1195,17 @@ pub fn dispatch_uefi_call(
             // UEFI 2.70 §7.4: Exit(ImageHandle, ExitStatus, ExitDataSize, ExitData).
             fw.exit_request = Some(rdx);
             rdx
+        }
+        UefiServiceId::BsInstallConfigurationTable => {
+            // UEFI 2.70 §7.5: InstallConfigurationTable(Guid, Table).
+            if rcx == 0 {
+                return EFI_INVALID_PARAMETER;
+            }
+            let mut guid = [0u8; 16];
+            if bus.read_phys_bytes(rcx, &mut guid).is_err() {
+                return EFI_INVALID_PARAMETER;
+            }
+            fw.install_configuration_table(bus, guid, rdx)
         }
         UefiServiceId::RsGetNextVariableName => {
             // RCX = &VariableNameSize, RDX = VariableName (CHAR16*), R8 = &VendorGuid
@@ -2142,13 +2178,18 @@ mod tests {
                 "FileProtocol slot 0x{off:X}"
             );
         }
-        for off in [0x00u64, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40] {
+        for off in [0x00u64, 0x10, 0x20, 0x28, 0x30, 0x38, 0x40] {
             assert_eq!(
                 UefiServiceId::from_trap_addr(bus.read_phys_u64(env.con_out + off)),
                 Some(UefiServiceId::ConOutNoopSuccess),
                 "ConOut slot 0x{off:X}"
             );
         }
+        assert_eq!(
+            UefiServiceId::from_trap_addr(bus.read_phys_u64(env.con_out + 0x18)),
+            Some(UefiServiceId::ConOutQueryMode),
+            "ConOut slot 0x18"
+        );
         // ConOut->Mode (+0x48) must point to a valid SIMPLE_TEXT_OUTPUT_MODE struct.
         let co_mode = bus.read_phys_u64(env.con_out + 0x48);
         assert_ne!(co_mode, 0);
@@ -3390,7 +3431,7 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
             (0x90, UefiServiceId::BsUnsupported),
             (0xA8, UefiServiceId::BsUnsupported),
             (0xB8, UefiServiceId::BsLocateDevicePath),
-            (0xC0, UefiServiceId::BsUnsupported),
+            (0xC0, UefiServiceId::BsInstallConfigurationTable),
             (0xC8, UefiServiceId::BsUnsupported),
             (0xD0, UefiServiceId::BsUnsupported),
             (0xD8, UefiServiceId::BsExit),
@@ -3840,5 +3881,113 @@ EFI_STATUS efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *st) {
             status
         );
         assert_eq!(fw.exit_request, Some(status));
+    }
+
+    #[test]
+    fn install_configuration_table_and_conout_query_mode_follow_uefi_2_70() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x0040_0000).unwrap();
+        let gop = GopMode::default_1024x768(0xE000_0000);
+        let (env, mut fw) =
+            install_uefi_dispatch_env(&mut bus, 0xE1000, 0xE0000, 0x20_0000, 0x10_0000, gop)
+                .unwrap();
+
+        // 1) ConOut->QueryMode (+0x18) returns 80x25 for mode 0, EFI_UNSUPPORTED otherwise.
+        assert_eq!(
+            bus.read_phys_u64(env.con_out + 0x18),
+            UefiServiceId::ConOutQueryMode.trap_addr()
+        );
+        let cols_ptr = 0x0005_0000u64;
+        let rows_ptr = 0x0005_0008u64;
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::ConOutQueryMode,
+                env.con_out,
+                0,
+                cols_ptr,
+                rows_ptr,
+                0x0006_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(cols_ptr), 80);
+        assert_eq!(bus.read_phys_u64(rows_ptr), 25);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::ConOutQueryMode,
+                env.con_out,
+                1,
+                cols_ptr,
+                rows_ptr,
+                0x0006_0000,
+            ),
+            crate::system::boot::EFI_UNSUPPORTED
+        );
+
+        // 2) InstallConfigurationTable (+0xC0) inserts, updates, removes, and keeps CRC32 valid.
+        assert_eq!(
+            bus.read_phys_u64(env.boot_services + 0xC0),
+            UefiServiceId::BsInstallConfigurationTable.trap_addr()
+        );
+        let guid_ptr = 0x0005_0020u64;
+        let test_guid = [0x42u8; 16];
+        bus.load_phys_bytes(guid_ptr, &test_guid).unwrap();
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsInstallConfigurationTable,
+                guid_ptr,
+                0x0012_3456,
+                0,
+                0,
+                0x0006_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(env.system_table + 0x68), 2);
+        let cfg_ptr = bus.read_phys_u64(env.system_table + 0x70);
+        let mut stored_guid = [0u8; 16];
+        bus.read_phys_bytes(cfg_ptr + 24, &mut stored_guid).unwrap();
+        assert_eq!(stored_guid, test_guid);
+        assert_eq!(bus.read_phys_u64(cfg_ptr + 24 + 16), 0x0012_3456);
+        let mut st_raw = [0u8; 120];
+        bus.read_phys_bytes(env.system_table, &mut st_raw).unwrap();
+        let crc = u32::from_le_bytes(st_raw[16..20].try_into().unwrap());
+        st_raw[16..20].fill(0);
+        assert_eq!(efi_crc32(&st_raw), crc);
+
+        // Remove entry -> count returns to 1; second remove -> EFI_NOT_FOUND.
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsInstallConfigurationTable,
+                guid_ptr,
+                0,
+                0,
+                0,
+                0x0006_0000,
+            ),
+            EFI_SUCCESS
+        );
+        assert_eq!(bus.read_phys_u64(env.system_table + 0x68), 1);
+        assert_eq!(
+            dispatch_uefi_call(
+                &mut fw,
+                &mut bus,
+                UefiServiceId::BsInstallConfigurationTable,
+                guid_ptr,
+                0,
+                0,
+                0,
+                0x0006_0000,
+            ),
+            crate::system::boot::uefi_services::EFI_NOT_FOUND
+        );
     }
 }
