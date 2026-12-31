@@ -1,4 +1,5 @@
 use super::*;
+use crate::packed_context::{ContextWords, PackedContextOverride};
 
 /// Ghidra ConstTpl::getReal() V_OFFSET_PLUS case.
 ///
@@ -232,7 +233,7 @@ pub(super) fn emit_pcode_for_state_with_bytes_tracked<'a>(
         && !memory_window.is_empty()
     {
         delay_slot_total =
-            emitter.precompute_delay_slot_length(decoded.length, delay_directive_bytes)?;
+            emitter.precompute_delay_slot_length(decoded, decoded.length, delay_directive_bytes)?;
     }
     let inst_length = u64::try_from(decoded.length)
         .map_err(|_| anyhow!("decoded instruction length exceeds u64"))?;
@@ -514,6 +515,40 @@ impl<'c> CompiledTableEmitter<'c> {
         }
     }
 
+    /// The context a delay-slot instruction of `state` is decoded in: what
+    /// the context database holds at `slot_address` when the stream reaches it
+    /// after the branch. The `flow` bits are the branch's (the ISA mode), the
+    /// `noflow` ones are the language defaults -- the branch's own prefix
+    /// state, such as MicroBlaze `imm`, is not the slot's -- and a `globalset`
+    /// of the branch that names the slot applies on top.
+    fn delay_slot_context(
+        &self,
+        state: &RuntimeConstructState,
+        slot_address: u64,
+    ) -> Result<(ContextWords, ContextWords)> {
+        let compiled = self.compiled;
+        let mut register = compiled.default_context;
+        let mut known = compiled.default_context_known_mask;
+        let mut flowing = PackedContextOverride::default();
+        for (index, &flow) in compiled.sla_context_flow_mask.iter().enumerate() {
+            let index = u32::try_from(index)?;
+            flowing.merge_commit_word(
+                index,
+                flow & self.flow.instruction_context_known_mask.word(index)?,
+                self.flow.instruction_context_register.word(index)?,
+            )?;
+        }
+        for (target, word, mask, value) in
+            apply_context_commits(compiled, state, self.address, state.context_register)?
+        {
+            if target == slot_address {
+                flowing.merge_commit_word(word, mask, value)?;
+            }
+        }
+        flowing.apply_to(&mut register, &mut known);
+        Ok((register, known))
+    }
+
     /// Pre-compute the delay slot instruction length (first slot, for
     /// `InstNext2 = inst_next + delay_slot_length`). Called from the emit
     /// wrapper when instruction bytes are available. When the constructor has
@@ -522,6 +557,7 @@ impl<'c> CompiledTableEmitter<'c> {
     /// Ghidra's `Sleigh::oneInstruction`.
     fn precompute_delay_slot_length(
         &mut self,
+        state: &RuntimeConstructState,
         inst_length: usize,
         delay_total: Option<u32>,
     ) -> Result<u32> {
@@ -557,11 +593,14 @@ impl<'c> CompiledTableEmitter<'c> {
             })?;
             let slot_offset = usize::try_from(slot_offset)
                 .map_err(|_| anyhow!("delay-slot memory offset exceeds usize"))?;
+            let (ctx_reg, ctx_mask) = self.delay_slot_context(state, slot_address)?;
             let len = decode_instruction_length(
                 self.compiled,
                 self.memory_window,
                 slot_address,
                 slot_offset,
+                ctx_reg,
+                ctx_mask,
             )?;
             if first {
                 self.delay_slot_length = Some(len);
@@ -1261,8 +1300,6 @@ impl<'c> CompiledTableEmitter<'c> {
                 let delay_total = indirect_placeholder_delay_bytes(op)?;
                 self.note_window_read();
                 self.in_delay_slot = true;
-                let ctx_reg = self.flow.instruction_context_register;
-                let ctx_mask = self.flow.instruction_context_known_mask;
                 let emit_result = (|| -> Result<()> {
                     let mut fall_offset = u64::try_from(state.length)
                         .map_err(|_| anyhow!("delay slot state length exceeds u64"))?;
@@ -1272,6 +1309,7 @@ impl<'c> CompiledTableEmitter<'c> {
                             .address
                             .checked_add(fall_offset)
                             .ok_or_else(|| anyhow!("delay slot address overflow"))?;
+                        let (ctx_reg, ctx_mask) = self.delay_slot_context(state, slot_pc)?;
                         let slot_state = try_bind_runtime_state_at(
                             self.compiled,
                             self.memory_window,

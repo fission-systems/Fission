@@ -623,3 +623,33 @@ args = ["M6800/mc68hc11.sinc"]
 id = "frv_ccr_moves"
 form = "in-place"
 args = ["FRV/frv.slaspec"]
+
+[[patch]]
+id = "tricore_wide_products_and_or_compare"
+form = "in-place"
+args = ["tricore/tricore.sinc"]
+
+[[patch]]
+id = "coldfire_rem_flags_sats"
+form = "in-place"
+args = ["68000/68000.sinc"]
+
+[[patch]]
+id = "sh2_shift_and_mac"
+form = "in-place"
+args = ["SuperH/superh.sinc"]
+
+[[patch]]
+id = "ppc_spe_lanes_and_compares"
+form = "in-place"
+args = ["PowerPC"]
+
+[[patch]]
+id = "ppc_halfword_multiply"
+form = "in-place"
+args = ["PowerPC/mulhwInstructions.sinc"]
+
+[[patch]]
+id = "ppc32_isel"
+form = "in-place"
+args = ["PowerPC"]

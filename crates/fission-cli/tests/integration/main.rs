@@ -33,6 +33,7 @@ mod debug_oneshot_cli;
 mod debug_provider_cli;
 mod decomp_arm_hard_float_param_cli;
 mod decomp_arm_userop_noop_cli;
+mod decomp_coldfire_ppc_cli;
 mod decomp_dir_cli;
 mod decomp_isa_operations_cli;
 mod decomp_layout_cli;

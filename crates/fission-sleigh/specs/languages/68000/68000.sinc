@@ -1858,6 +1858,7 @@ remyes: "ul"			is divsgn=0							{ }
 # NB- Need to be very careful with div to not clobber when regdr and regdq refer to the same reg.
 # When this happens it seems the destination reg should get the quotient, not the remainder.
 #
+@ifndef COLDFIRE
 subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 {
 	local divis = regdq;
 	local denom = glbdenom;
@@ -1868,6 +1869,97 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 {
 	regdq = quot;
 	export regdq;
 }
+@else
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdr = rem;
+	export quot;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=0 & regdq=0 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=1 & regdq=1 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=2 & regdq=2 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=3 & regdq=3 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=4 & regdq=4 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=5 & regdq=5 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=6 & regdq=6 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=7 & regdq=7 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+@endif
 
 subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=0 {
 	divi:8 = (zext(regdr) << 32) | zext(regdq);
@@ -1884,6 +1976,7 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=0 {
 
 # 0x80000000 / -1 overflows: the quotient wraps back to the dividend and the
 # remainder is 0, so only the remainder register needs its old value put back.
+@ifndef COLDFIRE
 subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 {
 	local divis = regdq;
 	local denom = glbdenom;
@@ -1894,6 +1987,97 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 {
 	regdq = quot;
 	export regdq;
 }
+@else
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdr = division_result(VF, regdr, rem);
+	export quot;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=0 & regdq=0 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=1 & regdq=1 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=2 & regdq=2 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=3 & regdq=3 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=4 & regdq=4 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=5 & regdq=5 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=6 & regdq=6 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=7 & regdq=7 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+@endif
 
 subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=1 {
 	divi:8 = (sext(regdr)<<32)|zext(regdq);
@@ -1906,6 +2090,7 @@ subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=1 {
 	export regdq;
 }
 
+# ColdFire REMS.L/REMU.L export the quotient for the flags only.
 # when divsgn=0
 # divu.l is regdq / e2l -> regdq
 # divu.l  (when divsz = 1) is regdr concat regdq / el2 - > regdr and regdq
@@ -2066,14 +2251,19 @@ macro move16(src, dst)
 
 @ifdef COLDFIRE
 
-:mvs.b: eab, reg9dn		is (op=0x7 & op68=4 & reg9dn )... & eab		{ reg9dn = sext(eab); }
-:mvs.w: eaw, reg9dn		is (op=0x7 & op68=5 & reg9dn )... & eaw		{ reg9dn = sext(eaw); }
-:mvz.b: eab, reg9dn		is (op=0x7 & op68=6 & reg9dn )... & eab		{ reg9dn = zext(eab); }
-:mvz.w: eaw, reg9dn		is (op=0x7 & op68=7 & reg9dn )... & eaw		{ reg9dn = zext(eaw); }
+:mvs.b: eab, reg9dn		is (op=0x7 & op68=4 & reg9dn )... & eab		{ reg9dn = sext(eab); resflags(reg9dn); logflags(); }
+:mvs.w: eaw, reg9dn		is (op=0x7 & op68=5 & reg9dn )... & eaw		{ reg9dn = sext(eaw); resflags(reg9dn); logflags(); }
+:mvz.b: eab, reg9dn		is (op=0x7 & op68=6 & reg9dn )... & eab		{ reg9dn = zext(eab); resflags(reg9dn); logflags(); }
+:mvz.w: eaw, reg9dn		is (op=0x7 & op68=7 & reg9dn )... & eaw		{ reg9dn = zext(eaw); resflags(reg9dn); logflags(); }
 
-:mov3q "#"^d911, eal	is (op=0xa & op68=5 & d911 )  ... & eal		{ eal = d911; }
+:mov3q "#"^d911, eal	is (op=0xa & op68=5 & d911 )  ... & eal		{ eal = d911; local value:4 = d911; resflags(value); logflags(); }
 
-:sats.l regdn			is opbig=0x4c & op37=0x10 & regdn	{ if (VF == 0) goto inst_next; regdn = (zext(regdn == 0 ) * 0x80000000) + (zext(regdn != 0) * 0x7fffffff); VF=0; CF=0; }
+:sats.l regdn			is opbig=0x4c & op37=0x10 & regdn	{
+	if (VF == 0) goto <flags>;
+	regdn = (regdn s>> 31) ^ 0x80000000;
+	<flags>
+	resflags(regdn); logflags();
+}
 
 skip_addr: skipAddr		is op02=2 [skipAddr = inst_next + 2;] { export *[ram]:4 skipAddr; }
 skip_addr: skipAddr		is op02=3 [skipAddr = inst_next + 4;] { export *[ram]:4 skipAddr; }
