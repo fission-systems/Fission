@@ -199,9 +199,7 @@ fn dalvik_frame_register_arithmetic() {
 /// `0x7fc00000` is a NaN; `0xcf800000` is -2^32.
 ///
 /// This is the `trunc` of `Dalvik_Base.sinc` under `ArchInfo::dalvik`'s
-/// `TruncOverflow::SaturateSigned`. (JVM's `f2i`/`d2i`/`f2l`/`d2l` are not
-/// run: `JVM.slaspec` lowers them to `round`, a float-to-float rounding, so the
-/// result is not an integer at all; see the PR notes.)
+/// `TruncOverflow::SaturateSigned`.
 #[test]
 fn dalvik_float_to_int_saturates() {
     for (bits, expected) in [
@@ -219,6 +217,242 @@ fn dalvik_float_to_int_saturates() {
             emu.read_register_u64("resultreg").unwrap() as u32 as i32,
             expected,
             "float bits {bits:#x}"
+        );
+    }
+}
+
+/// Run `code` (which leaves an int in the named register on return).
+fn jvm_int(code: &[u8], locals: &[u32]) -> i32 {
+    jvm_int_result(&mut run_jvm(code, locals))
+}
+
+/// JVMS 6.5 f2i, d2i, f2l, d2l: round toward zero, saturate, NaN to 0.
+#[test]
+fn jvm_float_to_integer_truncates_and_saturates() {
+    for (value, expected) in [
+        (2.0f32, 2),
+        (2.75, 2),
+        (-2.75, -2),
+        (1e20, i32::MAX),
+        (-1e20, i32::MIN),
+        (f32::NAN, 0),
+    ] {
+        // fload_0; f2i; ireturn
+        assert_eq!(
+            jvm_int(&[0x22, 0x8b, 0xac], &[value.to_bits()]),
+            expected,
+            "f2i {value}"
+        );
+        // fload_0; f2l; l2i; ireturn: the low word of the long.
+        let long = value as i64;
+        assert_eq!(
+            jvm_int(&[0x22, 0x8c, 0x88, 0xac], &[value.to_bits()]),
+            long as i32,
+            "f2l low word of {value}"
+        );
+        // ... and its high word: bipush 32; lushr
+        assert_eq!(
+            jvm_int(
+                &[0x22, 0x8c, 0x10, 0x20, 0x7d, 0x88, 0xac],
+                &[value.to_bits()]
+            ),
+            (long >> 32) as i32,
+            "f2l high word of {value}"
+        );
+    }
+    for value in [3.9f64, -3.9, 1e300, -1e300, f64::NAN] {
+        let bits = value.to_bits();
+        let words = [(bits >> 32) as u32, bits as u32];
+        // dload_0; d2i; ireturn
+        assert_eq!(
+            jvm_int(&[0x26, 0x8e, 0xac], &words),
+            value as i32,
+            "d2i {value}"
+        );
+        // dload_0; d2l; l2i; ireturn
+        assert_eq!(
+            jvm_int(&[0x26, 0x8f, 0x88, 0xac], &words),
+            value as i64 as i32,
+            "d2l {value}"
+        );
+    }
+}
+
+/// JVMS 6.5 fcmp<op>, dcmp<op>: on a NaN operand the g forms push 1 and the l
+/// forms -1.
+#[test]
+fn jvm_compare_bias_decides_nan() {
+    for (a, b, ordered) in [
+        (1.0f32, 2.0f32, Some(-1)),
+        (2.0, 1.0, Some(1)),
+        (1.0, 1.0, Some(0)),
+        (f32::NAN, 1.0, None),
+        (1.0, f32::NAN, None),
+    ] {
+        let floats = [a.to_bits(), b.to_bits()];
+        // fload_0; fload_1; fcmp{l,g}; ireturn
+        assert_eq!(
+            jvm_int(&[0x22, 0x23, 0x95, 0xac], &floats),
+            ordered.unwrap_or(-1)
+        );
+        assert_eq!(
+            jvm_int(&[0x22, 0x23, 0x96, 0xac], &floats),
+            ordered.unwrap_or(1)
+        );
+        let (a, b) = (f64::from(a).to_bits(), f64::from(b).to_bits());
+        let doubles = [(a >> 32) as u32, a as u32, (b >> 32) as u32, b as u32];
+        // dload_0; dload_2; dcmp{l,g}; ireturn
+        assert_eq!(
+            jvm_int(&[0x26, 0x28, 0x97, 0xac], &doubles),
+            ordered.unwrap_or(-1)
+        );
+        assert_eq!(
+            jvm_int(&[0x26, 0x28, 0x98, 0xac], &doubles),
+            ordered.unwrap_or(1)
+        );
+    }
+}
+
+/// JVMS 6.5 frem, drem: the remainder of the truncating quotient, with the
+/// sign of the dividend.
+#[test]
+fn jvm_float_remainder_runs() {
+    for (a, b) in [(7.5f32, 2.0f32), (-7.5, 2.0), (-0.0, 7.0)] {
+        // fload_0; fload_1; frem; f2i is not enough to see -0.0: compare bits
+        // through fstore_2 and iload_2.
+        let code = [0x22, 0x23, 0x72, 0x45, 0x1c, 0xac];
+        assert_eq!(
+            jvm_int(&code, &[a.to_bits(), b.to_bits()]) as u32,
+            (a % b).to_bits(),
+            "frem {a} {b}"
+        );
+        let (a, b) = (f64::from(a), f64::from(b));
+        let (x, y) = (a.to_bits(), b.to_bits());
+        let locals = [(x >> 32) as u32, x as u32, (y >> 32) as u32, y as u32];
+        // dload_0; dload_2; drem; dstore 4; iload 4 / iload 5
+        let high = [0x26, 0x28, 0x73, 0x39, 0x04, 0x15, 0x04, 0xac];
+        let low = [0x26, 0x28, 0x73, 0x39, 0x04, 0x15, 0x05, 0xac];
+        let bits = (u64::from(jvm_int(&high, &locals) as u32) << 32)
+            | u64::from(jvm_int(&low, &locals) as u32);
+        assert_eq!(bits, (a % b).to_bits(), "drem {a} {b}");
+    }
+}
+
+/// Run Dalvik code that loads `v0..=v3` with `const`, applies `insn` and
+/// returns the register pair at `v4`.
+fn dalvik_wide(registers: [u32; 4], insn: &[u8]) -> u64 {
+    let mut code = Vec::new();
+    for (i, value) in registers.iter().enumerate() {
+        // const vAA, #+BBBBBBBB
+        code.extend([0x14, i as u8]);
+        code.extend(value.to_le_bytes());
+    }
+    code.extend(insn);
+    code.extend([0x10, 0x04]); // return-wide v4
+    run_dalvik(&code, "Dalvik:LE:32:default")
+        .read_register_u64("resultregw")
+        .unwrap()
+}
+
+/// Dalvik shifts use the low 5 bits of an int count and the low 6 of a long
+/// count, in the 23x, 2addr and lit8 forms.
+#[test]
+fn dalvik_shift_counts_are_masked() {
+    let x = 0x8000_0041u32;
+    let count = 33u32;
+    for (op, expected) in [
+        (0x98u8, x.wrapping_shl(count)),
+        (0x99, (x as i32).wrapping_shr(count) as u32),
+        (0x9a, x.wrapping_shr(count)),
+    ] {
+        // <op> v4, v0, v1
+        assert_eq!(
+            dalvik_wide([x, count, 0, 0], &[op, 4, 0, 1]) as u32,
+            expected,
+            "{op:#x}"
+        );
+        // <op>/2addr v0, v1; move v4, v0
+        assert_eq!(
+            dalvik_wide([x, count, 0, 0], &[op + 0x20, 0x10, 0x01, 0x04]) as u32,
+            expected,
+            "{op:#x}/2addr"
+        );
+        // <op>/lit8 v4, v0, #33
+        assert_eq!(
+            dalvik_wide([x, 0, 0, 0], &[op + 0x48, 4, 0, 33]) as u32,
+            expected,
+            "{op:#x}/lit8"
+        );
+    }
+    let (low, high, count) = (0x41u32, 0x8000_0000u32, 65u32);
+    let x = (u64::from(high) << 32) | u64::from(low);
+    for (op, expected) in [
+        (0xa3u8, x.wrapping_shl(count)),
+        (0xa4, (x as i64).wrapping_shr(count) as u64),
+        (0xa5, x.wrapping_shr(count)),
+    ] {
+        // <op> v4, v0, v2
+        assert_eq!(
+            dalvik_wide([low, high, count, 0], &[op, 4, 0, 2]),
+            expected,
+            "{op:#x}"
+        );
+        // <op>/2addr v0, v2; move-wide v4, v0
+        assert_eq!(
+            dalvik_wide([low, high, count, 0], &[op + 0x20, 0x20, 0x04, 0x04]),
+            expected,
+            "{op:#x}/2addr"
+        );
+    }
+}
+
+#[test]
+fn dalvik_neg_double_negates_the_pair() {
+    let bits = (-1.5f64).to_bits();
+    // neg-double v4, v0
+    let got = dalvik_wide([bits as u32, (bits >> 32) as u32, 0, 0], &[0x80, 0x04]);
+    assert_eq!(got, 1.5f64.to_bits());
+}
+
+/// `rem-float`/`rem-double` are the floating-point remainder, and the `cmpg`
+/// forms give 1 on NaN.
+#[test]
+fn dalvik_float_remainder_and_nan_bias() {
+    for (a, b) in [(7.5f32, 2.0f32), (-7.5, 2.0), (-0.0, 7.0)] {
+        let registers = [a.to_bits(), b.to_bits(), 0, 0];
+        let expected = (a % b).to_bits();
+        // rem-float v4, v0, v1 and rem-float/2addr v0, v1; move v4, v0
+        assert_eq!(dalvik_wide(registers, &[0xaa, 4, 0, 1]) as u32, expected);
+        assert_eq!(
+            dalvik_wide(registers, &[0xca, 0x10, 0x01, 0x04]) as u32,
+            expected
+        );
+
+        let (a, b) = (f64::from(a), f64::from(b));
+        let (x, y) = (a.to_bits(), b.to_bits());
+        let registers = [x as u32, (x >> 32) as u32, y as u32, (y >> 32) as u32];
+        assert_eq!(dalvik_wide(registers, &[0xaf, 4, 0, 2]), (a % b).to_bits());
+        assert_eq!(
+            dalvik_wide(registers, &[0xcf, 0x20, 0x04, 0x04]),
+            (a % b).to_bits()
+        );
+    }
+    let nan = f32::NAN.to_bits();
+    let one = 1.0f32.to_bits();
+    for (op, expected) in [(0x2du8, -1i32), (0x2e, 1)] {
+        for registers in [[nan, one, 0, 0], [one, nan, 0, 0]] {
+            assert_eq!(
+                dalvik_wide(registers, &[op, 4, 0, 1]) as u32 as i32,
+                expected
+            );
+        }
+    }
+    let nan = f64::NAN.to_bits();
+    let registers = [nan as u32, (nan >> 32) as u32, 0, 0];
+    for (op, expected) in [(0x2fu8, -1i32), (0x30, 1)] {
+        assert_eq!(
+            dalvik_wide(registers, &[op, 4, 0, 2]) as u32 as i32,
+            expected
         );
     }
 }

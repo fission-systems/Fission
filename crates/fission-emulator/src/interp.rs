@@ -33,6 +33,8 @@ use crate::softfloat::Format;
 
 /// The RISC-V spec's user operation for a truncation toward an unsigned integer.
 const FLOAT_TO_UNSIGNED: &str = "float_to_unsigned";
+/// What an m68k divide leaves in its destination: the old value on overflow.
+const DIVISION_RESULT: &str = "division_result";
 
 /// How a block stopped.
 pub enum InterpExit {
@@ -814,6 +816,47 @@ fn sparc_align_data(first: u64, second: u64, gsr: u64) -> u64 {
     }
 }
 
+/// AArch32 FPSCR.RMode, bits 23:22.
+const FPSCR_RMODE: u64 = 3 << 22;
+
+/// Power ISA `DOUBLE()` and `SINGLE()`, the single-precision memory format.
+/// `None` for any other userop.
+fn ppc_single_format_userop(name: &str, inputs: &[u64]) -> anyhow::Result<Option<u64>> {
+    let convert: fn(u64) -> u64 = match name {
+        "ppc_double_from_single" => |v| crate::softfloat::ppc_double_from_single(v as u32),
+        "ppc_single_from_double" => |v| u64::from(crate::softfloat::ppc_single_from_double(v)),
+        _ => return Ok(None),
+    };
+    let value = *inputs
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("{name} takes an operand"))?;
+    Ok(Some(convert(value)))
+}
+
+/// SPARC `UDIV` and `SDIV` (V9 A.10): the 64-bit dividend by the divisor, or
+/// the nearest 32-bit value to a quotient that does not fit. Dividing by zero
+/// gives 0, as `INT_DIV` does here. `None` for any other userop.
+fn saturating_divide_userop(name: &str, inputs: &[u64]) -> anyhow::Result<Option<u64>> {
+    let signed = match name {
+        "saturating_divide" => false,
+        "signed_saturating_divide" => true,
+        _ => return Ok(None),
+    };
+    let &[dividend, divisor] = inputs else {
+        bail!("{name} takes a dividend and a divisor");
+    };
+    Ok(Some(if divisor == 0 {
+        tracing::warn!("{name} by zero");
+        0
+    } else if signed {
+        let quotient = i128::from(dividend as i64) / i128::from(divisor as i64);
+        let nearest = quotient.clamp(i128::from(i32::MIN), i128::from(i32::MAX));
+        u64::from(nearest as i32 as u32)
+    } else {
+        (dividend / divisor).min(u64::from(u32::MAX))
+    }))
+}
+
 impl Emulator {
     /// Which x87 instruction the ten-byte `round` or `trunc` at `idx`
     /// belongs to, from its operand and the rest of the instruction's p-code:
@@ -902,8 +945,14 @@ impl Emulator {
         if x86 {
             self.refuse_daz_on_unmodelled_sse_input(op)?;
         }
+        let riscv = self.arch.name.starts_with("RISCV");
+        let directed_guest = riscv
+            || self.arch.name.starts_with("PowerPC")
+            || self.arch.name.starts_with("sparc")
+            || self.arch.name.starts_with("s390x");
         let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
-        if !(x86 || arm) || !ieee_size(out.size) {
+        let arm32 = self.arch.name.starts_with("ARM:");
+        if !(x86 || arm || arm32 || directed_guest) || !ieee_size(out.size) {
             return Ok(None);
         }
         let admitted = match (op.opcode, op.inputs.as_slice()) {
@@ -916,13 +965,28 @@ impl Emulator {
             ) => a.size == out.size && b.size == out.size,
             (PcodeOpcode::FloatSqrt, [a]) => a.size == out.size,
             (PcodeOpcode::FloatFloat2Float, [a]) => ieee_size(a.size),
-            (PcodeOpcode::FloatInt2Float, [a]) => matches!(a.size, 1 | 2 | 4 | 8),
+            // The RISC-V, PowerPC and s390x specs spell an unsigned doubleword
+            // source as a 9 or 16 byte zero extension.
+            (PcodeOpcode::FloatInt2Float, [a]) => {
+                matches!(a.size, 1 | 2 | 4 | 8) || (directed_guest && a.size <= 16)
+            }
             _ => false,
         };
         if !admitted {
             return Ok(None);
         }
-        let env = if x86 {
+        if directed_guest {
+            return self.directed_fp_environment(op.address);
+        }
+        let env = if arm32 {
+            // AArch32 VFP rounds by FPSCR.RMode, which holds the flags too.
+            // Round-to-nearest stays on the evaluator's default path.
+            let fpscr = self.read_register_u64("fpscr")?;
+            if fpscr & FPSCR_RMODE == 0 {
+                return Ok(None);
+            }
+            FpEnvironment::new(FpRegisters::Arm, fpscr & FPSCR_RMODE, fpscr)?
+        } else if x86 {
             let mxcsr = self.read_register_u64("MXCSR")?;
             FpEnvironment::new(FpRegisters::Mxcsr, mxcsr, mxcsr)?
         } else {
@@ -938,6 +1002,64 @@ impl Emulator {
             "symbolic FP dynamic rounding not implemented"
         );
         Ok(Some(env))
+    }
+
+    /// The rounding direction of the RISC-V, PowerPC, SPARC or s390x
+    /// instruction at `address`, for arithmetic, square roots, conversions and
+    /// fused multiply-adds: the mode the instruction names, else the one the
+    /// guest control register selects. `None` for round to nearest even, which
+    /// is what the evaluator does without an environment. PowerPC AltiVec
+    /// arithmetic, which ignores `FPSCR.RN`, is not told apart from VSX and is
+    /// rounded by it too.
+    fn directed_fp_environment(&mut self, address: u64) -> anyhow::Result<Option<FpEnvironment>> {
+        let (registers, control) = match self.instruction_rounding(address)? {
+            Some(named) => named,
+            None => self.control_register_rounding()?,
+        };
+        if control == 0 {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
+            "symbolic FP dynamic rounding not implemented"
+        );
+        Ok(Some(FpEnvironment::new(registers, control, control)?))
+    }
+
+    /// The mode in the RISC-V `rm` or s390x `M3`/`M5` field of the instruction
+    /// at `address`, when it overrides the control register.
+    fn instruction_rounding(&mut self, address: u64) -> anyhow::Result<Option<(FpRegisters, u64)>> {
+        let riscv = self.arch.name.starts_with("RISCV");
+        if !riscv && !self.arch.name.starts_with("s390x") {
+            return Ok(None);
+        }
+        let ram = self.state.ram_space();
+        let mut code = [0u8; 6];
+        let len = if riscv { 4 } else { 6 };
+        code[..len].copy_from_slice(&self.state.read_space(ram, address, len)?);
+        Ok(if riscv {
+            crate::fp_environment::riscv_static_rounding(code)
+                .map(|mode| (FpRegisters::Riscv, mode))
+        } else {
+            crate::fp_environment::s390_static_rounding(code)?.map(|mode| (FpRegisters::S390, mode))
+        })
+    }
+
+    /// `frm`, `FPSCR.RN`, `FSR.RD` or the FPC BFP rounding mode.
+    fn control_register_rounding(&mut self) -> anyhow::Result<(FpRegisters, u64)> {
+        let name = self.arch.name;
+        Ok(if name.starts_with("RISCV") {
+            (FpRegisters::Riscv, self.read_register_u64("frm")? & 7)
+        } else if name.starts_with("PowerPC") {
+            let high = self.read_register_u64("fp_rn0")? & 1;
+            let low = self.read_register_u64("fp_rn1")? & 1;
+            (FpRegisters::PowerPc, high << 1 | low)
+        } else if name.starts_with("sparc") {
+            let fsr = self.read_register_u64("fsr")?;
+            (FpRegisters::Sparc, (fsr >> 30) & 3)
+        } else {
+            (FpRegisters::S390, self.read_register_u64("fpc")? & 7)
+        })
     }
 
     /// MXCSR.DAZ for the p-code FP ops that do not take an [`FpEnvironment`]:
@@ -1302,6 +1424,7 @@ impl Emulator {
                     .with_nan_policy(self.arch.nan_policy)
                     .with_default_nan(self.arch.default_nan)
                     .with_trunc_overflow(self.arch.trunc_overflow)
+                    .with_indirect_target_scale(self.arch.indirect_target_scale())
                     .with_float_arithmetic(self.arch.float_arithmetic)
                     .with_cpool(cpool);
                 evaluator.fp_environment = fp_env;
@@ -1316,8 +1439,14 @@ impl Emulator {
                 if status != env.status {
                     let name = match env.registers {
                         FpRegisters::Mxcsr => "MXCSR",
+                        FpRegisters::Arm if self.arch.name.starts_with("ARM:") => "fpscr",
                         FpRegisters::Arm => "FPSR",
                         FpRegisters::X87Store | FpRegisters::X87Arithmetic => "FPUStatusWord",
+                        // `finish` hands the status back unchanged for these.
+                        FpRegisters::Riscv
+                        | FpRegisters::PowerPc
+                        | FpRegisters::Sparc
+                        | FpRegisters::S390 => unreachable!("rounding-only FP environment"),
                     };
                     self.write_register_u64(name, status)?;
                 }
@@ -1330,6 +1459,7 @@ impl Emulator {
             }
             if let Some(opcode) = unimplemented {
                 self.metrics.note_unimplemented(opcode);
+                self.vary_unimplemented(op)?;
             }
             if let Some((addr, size)) = smc_write {
                 for page in self.state.exec_pages_written(addr, size as usize) {
@@ -1551,7 +1681,16 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
-                    if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
+                    if self.scalar_userop(userop_id, &flat[idx])? {
+                        idx += 1;
+                        continue;
+                    }
+                    let dispatched = self.before_userop(userop_id, &input_vals);
+                    // `__m68k_fround` reads an 80-bit float, so it is wide
+                    // without being a vector operation.
+                    if self.userop_map.get(&userop_id).map(String::as_str) != Some("__m68k_fround")
+                        && crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map)
+                    {
                         let op = flat[idx].clone();
                         if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
                             let name = self
@@ -1561,6 +1700,7 @@ impl Emulator {
                                 .unwrap_or_else(|| format!("userop_{userop_id}"));
                             self.note_unanswered_userop(&name);
                             self.settle_unanswered_userop()?;
+                            self.vary_userop(dispatched, &op)?;
                         }
                         idx += 1;
                         continue;
@@ -1576,18 +1716,18 @@ impl Emulator {
                         let result = self.callother_result;
                         let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver);
                         evaluator.write_varnode_u64(&out, result)?;
-                        if self
-                            .userop_map
-                            .get(&userop_id)
-                            .is_some_and(|name| name == FLOAT_TO_UNSIGNED)
-                        {
-                            self.shadow_float_to_unsigned(
-                                &flat[idx],
-                                taint_snapshot.as_ref(),
-                                symbolic_snapshot.as_ref(),
-                            );
+                        let name = self.userop_map.get(&userop_id).map(String::as_str);
+                        let converts = name == Some(FLOAT_TO_UNSIGNED);
+                        let divides = name == Some(DIVISION_RESULT);
+                        let (op, taint) = (&flat[idx], taint_snapshot.as_ref());
+                        let symbolic = symbolic_snapshot.as_ref();
+                        if converts {
+                            self.shadow_float_to_unsigned(op, taint, symbolic);
+                        } else if divides {
+                            self.shadow_division_result(op, taint, symbolic);
                         }
                     }
+                    self.vary_userop(dispatched, &flat[idx])?;
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
                     }
@@ -1632,6 +1772,81 @@ impl Emulator {
         }
 
         Ok(InterpExit::FallThrough(fallthrough))
+    }
+
+    /// Run a scalar userop on values wider than the 64 bits [`Self::call_other`]
+    /// carries: the rounding of an 80-bit float, or one that only moves bytes.
+    /// `false` when the userop is none of these.
+    fn scalar_userop(&mut self, userop_id: u32, op: &PcodeOp) -> anyhow::Result<bool> {
+        let Some(name) = self.userop_map.get(&userop_id) else {
+            return Ok(false);
+        };
+        let extended_float = op.output.as_ref().filter(|out| out.size == 10);
+        let rounded =
+            extended_float.filter(|_| matches!(&**name, "roundeven" | "round_to_integral"));
+        if rounded.is_none() && !crate::arch::byte_moves::handles(name) {
+            return Ok(false);
+        }
+        let name = name.clone();
+        if let Some(out) = rounded {
+            let bits = self.float_userop(&name, op)?;
+            Evaluator::concrete(&mut self.state, &mut self.solver).write_float_bits(out, bits)?;
+        } else {
+            crate::arch::byte_moves::run(self, &name, op)?;
+        }
+        self.metrics.note_userop(&name);
+        Ok(true)
+    }
+
+    /// The fused multiply-add and round-to-integral userops. A fused operation
+    /// of a RISC-V, PowerPC, SPARC or s390x guest is rounded in its direction.
+    fn float_userop(&mut self, name: &str, op: &PcodeOp) -> anyhow::Result<u128> {
+        let fused = name.starts_with("fused");
+        let arm32 = self.arch.name.starts_with("ARM:");
+        // An AArch32 fused operation is rounded to nearest; under another
+        // FPSCR.RMode the result would be wrong, so say so.
+        anyhow::ensure!(
+            !(arm32 && fused) || self.read_register_u64("fpscr")? & FPSCR_RMODE == 0,
+            "{name}: FPSCR.RMode other than round-to-nearest not implemented"
+        );
+        let directed = ["RISCV", "PowerPC", "sparc", "s390x"]
+            .iter()
+            .any(|prefix| self.arch.name.starts_with(prefix));
+        let fp_env = if fused && directed {
+            self.directed_fp_environment(op.address)?
+        } else {
+            None
+        };
+        let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
+            .with_nan_policy(self.arch.nan_policy)
+            .with_default_nan(self.arch.default_nan)
+            .with_float_arithmetic(self.arch.float_arithmetic);
+        evaluator.fp_environment = fp_env;
+        evaluator.arm32_nan_order = arm32;
+        let result = if fused {
+            evaluator.fused_multiply_add(op, name == "fused_multiply_sub")?
+        } else {
+            evaluator.round_to_integral(op)?
+        };
+        Ok(result)
+    }
+
+    /// `negate_unless_nan(x)`: `-x`, and a NaN unchanged, its sign included.
+    /// It is the negation of a fused `-(a * b + c)` or `c - a * b` where the
+    /// ISA applies it to numbers only.
+    fn negate_unless_nan(op: &PcodeOp, input_vals: &[u64]) -> anyhow::Result<u64> {
+        use crate::softfloat::{Format, is_nan, negate};
+        let ([_, operand], &[value, ..]) = (op.inputs.as_slice(), input_vals) else {
+            anyhow::bail!("negate_unless_nan takes one operand");
+        };
+        let format = Format::from_size(operand.size)
+            .ok_or_else(|| anyhow::anyhow!("negate_unless_nan: no float format for {operand:?}"))?;
+        let bits = u128::from(value);
+        Ok(if is_nan(format, bits) {
+            value
+        } else {
+            negate(format, bits) as u64
+        })
     }
 
     /// Run a userop (`CALLOTHER`) through the OS layer: a syscall, or a
@@ -1711,20 +1926,30 @@ impl Emulator {
         )? {
             return Ok(());
         }
+        if let Some(result) = ppc_single_format_userop(&userop_name, input_vals)? {
+            self.callother_result = result;
+            return Ok(());
+        }
+        if let Some(result) = saturating_divide_userop(&userop_name, input_vals)? {
+            self.callother_result = result;
+            return Ok(());
+        }
         // Float operations SLEIGH has no operator for, on every ISA alike.
         if let "fused_multiply_add" | "fused_multiply_sub" | "roundeven" | "round_to_integral" =
             userop_name.as_str()
         {
-            let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
-                .with_nan_policy(self.arch.nan_policy)
-                .with_default_nan(self.arch.default_nan)
-                .with_float_arithmetic(self.arch.float_arithmetic);
-            let result = if userop_name.starts_with("fused") {
-                evaluator.fused_multiply_add(op, userop_name == "fused_multiply_sub")?
-            } else {
-                evaluator.round_to_integral(op)?
+            self.callother_result = self.float_userop(&userop_name, op)? as u64;
+            return Ok(());
+        }
+        if userop_name == DIVISION_RESULT {
+            let &[overflow, old, new] = input_vals else {
+                bail!("division_result takes the overflow, the old and the new value");
             };
-            self.callother_result = result as u64;
+            self.callother_result = if overflow != 0 { old } else { new };
+            return Ok(());
+        }
+        if userop_name == "negate_unless_nan" {
+            self.callother_result = Self::negate_unless_nan(op, input_vals)?;
             return Ok(());
         }
         // Pure arithmetic userops declared by the Hexagon SLEIGH spec.
@@ -1790,6 +2015,32 @@ impl Emulator {
                 bail!("faligndata takes two doublewords and GSR");
             };
             self.callother_result = sparc_align_data(first, second, gsr);
+            return Ok(());
+        }
+        // m68k `FMOVE FPn,<integer>` and `FINT`: round by FPCR's RND field
+        // (M68000 PRM, FPCR mode control byte), then saturate at the
+        // destination width.
+        if userop_name == "__m68k_fround" {
+            let (Some(source), Some(&mode)) = (op.inputs.get(1), input_vals.get(1)) else {
+                bail!("__m68k_fround takes a float and FPCR");
+            };
+            let fmt = Format::from_size(source.size)
+                .ok_or_else(|| anyhow::anyhow!("__m68k_fround: not a float"))?;
+            let bits =
+                Evaluator::concrete(&mut self.state, &mut self.solver).read_varnode_u128(source)?;
+            anyhow::ensure!(
+                !crate::softfloat::is_nan(fmt, bits),
+                "__m68k_fround: the integer a NaN converts to is not modelled"
+            );
+            let round = match (mode >> 4) & 3 {
+                0 => crate::softfloat::IntegralRound::NearestEven,
+                1 => crate::softfloat::IntegralRound::Truncate,
+                2 => crate::softfloat::IntegralRound::Floor,
+                _ => crate::softfloat::IntegralRound::Ceil,
+            };
+            let rounded = crate::softfloat::round_integral(fmt, round, bits);
+            self.callother_result =
+                crate::float_ops::float_trunc(fmt, rounded, output_size, self.arch.trunc_overflow);
             return Ok(());
         }
         // Float to unsigned (RISC-V `FCVT.{WU,LU}`), which p-code has no
@@ -1872,19 +2123,21 @@ impl Emulator {
     /// Whether this `CALLOTHER` is the guest entering the Linux kernel.
     ///
     /// Most architectures name a dedicated userop ([`is_syscall_userop`]).
-    /// Two lift their kernel entry through a general trap instruction and so
+    /// Some lift their kernel entry through a general trap instruction and so
     /// only count when the trap is the Linux syscall one: s390x `svc 0` (the
     /// number is in `r1`; `svc N` with N != 0 passes it as the immediate, which
     /// this does not model) and SPARC `ta 0x10` (32-bit) / `ta 0x6d` (64-bit).
     /// Any other `svc`/`ta` stays an unanswered userop.
     ///
     /// [`is_syscall_userop`]: crate::os::env::is_syscall_userop
-    fn is_syscall_entry(&self, name: &str, input_vals: &[u64]) -> bool {
+    pub(crate) fn is_syscall_entry(&self, name: &str, input_vals: &[u64]) -> bool {
         if crate::os::env::is_syscall_userop(name) {
             return true;
         }
         let first = input_vals.first().copied();
         match name {
+            // `trap #0` is the Linux entry; the other vectors are not.
+            "__m68k_trap" => self.arch.name.starts_with("68000") && first == Some(0),
             "supervisor_call" => self.arch.name.starts_with("s390x") && first == Some(0),
             "sw_trap" => {
                 let linux_trap = if self.arch.pointer_size == 8 {
@@ -1893,6 +2146,13 @@ impl Emulator {
                     0x10
                 };
                 self.arch.name.starts_with("sparc") && first == Some(linux_trap)
+            }
+            // SH-3/SH-4 Linux: `trapa #0x10..=0x1f` is a system call (the low
+            // nibble says how many arguments the caller set). Lower vectors and
+            // the `trapa #0x3x` breakpoint and BUG traps stay unanswered.
+            "TrapAlways" => {
+                self.arch.name.starts_with("SuperH4:")
+                    && first.is_some_and(|vector| (0x10..=0x1f).contains(&vector))
             }
             _ => false,
         }
@@ -1965,9 +2225,41 @@ impl Emulator {
         }
     }
 
+    /// The same for `division_result(overflow, old, new)`: `old` or `new`, by `overflow`.
+    fn shadow_division_result(
+        &mut self,
+        op: &PcodeOp,
+        taint: Option<&crate::core::TaintOpSnapshot>,
+        symbolic: Option<&SymbolicOpSnapshot>,
+    ) {
+        use fission_solver::SymExpr;
+        self.apply_taint_to_op_with_snapshot(op, None, taint);
+        let (Some(snapshot), Some(out)) = (symbolic, op.output.as_ref()) else {
+            return;
+        };
+        if !self.snapshot_any_symbolic(snapshot, &[1, 2, 3]) {
+            return;
+        }
+        let operands = [1, 2, 3].map(|k| self.snapshot_operand_value(op, snapshot, k));
+        let [Some(overflow), Some(old), Some(new)] = operands else {
+            return;
+        };
+        let bits = u32::from(op.inputs[1].size) * 8;
+        let node = self.solver.register_node(SymExpr::Ite {
+            cond: Box::new(SymExpr::new_eq(overflow, SymExpr::new_const(0, bits))),
+            t: Box::new(new),
+            f: Box::new(old),
+        });
+        for i in 0..u64::from(out.size) {
+            self.state
+                .set_shadow_memory(out.space_id, out.offset + i, node);
+        }
+    }
+
     /// Count a `CALLOTHER` that ran with a symbolic or tainted argument: no shadow model connects
     /// its result to its arguments, so that dependency is gone from here on. Count only.
-    /// (`float_to_unsigned` keeps its dependency: [`Self::shadow_float_to_unsigned`].)
+    /// (`float_to_unsigned` and `division_result` keep their dependency,
+    /// [`Self::shadow_float_to_unsigned`], and so does a change of format, [`crate::arch::byte_moves`].)
     ///
     /// Two sources are counted under separate keys. The operands the op names are counted under the
     /// userop's name. A supervisor call (`syscall`, `svc`, ...) names none: its arguments are
@@ -1989,7 +2281,9 @@ impl Emulator {
             .get(&id)
             .cloned()
             .unwrap_or_else(|| format!("userop_{id}"));
-        if named_operands && name != FLOAT_TO_UNSIGNED {
+        let keeps_dependency = matches!(&*name, FLOAT_TO_UNSIGNED | DIVISION_RESULT)
+            || crate::arch::byte_moves::keeps_shadow(&name);
+        if named_operands && !keeps_dependency {
             self.metrics.note_shadow_dependency_dropped(&name);
         }
         if crate::os::env::is_syscall_userop(&name) && self.syscall_registers_shadowed() {

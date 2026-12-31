@@ -516,7 +516,9 @@ fn vector_contract_rejects_unsupported_widths_endianness_and_unknown_policies() 
         "32B unmodeled SVE-width NEON_umaxp must fail"
     );
 
-    // Big-endian endianness rejection test on valid 16B shape:
+    // Big-endian AArch64 reverses registers into the handlers' lane order; no
+    // other big-endian machine gets them.
+    arm_emu.arch.name = "ARM:BE:32:v8";
     arm_emu.arch.endian = fission_emulator::arch::Endianness::Big;
     let q0_16 = Varnode {
         size: 16,

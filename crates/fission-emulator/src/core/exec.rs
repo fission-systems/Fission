@@ -4,6 +4,7 @@ use super::types::{
     GuestFault, GuestTrap, IS_INTERRUPTED, MAX_TB_INSNS, RunOutcome, TtdSeekRefused,
 };
 use crate::os::env::HleResult;
+use crate::pcode::page_map::AccessKind;
 use crate::snapshot::EmulatorSnapshot;
 use crate::trace::TraceEntry;
 use anyhow::Result;
@@ -50,20 +51,27 @@ impl Emulator {
         let mut flowing_override: Option<fission_sleigh::runtime::PackedContextOverride> =
             self.flowing_context;
 
-        for _ in 0..MAX_TB_INSNS {
-            if (cur & !0xFFF) != page {
+        // Slots of a parallel packet run as one instruction (`crate::packet`).
+        let packet_rule = crate::packet::PacketRule::for_language(self.arch.name);
+        let mut slots: Vec<crate::packet::Slot> = Vec::new();
+        let mut packet_start = cur;
+        let mut packet_accesses_memory = false;
+
+        // A packet, once begun, is collected whole.
+        while !slots.is_empty() || out.len() < MAX_TB_INSNS {
+            if slots.is_empty() && (cur & !0xFFF) != page {
                 break;
             }
             // Stop before an already-cached block rather than decode its
             // instructions a second time into this one.
-            if !out.is_empty() && self.block_cache.lookup(cur).is_some() {
+            if slots.is_empty() && !out.is_empty() && self.block_cache.lookup(cur).is_some() {
                 break;
             }
             // And before a breakpoint, so the program counter lands exactly on
             // it at a block boundary where the run loop can see it. Not for the
             // first instruction: resuming from a breakpoint has to be able to
             // execute the instruction it stopped at.
-            if !out.is_empty() && self.is_breakpoint(cur) {
+            if slots.is_empty() && !out.is_empty() && self.is_breakpoint(cur) {
                 break;
             }
             // User-mode HLE trampolines live at/above `0xFFFFFFF0_0000_0000`
@@ -98,13 +106,27 @@ impl Emulator {
                 Err(first_error) => {
                     // A CROSSBUILD decode may read words earlier in the same
                     // instruction packet (Hexagon). Retry with a window that
-                    // includes the preceding bytes of the current page; if
-                    // that cannot help, keep the original decode error.
+                    // includes the preceding bytes; if that cannot help, keep
+                    // the original decode error. A packet may start on the
+                    // previous page, which the window enters only when that
+                    // page is executable too.
                     let page_base = cur & !0xFFF;
-                    if cur == page_base {
+                    let floor = match page_base.checked_sub(1) {
+                        Some(previous)
+                            if self
+                                .state
+                                .page_map
+                                .check_access(previous, AccessKind::Execute)
+                                .is_ok() =>
+                        {
+                            page_base - 0x1000
+                        }
+                        _ => page_base,
+                    };
+                    if cur == floor {
                         return Err(decode_error(first_error));
                     }
-                    let window_base = cur.saturating_sub(16).max(page_base);
+                    let window_base = cur.saturating_sub(16).max(floor);
                     let retry = (|| -> Result<_> {
                         let window_len = usize::try_from(cur - window_base + 16)
                             .map_err(|_| anyhow::anyhow!("decode window length overflow"))?;
@@ -178,6 +200,43 @@ impl Emulator {
                 ram,
             )?;
 
+            // A delay-slot branch's p-code includes its slot instruction's
+            // (MIPS/SPARC/SH/MicroBlaze), so falling through must step past
+            // the slot too, or the slot runs a second time. The lifter reports
+            // how many slot bytes it emitted; `inst_len` covers the branch alone.
+            let total_len = inst_len.saturating_add(u64::from(details.delay_slot_bytes));
+            let mut insn_pc = cur;
+            let mut len = total_len;
+            if let Some(rule) = packet_rule {
+                let continues = rule.continues(cur, &bytes_vec, total_len, slots.len());
+                if continues || !slots.is_empty() {
+                    if slots.is_empty() {
+                        packet_start = cur;
+                    }
+                    slots.push(crate::packet::Slot {
+                        next_pc: cur.wrapping_add(total_len),
+                        skips_rest: rule.skips_rest(&bytes_vec),
+                        merges_into_packet: rule.merges_into_packet(&bytes_vec),
+                        ops: std::mem::take(&mut pcode_ops),
+                    });
+                    if continues {
+                        cur = cur.wrapping_add(total_len);
+                        continue;
+                    }
+                    insn_pc = packet_start;
+                    len = cur.wrapping_add(total_len).wrapping_sub(packet_start);
+                    pcode_ops = crate::packet::combine(
+                        packet_start,
+                        std::mem::take(&mut slots),
+                        self.state.register_space(),
+                        self.state.unique_space(),
+                    );
+                }
+            }
+            packet_accesses_memory |= pcode_ops
+                .iter()
+                .any(|op| matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store));
+
             let terminates = pcode_ops.iter().any(|op| {
                 matches!(
                     op.opcode,
@@ -211,24 +270,16 @@ impl Emulator {
             // Only the memory instructions end a block, not every one, and
             // only while something is watching -- arming and disarming both
             // flush the block cache, so no block outlives the decision.
-            let touches_memory = !self.watchpoints.is_empty()
-                && pcode_ops
-                    .iter()
-                    .any(|op| matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store));
+            let touches_memory = !self.watchpoints.is_empty() && packet_accesses_memory;
+            packet_accesses_memory = false;
 
-            // A delay-slot branch's p-code includes its slot instruction's
-            // (MIPS/SPARC/SH/MicroBlaze), so falling through must step past
-            // the slot too, or the slot runs a second time. The lifter reports
-            // how many slot bytes it emitted; `inst_len` covers the branch alone.
-            let total_len = inst_len.saturating_add(u64::from(details.delay_slot_bytes));
-            let len = total_len as u32;
             out.push(GuestInsn {
-                pc: cur,
-                len,
+                pc: insn_pc,
+                len: len as u32,
                 ops: pcode_ops,
             });
             flowing_after.push(flowing_override);
-            cur = cur.wrapping_add(len as u64);
+            cur = cur.wrapping_add(total_len);
             if terminates || touches_memory {
                 break;
             }
@@ -731,7 +782,8 @@ impl Emulator {
             }
 
             // ── HLE Trap Check (before fetch/compile — magic is not code) ────
-            if self.pc >= self.magic_range.0 && self.pc < self.magic_range.1 {
+            let gateway = crate::os::linux::parisc::is_gateway_entry(self);
+            if gateway || (self.pc >= self.magic_range.0 && self.pc < self.magic_range.1) {
                 // A seek whose budget is spent keeps dispatching the stubs it
                 // stands on (see the budget check above); bound the chain.
                 if self.ttd_seek_run && self.max_inst.is_some_and(|l| self.inst_count >= l) {
@@ -746,7 +798,9 @@ impl Emulator {
                     }
                 }
                 let magic = self.pc;
-                let func_name = {
+                let func_name = if gateway {
+                    "gateway".to_string()
+                } else {
                     let opt = self.os.resolve_stub(&self.binary, magic);
                     opt.unwrap_or_else(|| format!("Unknown@0x{:X}", magic))
                 };
@@ -758,7 +812,15 @@ impl Emulator {
                 // A seek settling on this stub ends at its step whatever the
                 // stub touches, as a block's hit does not end it either.
                 let settling = self.seek_is_settling();
-                let result = self.dispatch_hle_observed(magic, &func_name)?;
+                // The gateway page is the kernel, not an import: what it leaves
+                // unanswered is not varied, so the run stays unproven.
+                let dispatched = if gateway { None } else { self.before_import() };
+                let result = if gateway {
+                    crate::os::linux::parisc::enter_gateway(self)?
+                } else {
+                    self.dispatch_hle_observed(magic, &func_name)?
+                };
+                self.vary_import(dispatched, &result)?;
 
                 match result {
                     HleResult::Deadlock => {

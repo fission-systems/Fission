@@ -1376,6 +1376,15 @@ its argument registers are recorded in `calls`, VALUE is returned, and every
 byte stored outside the function's frame is listed in `writes`. This executes
 the binary's code in the emulator; use it only on binaries you may run.
 
+An instruction, import or system call the emulator does not answer gives a zero
+the run goes on with. `call` then repeats the run with other values in its place.
+If the report changes, or the operation could have done more than give a value
+(it has no result, or it was handed writable memory), `call` fails and names the
+operations. Otherwise it prints the report with the operations listed in
+`unanswered`: the result was the same for every value tried, but whatever else
+they would have done is not in it. `call` also refuses `--arg` for JVM and Dalvik
+bytecode, whose parameters live in the callee's own frame.
+
 `--host-files allow|deny` (also on `sandbox` and `fuzz`) decides whether the
 emulated program may open host files: `allow` (the default) lets it open any
 existing host path, which dynamic-loader library search relies on; `deny`

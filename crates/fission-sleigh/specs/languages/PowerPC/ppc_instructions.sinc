@@ -1674,7 +1674,8 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	fD = f- fused_multiply_add(fA, fC, fB);
+	local r:8 = fused_multiply_add(fA, fC, fB);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1693,7 +1694,8 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	fD = f- fused_multiply_add(fA, fC, fB);
+	local r:8 = fused_multiply_add(fA, fC, fB);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1714,7 +1716,8 @@
 	local tmpfB = fB;
 	local tmpfC = fC;
 	tmp2:4 = fused_multiply_add(fA, fC, fB);
-	fD = f- float2float(tmp2);
+	local r:8 = float2float(tmp2);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1734,7 +1737,8 @@
 	local tmpfB = fB;
 	local tmpfC = fC;
 	tmp2:4 = fused_multiply_add(fA, fC, fB);
-	fD = f- float2float(tmp2);
+	local r:8 = float2float(tmp2);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMaddRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMaddInexact(tmpfA,tmpfC,tmpfB);
@@ -1754,7 +1758,8 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	fD = f- fused_multiply_sub(fA, fC, fB);
+	local r:8 = fused_multiply_sub(fA, fC, fB);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1773,7 +1778,8 @@
 	local tmpfA = fA;
 	local tmpfB = fB;
 	local tmpfC = fC;
-	fD = f- fused_multiply_sub(fA, fC, fB);
+	local r:8 = fused_multiply_sub(fA, fC, fB);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1794,7 +1800,8 @@
 	local tmpfB = fB;
 	local tmpfC = fC;
 	tmp2:4 = fused_multiply_sub(fA, fC, fB);
-	fD = f- float2float(tmp2);
+	local r:8 = float2float(tmp2);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -1814,7 +1821,8 @@
 	local tmpfB = fB;
 	local tmpfC = fC;
 	tmp2:4 = fused_multiply_sub(fA, fC, fB);
-	fD = f- float2float(tmp2);
+	local r:8 = float2float(tmp2);
+	fD = negate_unless_nan(r);
 	setFPRF(fD);
 #	fp_fr = floatMsubRoundedUp(tmpfA, tmpfC, tmpfB);
 #	fp_fi = floatMsubInexact(tmpfA,tmpfC,tmpfB);
@@ -2176,13 +2184,13 @@
 #lfs fr0,8(r2)	0xc0 02 00 08	
 :lfs	fD,dPlusRaOrZeroAddress 	is $(NOTVLE) & OP=48 & fD & dPlusRaOrZeroAddress
 {
-	fD = float2float(*:4(dPlusRaOrZeroAddress));
+	fD = ppc_double_from_single(*:4(dPlusRaOrZeroAddress));
 }
 #lfsu fr0,8(r2)	0xc0 02 00 08	
 :lfsu	fD,dPlusRaAddress 	is $(NOTVLE) & OP=49 & fD & dPlusRaAddress & A
 {
 	ea:$(REGISTER_SIZE) = dPlusRaAddress;
-	fD = float2float(*:4(ea));
+	fD = ppc_double_from_single(*:4(ea));
 	A = ea;
 }
 
@@ -2190,13 +2198,13 @@
 :lfsux	fD,A,B 	is $(NOTVLE) & OP=31 & fD & A & B & XOP_1_10=567 & BIT_0=0
 {
 	ea:$(REGISTER_SIZE) = A+B;
-	fD = float2float(*:4(ea));
+	fD = ppc_double_from_single(*:4(ea));
 	A = ea;
 }
 #lfsx fr0,r2,r0	0x7c 02 04 2e	
 :lfsx	fD,RA_OR_ZERO,B 	is $(NOTVLE) & OP=31 & fD & RA_OR_ZERO & B & XOP_1_10=535 & BIT_0=0
 {
-	fD = float2float(*:4(RA_OR_ZERO+B));
+	fD = ppc_double_from_single(*:4(RA_OR_ZERO+B));
 }
 #lha	r0,4(0)		0xa8 00 00 04
 #lha	r0,4(r2)	0xa8 02 00 04
@@ -2585,48 +2593,48 @@ define pcodeop lswxOp;
 }
 
 #mtfsfi 10,3		0xfc 00 01 0c
-:mtfsfi crfD,IMM4	is $(NOTVLE) & OP=63 & crfD & BITS_16_22=0 & IMM4 & BIT_11=0 & XOP_1_10=134 & Rc=0 
+:mtfsfi crfD,BITS_12_15	is $(NOTVLE) & OP=63 & crfD & BITS_16_22=0 & BITS_12_15 & BIT_11=0 & XOP_1_10=134 & Rc=0 
 {
 	tmp:8 = 0;
 	packFPSCR(tmp);
 	shift:1 = 28-(crfD*4);
 	mask:8 = 0xf << shift;
-	tmp1:8 = IMM4 << shift;
+	tmp1:8 = BITS_12_15 << shift;
 	tmp2:8 = (tmp & ~mask) | tmp1;
 	unpackFPSCR(tmp2);
 }
 
-:mtfsfi crfD,IMM4,1	is $(NOTVLE) & OP=63 & crfD & BITS_16_22=0 & IMM4 & BIT_11=1 & XOP_1_10=134 & Rc=0 
+:mtfsfi crfD,BITS_12_15,1	is $(NOTVLE) & OP=63 & crfD & BITS_16_22=0 & BITS_12_15 & BIT_11=1 & XOP_1_10=134 & Rc=0 
 {
 	tmp:8 = 0;
 	packFPSCR(tmp);
 	shift:1 = 60-(crfD*4);
 	mask:8 = 0xf << shift;
-	tmp1:8 = IMM4 << shift;
+	tmp1:8 = BITS_12_15 << shift;
 	tmp2:8 = (tmp & ~mask) | tmp1;
 	unpackFPSCR(tmp2);
 }
 
 #mtfsfi. 10,3		0xfc 00 01 0d
-:mtfsfi. crfD,IMM4	is $(NOTVLE) & OP=63 & crfD & BITS_16_22=0 & IMM4 & BIT_11=0 & XOP_1_10=134 & Rc=1
+:mtfsfi. crfD,BITS_12_15	is $(NOTVLE) & OP=63 & crfD & BITS_16_22=0 & BITS_12_15 & BIT_11=0 & XOP_1_10=134 & Rc=1
 {
 	tmp:8 = 0;
 	packFPSCR(tmp);
 	shift:1 = 28-(crfD*4);
 	mask:8 = 0xf << shift;
-	tmp1:8 = IMM4 << shift;
+	tmp1:8 = BITS_12_15 << shift;
 	tmp2:8 = (tmp & ~mask) | tmp1;
 	unpackFPSCR(tmp2);
 	cr1flags();
 }
 
-:mtfsfi. crfD,IMM4,1	is $(NOTVLE) & OP=63 & crfD & BITS_16_22=0 & IMM4 & BIT_11=1 & XOP_1_10=134 & Rc=1
+:mtfsfi. crfD,BITS_12_15,1	is $(NOTVLE) & OP=63 & crfD & BITS_16_22=0 & BITS_12_15 & BIT_11=1 & XOP_1_10=134 & Rc=1
 {
 	tmp:8 = 0;
 	packFPSCR(tmp);
 	shift:1 = 60-(crfD*4);
 	mask:8 = 0xf << shift;
-	tmp1:8 = IMM4 << shift;
+	tmp1:8 = BITS_12_15 << shift;
 	tmp2:8 = (tmp & ~mask) | tmp1;
 	unpackFPSCR(tmp2);
 	cr1flags();
@@ -3534,7 +3542,7 @@ CRM_val: crmval is CRM [crmval = CRM+0;] {export *[const]:1 crmval;}
 #stfs fr0,8(r2)	0xD0 02 00 08
 :stfs fS,dPlusRaOrZeroAddress		is $(NOTVLE) & OP=52 & fS & dPlusRaOrZeroAddress
 {
-	tmp:4 = float2float(fS);	
+	tmp:4 = ppc_single_from_double(fS);	
 	*:4(dPlusRaOrZeroAddress) = tmp;
 }
 
@@ -3542,7 +3550,7 @@ CRM_val: crmval is CRM [crmval = CRM+0;] {export *[const]:1 crmval;}
 #stfsu fr0,8(r2)	0xD4 02 00 08
 :stfsu fS,dPlusRaAddress			is $(NOTVLE) & OP=53 & fS & dPlusRaAddress & A
 {
-	tmp:4 = float2float(fS);	
+	tmp:4 = ppc_single_from_double(fS);	
 	*:4(dPlusRaAddress) = tmp;
 	A = dPlusRaAddress;
 }
@@ -3551,7 +3559,7 @@ CRM_val: crmval is CRM [crmval = CRM+0;] {export *[const]:1 crmval;}
 :stfsux fS,A,B	is $(NOTVLE) & OP=31 & fS & B & A & XOP_1_10=695 & BIT_0=0
 {
 	ea:$(REGISTER_SIZE) = A + B;
-	tmp:4 = float2float(fS);
+	tmp:4 = ppc_single_from_double(fS);
 	*:4(ea) = tmp;
 	A = ea;
 }
@@ -3560,7 +3568,7 @@ CRM_val: crmval is CRM [crmval = CRM+0;] {export *[const]:1 crmval;}
 :stfsx fS,RA_OR_ZERO,B	is $(NOTVLE) & OP=31 & fS & B & RA_OR_ZERO & XOP_1_10=663 & BIT_0=0
 {
 	ea:$(REGISTER_SIZE) = RA_OR_ZERO + B;
-	tmp:4 = float2float(fS);
+	tmp:4 = ppc_single_from_double(fS);
 	*:4(ea) = tmp;
 }
 

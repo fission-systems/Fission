@@ -49,7 +49,9 @@
 //! enumerated ([`KnownBitsFacts::usable`]); otherwise every accessor gives the
 //! conservative answer. A computed jump (`BRANCHIND`) makes the edges
 //! incomplete: the jump-table targets the decoder records come from a table
-//! scan that can stop early.
+//! scan that can stop early. So does a direct jump whose target is not a block,
+//! except an unconditional one to an address outside the function's code: that
+//! is a tail call, and what it runs returns to the caller, not here.
 //!
 //! Other modelling choices, all conservative: `STORE` writes memory only
 //! (unless its space operand names tracked storage, which forgets everything);
@@ -69,9 +71,9 @@ use super::cond_const::{
 };
 use super::function_unique_space_id;
 use crate::block_cfg::{
-    build_address_to_index_map, build_layout_fallthrough_map, build_successor_index_map,
-    duplicate_block_start_count, instruction_local_branch_target_seq, resolve_branch_target_index,
-    same_block_forward_branch_target_op_idx,
+    branch_target_address, build_address_to_index_map, build_layout_fallthrough_map,
+    build_successor_index_map, duplicate_block_start_count, instruction_local_branch_target_seq,
+    resolve_branch_target_index, same_block_forward_branch_target_op_idx,
 };
 use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
@@ -135,6 +137,9 @@ struct OpFact {
     taken: bool,
     /// A `CBranch` was seen to fall through.
     fallthrough: bool,
+    /// The bits of a `ValueUserOp`'s last operand that are the same on every
+    /// execution, and their values.
+    last_operand: (u64, u64),
 }
 
 /// Published result of one analysis run.
@@ -199,14 +204,26 @@ impl KnownBitsFacts {
                 reached: true,
                 taken: true,
                 fallthrough: false,
+                ..
             }) => BranchFact::AlwaysTaken,
             Some(OpFact {
                 reached: true,
                 taken: false,
                 fallthrough: true,
+                ..
             }) => BranchFact::NeverTaken,
             _ => BranchFact::Unknown,
         }
+    }
+
+    /// The bits of the last operand of the `ValueUserOp` at `(block, op)` that
+    /// are proven the same on every execution, as a mask, and their values. A
+    /// user operation takes its control word (a rounding mode) there. The mask
+    /// is 0 when nothing is proven and for every other op.
+    #[must_use]
+    pub fn last_operand_bits(&self, block: usize, op: usize) -> (u64, u64) {
+        self.op_fact(block, op)
+            .map_or((0, 0), |fact| fact.last_operand)
     }
 }
 
@@ -1181,7 +1198,7 @@ fn plan_block(
                 taken = op.inputs.first().and_then(|input| {
                     resolve_branch_target_index(func, address_to_index, idx, op, input)
                 });
-                if taken.is_none() {
+                if taken.is_none() && !is_tail_call(func, op) {
                     *reachability_complete = false;
                 }
             }
@@ -1198,6 +1215,31 @@ fn plan_block(
         fall,
         successors: successors.to_vec(),
     }
+}
+
+/// An unconditional jump to an address outside `func`'s code. A conditional one
+/// is not accepted: compilers move the unlikely part of a function elsewhere
+/// and reach it that way, and such a part jumps back into this code.
+fn is_tail_call(func: &PcodeFunction, op: &PcodeOp) -> bool {
+    if op.opcode != PcodeOpcode::Branch {
+        return false;
+    }
+    let numbering = crate::space::PcodeSpaceNumbering::detect(func);
+    let Some(target) = op
+        .inputs
+        .first()
+        .filter(|input| !input.is_constant)
+        .and_then(|input| branch_target_address(input, numbering))
+    else {
+        return false;
+    };
+    let addresses = || {
+        func.blocks.iter().flat_map(|block| {
+            std::iter::once(block.start_address).chain(block.ops.iter().map(|op| op.address))
+        })
+    };
+    addresses().min().is_some_and(|first| target < first)
+        || addresses().max().is_some_and(|last| target > last)
 }
 
 /// The internally looping instructions of `block`: per op, the end of the
@@ -1481,6 +1523,12 @@ impl KnownBitsAnalysis {
                 continue;
             }
 
+            if op.opcode == PcodeOpcode::ValueUserOp
+                && let Some(operand) = op.inputs.last()
+            {
+                facts[i].last_operand = self.common_bits(&state.envs, operand);
+            }
+
             if let Some(target) = plan.local[i] {
                 if op.opcode == PcodeOpcode::Branch {
                     merge(&mut pending[target], &state.envs);
@@ -1538,6 +1586,21 @@ impl KnownBitsAnalysis {
             exit.fall = state.envs;
         }
         Some((exit, facts))
+    }
+
+    /// The bits of `operand` known in every one of `envs` and the same in all
+    /// of them, and their values.
+    fn common_bits(&self, envs: &[Env], operand: &Varnode) -> (u64, u64) {
+        let values = envs.iter().map(|env| {
+            let value = env.read(operand, self.config.byte_order);
+            value.map_or((0, 0), |value| (value.mask, value.val))
+        });
+        values
+            .reduce(|(mask, val), (other, bits)| {
+                let mask = mask & other & !(val ^ bits);
+                (mask, val & mask)
+            })
+            .unwrap_or((0, 0))
     }
 
     /// A user op declared to have no effect, with no output.

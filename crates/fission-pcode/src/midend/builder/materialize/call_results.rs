@@ -25,7 +25,13 @@ impl<'a> PreviewBuilder<'a> {
         op_idx: usize,
         op: &PcodeOp,
     ) -> bool {
-        if op.inputs.len() < 3 || !op.inputs[2].is_constant {
+        if op.inputs.len() < 3 {
+            return false;
+        }
+        if self.is_constant_the_call_itself_pushes(block, op_idx, op) {
+            return true;
+        }
+        if !op.inputs[2].is_constant {
             return false;
         }
         let Some((next_idx, next_call)) = block
@@ -42,6 +48,54 @@ impl<'a> PreviewBuilder<'a> {
         }
         let ret_addr = op.inputs[2].constant_val as u64;
         ret_addr > next_call.address && ret_addr.saturating_sub(next_call.address) <= 0x10
+    }
+
+    /// A store through the stack pointer inside a call instruction, before it
+    /// transfers control, whose value is made of constants only: the return
+    /// address, or one byte of it on a machine that pushes byte by byte (AVR).
+    fn is_constant_the_call_itself_pushes(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        op: &PcodeOp,
+    ) -> bool {
+        /// Whether the instruction that ends with `ops` made `value` of
+        /// constants only.
+        fn is_constant(ops: &[PcodeOp], address: u64, value: &Varnode) -> bool {
+            if value.is_constant {
+                return true;
+            }
+            let end = |vn: &Varnode| vn.offset.saturating_add(u64::from(vn.size));
+            let writer = ops
+                .iter()
+                .enumerate()
+                .rev()
+                .take_while(|(_, op)| op.address == address)
+                .find_map(|(idx, op)| {
+                    let output = op.output.as_ref()?;
+                    let overlaps = output.space_id == value.space_id
+                        && output.offset < end(value)
+                        && value.offset < end(output);
+                    overlaps.then_some((idx, op, output))
+                });
+            writer.is_some_and(|(idx, op, output)| {
+                is_unique_space_id(output.space_id)
+                    && output.offset <= value.offset
+                    && end(value) <= end(output)
+                    && !matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::CallOther)
+                    && op
+                        .inputs
+                        .iter()
+                        .all(|input| is_constant(&ops[..idx], address, input))
+            })
+        }
+
+        self.is_stack_pointer_operand(&op.inputs[1])
+            && block.ops[op_idx + 1..]
+                .iter()
+                .take_while(|next| next.address == op.address)
+                .any(|next| matches!(next.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))
+            && is_constant(&block.ops[..op_idx], op.address, &op.inputs[2])
     }
 
     pub(super) fn call_result_registers(&self) -> Vec<Varnode> {

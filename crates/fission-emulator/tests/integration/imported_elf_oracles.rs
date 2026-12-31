@@ -4833,3 +4833,151 @@ fn alpha_linux_syscalls_and_userops_match_qemu() {
         .collect();
     assert_eq!(results, EXPECTED, "{}", emu.metrics.summary_line());
 }
+
+// The oracles below are the architecture manuals' definitions; no simulator for
+// ARC, AMDGPU or SBF is installed, so none of them was run on hardware.
+
+/// ARCv2: a predicated instruction in a delay slot that does not execute must
+/// not skip the delayed jump that owns the slot, and `bl.d` links to the
+/// address after its slot.
+#[test]
+fn arc_delay_slot_predicate_and_delayed_link_match_the_manual() {
+    // pred_slot: mov r0,1; cmp r1,0; j_s.d [blink]; mov.eq r0,2; mov r0,99; j_s [blink]
+    // callee (+0x14): j_s [blink]
+    // bld (+0x16): mov r12,blink; bl.d callee; nop_s; add r0,r0,1; j_s [r12]
+    let code: [u8; 38] = [
+        0x4a, 0x20, 0x40, 0x00, 0x4c, 0x21, 0x00, 0x80, 0xe0, 0x7f, 0xca, 0x20, 0xa1, 0x00, 0x8a,
+        0x20, 0xc1, 0x08, 0xe0, 0x7e, 0xe0, 0x7e, 0x0a, 0x24, 0xc0, 0x17, 0xfe, 0x0f, 0xef, 0xff,
+        0xe0, 0x78, 0x40, 0x20, 0x40, 0x00, 0x00, 0x7c,
+    ];
+    for (offset, r0, r1, expected) in [(0, 0, 0, 2), (0, 0, 5, 1), (0x16, 5, 0, 6)] {
+        let (elf, entry) = make_elf32(195, false, 0, &code);
+        let (mut emu, _) = build_emulator(elf, "ARC:LE:32:ARCv2", 64);
+        emu.pc = entry + offset;
+        emu.write_register_u64("r0", r0).unwrap();
+        emu.write_register_u64("r1", r1).unwrap();
+        emu.write_register_u64("blink", STOP_ADDR).unwrap();
+        let outcome = emu.run_until_pc(STOP_ADDR).expect("ARC run");
+        assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+        assert_eq!(
+            emu.read_register_u64("r0").unwrap(),
+            expected,
+            "+{offset:#x} r1={r1}"
+        );
+    }
+}
+
+/// ARCv2 HS: `mpyd`/`mpydu` write a register pair and the accumulator, and
+/// `std`/`ldd` move a pair with the lower address in the even register.
+#[test]
+fn arc_64_bit_multiply_load_and_store_match_the_manual() {
+    // mpydu r0,r0,r1; mpyd r8,r7,r7; mpyd r10,r7,5; std r0r1,[r4];
+    // ldd r2r3,[r4]; mpydu r12,r2,3; mov r5,r58; mov r6,r59; j_s [blink]
+    let code: [u8; 34] = [
+        0x19, 0x28, 0x40, 0x00, 0x18, 0x2f, 0xc8, 0x01, 0x58, 0x2f, 0x4a, 0x01, 0x00, 0x1c, 0x06,
+        0x00, 0x00, 0x14, 0x82, 0x01, 0x59, 0x2a, 0xcc, 0x00, 0x0a, 0x25, 0x80, 0x0e, 0x0a, 0x26,
+        0xc0, 0x0e, 0xe0, 0x7e,
+    ];
+    let (elf, _) = make_elf32(195, false, 0, &code);
+    let (mut emu, _) = build_emulator(elf, "ARC:LE:32:ARCv2", 64);
+    for (register, value) in [
+        ("r0", 0x4000_0001),
+        ("r1", 8),
+        ("r4", DATA_ADDR),
+        ("r7", 0xffff_fffd),
+        ("blink", STOP_ADDR),
+    ] {
+        emu.write_register_u64(register, value).unwrap();
+    }
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("ARC run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    for (register, expected) in [
+        ("r0", 8),
+        ("r1", 2),
+        ("r2", 8),
+        ("r3", 2),
+        ("r8", 9),
+        ("r9", 0),
+        ("r10", 0xffff_fff1),
+        ("r11", 0xffff_ffff),
+        ("r12", 24),
+        ("r13", 0),
+        ("r5", 24),
+        ("r6", 0),
+    ] {
+        assert_eq!(
+            emu.read_register_u64(register).unwrap(),
+            expected,
+            "{register}"
+        );
+    }
+}
+
+/// GCN bit searches and bit reversal (ISA manual definitions).
+#[test]
+fn amdgpu_bit_operations_match_the_isa_manual() {
+    // v_bfrev_b32 v1,v0; v_ffbh_u32 v2,v0; v_ffbl_b32 v3,v0; v_ffbh_i32 v4,v0;
+    // s_brev_b32 s4,s0; s_ff1_i32_b64 s5,s[0:1]; s_ff0_i32_b32 s6,s0;
+    // s_flbit_i32_i64 s7,s[0:1]; s_setpc_b64 s[30:31]
+    let code: [u8; 36] = [
+        0x00, 0x59, 0x02, 0x7e, 0x00, 0x5b, 0x04, 0x7e, 0x00, 0x5d, 0x06, 0x7e, 0x00, 0x5f, 0x08,
+        0x7e, 0x00, 0x08, 0x84, 0xbe, 0x00, 0x11, 0x85, 0xbe, 0x00, 0x0e, 0x86, 0xbe, 0x00, 0x15,
+        0x87, 0xbe, 0x1e, 0x1d, 0x80, 0xbe,
+    ];
+    let (elf, _) = make_elf64(224, false, 0x2c, &code);
+    let (mut emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX9", 64);
+    for (register, value) in [
+        ("exec", 1),
+        ("v0", 0x0001_2340),
+        ("s0", 0x0001_2340),
+        ("s1", 0x8899_aabb),
+        ("s30_31", STOP_ADDR),
+    ] {
+        emu.write_register_u64(register, value).unwrap();
+    }
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("AMDGPU run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    for (register, expected) in [
+        ("v1", 0x02c4_8000),
+        ("v2", 15),
+        ("v3", 6),
+        ("v4", 15),
+        ("s4", 0x02c4_8000),
+        ("s5", 6),
+        ("s6", 0),
+        ("s7", 1),
+    ] {
+        assert_eq!(
+            emu.read_register_u64(register).unwrap(),
+            expected,
+            "{register}"
+        );
+    }
+}
+
+/// Hexagon `swiz` and SBF `be64` reverse the byte order.
+#[test]
+fn hexagon_swiz_and_sbpf_be64_reverse_bytes() {
+    // { r0 = swiz(r0) }; { jumpr r31 }
+    let code = [0xe0, 0xc0, 0x80, 0x8c, 0x00, 0xc0, 0x9f, 0x52];
+    let mut emu = build_raw_emulator(&code, "Hexagon:LE:32:default", 64);
+    emu.write_register_u64("R0", 0x0102_0304).unwrap();
+    emu.write_register_u64("LR", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("Hexagon run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 0x0403_0201);
+
+    // be64 r0; exit
+    let code = [
+        0xdc, 0, 0, 0, 0x40, 0, 0, 0, //
+        0x95, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let (elf, _) = make_elf64(263, false, 0, &code);
+    let (mut emu, _) = build_emulator(elf, "sBPF:LE:64:v1", 64);
+    emu.write_register_u64("r0", 0x1122_3344_5566_7788).unwrap();
+    emu.write_register_u64("r10", DATA_ADDR + 0x4000).unwrap();
+    emu.write_register_u64("RA", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("sBPF run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 0x8877_6655_4433_2211);
+}

@@ -31,6 +31,17 @@ define alignment=2;
 @define DATASIZE "2"
 @endif
 
+# Data addresses of SPL, SPH and SREG: I/O addresses 0x3d-0x3f plus IO_START.
+@if IO_START == "0"
+@define SPL_DATA "0x3d"
+@define SPH_DATA "0x3e"
+@define SREG_DATA "0x3f"
+@else
+@define SPL_DATA "0x5d"
+@define SPH_DATA "0x5e"
+@define SREG_DATA "0x5f"
+@endif
+
 # mem space should really be the default, but the loading scripts will
 # prefer the code space as the default.  By being explicit for every
 # instruction, we can eliminate the ambiguity for at least the
@@ -43,7 +54,8 @@ define space register type=register_space size=2;
 define space mem type=ram_space size=$(DATASIZE) wordsize=1;
 
 # this is a byte address space that should be overlayed on top of the code space
-define space codebyte type=ram_space size=$(PCBYTESIZE) wordsize=1;
+# RAMPZ:Z is 24 bits, whatever the program counter's width.
+define space codebyte type=ram_space size=3 wordsize=1;
 
 # Using decimal rather than hex to match specs
 # General registers start at 0 in the iospace for earlier avr8 processors
@@ -341,33 +353,56 @@ op1RrPair: op1RrPairLow  is op1RrPairSel=0 & op1RrPairLow { tmp:2 = op1RrPairLow
 # The processor is post-decremented, and because of the way the compiler
 # manipulates the stack pointer it's important to get this correct.
 @if PCBYTESIZE == "2"
-macro pushPC(val) {
-    SP = SP - 1;
-    *[mem]:2 SP = val;
+# The return address, a word address, is big-endian in memory: the low byte is pushed
+# first. `next` is the byte address of the instruction after the call.
+macro pushPC(next) {
+	local low:4 = next >> 1;
+	*[mem]:1 SP = low:1;
+	SP = SP - 1;
+	local high:4 = next >> 9;
+	*[mem]:1 SP = high:1;
 	SP = SP - 1;
 }
-	
+
 macro popPC(val) {
-    SP = SP + 1;
-	val = *[mem]:2 SP;
+	SP = SP + 1;
+	local swapped:2 = *[mem]:2 SP;
+	val = (swapped << 8) | (swapped >> 8);
 	SP = SP + 1;
 }
 
 @else # PCBYTESIZE == 3
-macro pushPC(val) {
-	SP = SP - 2;
-	*[mem]:3 SP = val;
+macro pushPC(next) {
+	local low:4 = next >> 1;
+	*[mem]:1 SP = low:1;
+	SP = SP - 1;
+	local middle:4 = next >> 9;
+	*[mem]:1 SP = middle:1;
+	SP = SP - 1;
+	local high:4 = next >> 17;
+	*[mem]:1 SP = high:1;
 	SP = SP - 1;
 }
-	
+
 macro popPC(val) {
-    SP = SP + 1;
-	val = *[mem]:3 SP;
+	SP = SP + 1;
+	local swapped:3 = *[mem]:3 SP;
+	val = (swapped << 16) | (swapped & 0xff00) | (swapped >> 16);
 	SP = SP + 2;
 }
 
 @endif
-	
+
+# The word of program memory a byte address falls in, read for reference recovery only.
+macro touchFlashWord(byteptr) {
+	local word:3 = byteptr >> 1;
+@if PCBYTESIZE == "2"
+	local falseRead:1 = *[code]:1 word:2;
+@else
+	local falseRead:1 = *[code]:1 word;
+@endif
+}
+
 macro push8(val) {
 	*[mem]:1 SP = val;
 	SP = SP -1;
@@ -380,7 +415,11 @@ macro pop8(val) {
 
 
 
-# .slaspec shortcoming: Hflag isn't computed for most results
+# Carry out of, or borrow into, bit 3 of an 8-bit add or subtract.
+macro setHflag(a,b,result) {
+	$(Hflag) = ((a ^ b ^ result) & 0x10) != 0;
+}
+
 macro setSflag() {
 	$(Sflag) = $(Nflag) ^ $(Vflag);
 }
@@ -395,6 +434,7 @@ macro doSubtract(pre,sub,res) {
 	local x = pre - sub;
 	$(Vflag) = sborrow(pre,sub);
 	$(Cflag) = (pre < sub);
+	setHflag(pre,sub,x);
 	setResultFlags(x);
 	$(Sflag) = pre s< sub;
 	res = x;
@@ -407,6 +447,7 @@ macro doSubtractWithCarry(pre,sub,res) {
 	local oldZflag = $(Zflag);
 	$(Vflag) = sborrow(pre,sub) ^^ sborrow(partial, $(Cflag));
 	$(Cflag) = (pre < sub) || (partial < $(Cflag));
+	setHflag(pre,sub,x);
 	setResultFlags(x);
 	$(Sflag) = $(Nflag)^$(Vflag);
 	$(Zflag) = oldZflag & $(Zflag);
@@ -561,8 +602,10 @@ define pcodeop break;
 # Rd,Rr
 :adc RdFull,RrFull               is phase=1 & ophi6=0x7 & RdFull & RrFull {
 	local res = RdFull + RrFull + $(Cflag);
-	$(Cflag) = carry(RdFull, RrFull) || carry(RdFull + RrFull, $(Cflag));
-	$(Vflag) = scarry(RdFull, RrFull) ^^ scarry(RdFull + RrFull, $(Cflag));
+	local carryIn = $(Cflag);
+	$(Cflag) = carry(RdFull, RrFull) || carry(RdFull + RrFull, carryIn);
+	$(Vflag) = scarry(RdFull, RrFull) ^^ scarry(RdFull + RrFull, carryIn);
+	setHflag(RdFull,RrFull,res);
 	setResultFlags(res);
 	RdFull = res;
 }
@@ -571,6 +614,7 @@ define pcodeop break;
 	local res = RdFull + RrFull;
 	$(Cflag) = carry(RdFull,RrFull);
 	$(Vflag) = scarry(RdFull,RrFull);
+	setHflag(RdFull,RrFull,res);
 	setResultFlags(res);
 	RdFull = res;
 }
@@ -579,7 +623,7 @@ define pcodeop break;
 	local pre = Rdw2;
 	Rdw2 = Rdw2 + zext(K6);
 	$(Cflag) = carry(pre,zext(K6));
-	$(Vflag) = scarry(Rdw2,zext(K6));
+	$(Vflag) = scarry(pre,zext(K6));
 	setResultFlags(Rdw2);
 }
 # and Rd,Rr
@@ -641,8 +685,7 @@ define pcodeop break;
 }
 # call k - todo - handle upper bits for 24 bit architecture
 :call abs22dst                   is phase=1 & (ophi7=0x4a & op1to3=0x7) ... & abs22dst {
-	tmp:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(tmp);
+	pushPC(inst_next);
 	PC = &abs22dst;
 	call abs22dst;
 }
@@ -691,6 +734,7 @@ define pcodeop break;
 	local x = RdFull - RrFull;
 	$(Cflag) = (RdFull < RrFull);
 	$(Vflag) = sborrow(RdFull,RrFull);
+	setHflag(RdFull,RrFull,x);
 	setResultFlags(x);
 # but doesn't set result into a register
 }
@@ -753,8 +797,7 @@ define pcodeop decrypt;
 
 @if HASEIND == "1"
 :eicall                          is phase=1 & ophi16=0x9519 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+	pushPC(inst_next);
 	PC = zext(Z) | (zext(EIND) << 16);
 	call [PC];
 }
@@ -766,30 +809,27 @@ define pcodeop decrypt;
 
 @endif
 
-@if PCBYTESIZE == "3"
 :elpm                            is phase=1 & ophi16=0x95d8 {
 	ptr:3 = zext(Z) | (zext(RAMPZ) << 16);
-	local falseRead:1 = *[code]:2 (ptr >> 1);
+	touchFlashWord(ptr);
 	R0 = *[codebyte]:1 ptr;
 }
 
 :elpm RdFull, Z                  is phase=1 & ophi7=0x48 & oplow4=0x6 & RdFull & Z {
 	ptr:3 = zext(Z) | (zext(RAMPZ) << 16);
-    local falseRead:1 = *[code]:1 (ptr >> 1);
+    touchFlashWord(ptr);
 	RdFull = *[codebyte]:1 ptr;
 }
 
 ElpmPlus: Z^"+" is Z {}
 :elpm RdFull, ElpmPlus is phase=1 & ophi7=0x48 & oplow4=0x7 & RdFull & ElpmPlus {
 	ptr:3 = zext(Z) | (zext(RAMPZ) << 16);
-	local falseRead:1 = *[code]:1 (ptr >> 1);
+	touchFlashWord(ptr);
 	RdFull = *[codebyte]:1 ptr;
 	ptr = ptr + 1;
 	Z = ptr:2;
 	RAMPZ = ptr[16,8];
 }
-
-@endif
 
 :eor RdFull,RrFull               is phase=1 & ophi6=0x9 & RdFull & RrFull {
 	RdFull = RdFull ^ RrFull;
@@ -797,14 +837,34 @@ ElpmPlus: Z^"+" is Z {}
 	setResultFlags(RdFull);
 }
 
-# Manual uses fmul.  I prefer fracmul to distinguish from floating point
-:fracmul RdHi,RrHi               is phase=1 & ophi9=0x6 & opbit3=1 & RdHi & RrHi { todo(); }
-:fracmuls RdHi,RrHi              is phase=1 & ophi9=0x7 & opbit3=0 & RdHi & RrHi { todo(); }
-:fracmulsu RdHi,RrHi             is phase=1 & ophi9=0x7 & opbit3=1 & RdHi & RrHi { todo(); }
+# Fractional multiply: C is bit 15 of the product, R1:R0 is the product shifted left once.
+macro setFracMul(product) {
+	$(Cflag) = (product s< 0);
+	R1R0 = product << 1;
+	$(Zflag) = (R1R0 == 0);
+}
+
+:fmul RdHi3,RrHi3                is phase=1 & ophi8=0x3 & opbit7=0 & opbit3=1 & RdHi3 & RrHi3 {
+	a:2 = zext(RdHi3);
+	b:2 = zext(RrHi3);
+	local product:2 = a * b;
+	setFracMul(product);
+}
+:fmuls RdHi3,RrHi3               is phase=1 & ophi8=0x3 & opbit7=1 & opbit3=0 & RdHi3 & RrHi3 {
+	a:2 = sext(RdHi3);
+	b:2 = sext(RrHi3);
+	local product:2 = a * b;
+	setFracMul(product);
+}
+:fmulsu RdHi3,RrHi3              is phase=1 & ophi8=0x3 & opbit7=1 & opbit3=1 & RdHi3 & RrHi3 {
+	a:2 = sext(RdHi3);
+	b:2 = zext(RrHi3);
+	local product:2 = a * b;
+	setFracMul(product);
+}
 
 :icall                           is phase=1 & ophi16=0x9509 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+	pushPC(inst_next);
 	PC = zext(Z);
 	call [PC];
 }
@@ -907,6 +967,15 @@ LddYZq: Rstq^"+"^q6 is phase=1 & Rstq & q6 { local ptr = Rstq + zext(q6); export
 }
 @elif DATASIZE == "2"
 # lds Rd,k
+:lds RdFull,SPL                  is phase=1 & ophi7=0x48 & oplow4=0 & RdFull; next16=$(SPL_DATA) & SPL {
+	RdFull = SPL;
+}
+:lds RdFull,SPH                  is phase=1 & ophi7=0x48 & oplow4=0 & RdFull; next16=$(SPH_DATA) & SPH {
+	RdFull = SPH;
+}
+:lds RdFull,SREG                 is phase=1 & ophi7=0x48 & oplow4=0 & RdFull; next16=$(SREG_DATA) & SREG {
+	loadSREG(RdFull);
+}
 :lds RdFull,next16memPtrVal1     is phase=1 & ophi7=0x48 & oplow4=0 & RdFull; next16memPtrVal1 {
 	RdFull = next16memPtrVal1;
 }
@@ -928,21 +997,21 @@ LddYZq: Rstq^"+"^q6 is phase=1 & Rstq & q6 { local ptr = Rstq + zext(q6); export
 
 # lpm R0
 :lpm R0                          is phase=1 & ophi16=0x95c8 & R0 {
-	ptr:$(PCBYTESIZE) = zext(Z);
-	local falseRead:1 = *[code]:1 (ptr >> 1);
+	ptr:3 = zext(Z);
+	touchFlashWord(ptr);
 	R0 = *[codebyte]:$(PCBYTESIZE) ptr;
 }
 # lpm Rd,Z
 :lpm RdFull,Z                    is phase=1 & ophi7=0x48 & op1to3=0x2 & RdFull & Z & opbit0=0 {
-	ptr:$(PCBYTESIZE) = zext(Z);
-	local falseRead:1 = *[code]:1 (ptr >> 1);
+	ptr:3 = zext(Z);
+	touchFlashWord(ptr);
 	RdFull = *[codebyte]:$(PCBYTESIZE) ptr;
 }
 # lpm Rd,Z+
 LpmPlus: Z^"+" is Z {}
 :lpm RdFull,LpmPlus is phase=1 & ophi7=0x48 & op1to3=0x2 & RdFull & LpmPlus & opbit0=1 {
-  ptr:$(PCBYTESIZE) = zext(Z);
-  local falseRead:1 = *[code]:1 (ptr >> 1);
+  ptr:3 = zext(Z);
+  touchFlashWord(ptr);
   RdFull = *[codebyte]:$(PCBYTESIZE) ptr;
   Z = Z + 1;
 }
@@ -981,6 +1050,7 @@ LpmPlus: Z^"+" is Z {}
 	setMulFlags(R1R0);
 }
 :neg RdFull                      is phase=1 & ophi7=0x4a & oplow4=1 & RdFull {
+	$(Hflag) = ((RdFull & 0x0f) != 0);
 	RdFull = -RdFull;
 	$(Vflag) = (RdFull == 0x80);
 	$(Cflag) = (RdFull != 0);
@@ -1022,13 +1092,11 @@ LpmPlus: Z^"+" is Z {}
 
 # rcall . is used by the compiler to create space on the stack
 :rcall "."                       is phase=1 & ophi4=0xd & oplow12=0 {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+	pushPC(inst_next);
 }
 
 :rcall rel12dst                  is phase=1 & ophi4=0xd & rel12dst {
-	ptr:$(PCBYTESIZE) = inst_next >> 1;
-	pushPC(ptr);
+	pushPC(inst_next);
 	PC = &rel12dst;
 	call rel12dst;
 }
@@ -1122,16 +1190,16 @@ define pcodeop sleep;
 define pcodeop store_program_mem; # make this stand out.
 
 :spm Z                           is phase=1 & ophi16=0x95e8 & Z {
-	ptr:$(PCBYTESIZE) = zext(Z) << 1;
-	local falseWrite:1 = *[code]:1 (ptr >> 1);
+	ptr:3 = zext(Z) << 1;
+	touchFlashWord(ptr);
 	*[codebyte]:$(PCBYTESIZE) ptr = R1R0;
 	store_program_mem();
 }
 
 SpmPlus: Z^"+" is Z {}
 :spm SpmPlus is phase=1 & ophi16=0x95f8 & SpmPlus {
-  ptr:$(PCBYTESIZE) = zext(Z) << 1;
-  local falseWrite:1 = *[code]:1 (ptr >> 1);
+  ptr:3 = zext(Z) << 1;
+  touchFlashWord(ptr);
   *[codebyte]:$(PCBYTESIZE) ptr = R1R0;
   Z = Z + 1;
   store_program_mem();
@@ -1176,6 +1244,15 @@ StdYZq:  Rstq^"+"^q6  is Rstq & q6 { local ptr = Rstq + zext(q6); export ptr; }
 	K7addr = RdHi;
 }
 @elif DATASIZE == "2"
+:sts SPL,RdFull                  is phase=1 & ophi7=0x49 & oplow4=0 & RdFull; next16=$(SPL_DATA) & SPL {
+	SPL = RdFull;
+}
+:sts SPH,RdFull                  is phase=1 & ophi7=0x49 & oplow4=0 & RdFull; next16=$(SPH_DATA) & SPH {
+	SPH = RdFull;
+}
+:sts SREG,RdFull                 is phase=1 & ophi7=0x49 & oplow4=0 & RdFull; next16=$(SREG_DATA) & SREG {
+	storeSREG(RdFull);
+}
 :sts next16memPtrVal1,RdFull     is phase=1 & ophi7=0x49 & oplow4=0 & RdFull; next16memPtrVal1 {
 	next16memPtrVal1 = RdFull;
 }

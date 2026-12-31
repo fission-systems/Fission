@@ -313,6 +313,13 @@ fn build_borrowed_type_map<'a>(
     type_map
 }
 
+/// Rounds that grow the masks by exactly what each assignment stores. The
+/// masks grow from "no bits", so they say nothing until they stop growing. A
+/// loop that shifts by one, or counts up, gains one bit a round and would
+/// take up to 64; what still grows after these rounds is given every bit of
+/// its type instead.
+const EXACT_ROUNDS: usize = 20;
+
 fn compute_nz_masks_with_types(
     func: &PreHirFunction,
     type_map: &HashMap<&str, &NirType>,
@@ -341,8 +348,9 @@ fn compute_nz_masks_with_types(
         var_masks.insert(local.name.clone(), entry);
     }
 
-    let mut iterations = 0;
-    while iterations < 20 {
+    let mut round = 0;
+    loop {
+        let before = (round >= EXACT_ROUNDS).then(|| var_masks.clone());
         let mut changed = false;
         for local in &func.locals {
             if let Some(init) = &local.initializer {
@@ -365,7 +373,18 @@ fn compute_nz_masks_with_types(
         if !changed {
             break;
         }
-        iterations += 1;
+        if let Some(before) = before {
+            for (name, mask) in &mut var_masks {
+                if before.get(name) != Some(mask) {
+                    let whole = type_map
+                        .get(name.as_str())
+                        .map_or(u64::MAX, |ty| type_mask(ty));
+                    // Bits past its own type leave nothing to say of it.
+                    *mask = if *mask & !whole == 0 { whole } else { u64::MAX };
+                }
+            }
+        }
+        round += 1;
     }
 
     for (&name, &ty) in type_map {
@@ -822,6 +841,76 @@ mod tests {
         let mut shared = func;
         assert!(!apply_nz_mask_simplification_pass(&mut shared));
         assert_eq!(shared.body[1], assign("u", masked), "{:?}", shared.body);
+    }
+
+    /// `x = 1; while (n) { x = ((x << 1) & 0xffffffe) | 1; }` gains one bit a
+    /// round, so its masks still grew when the rounds ran out. What they held
+    /// then, 21 bits, was read as the answer and the mask was deleted.
+    #[test]
+    fn a_mask_over_a_value_a_loop_shifts_up_is_kept() {
+        let u32_ty = int(32, false);
+        let constant = |value| Box::new(PreHirExpr::Const(value, u32_ty.clone()));
+        let binary = |op, lhs, rhs| PreHirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs,
+            ty: u32_ty.clone(),
+        };
+        let assign = |rhs| PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("x".into()),
+            rhs,
+        };
+        let shifted_loop = |mask: i64| PreHirFunction {
+            params: vec![local("n", u32_ty.clone())],
+            locals: vec![local("x", u32_ty.clone())],
+            body: vec![
+                assign(PreHirExpr::Const(1, u32_ty.clone())),
+                PreHirStmt::While {
+                    cond: var("n"),
+                    body: vec![assign(binary(
+                        PreHirBinaryOp::Or,
+                        binary(
+                            PreHirBinaryOp::And,
+                            binary(PreHirBinaryOp::Shl, var("x"), constant(1)),
+                            constant(mask),
+                        ),
+                        constant(1),
+                    ))]
+                    .into(),
+                    origin: Default::default(),
+                },
+                PreHirStmt::Return(
+                    Some(binary(PreHirBinaryOp::And, var("x"), constant(mask | 1))),
+                    Default::default(),
+                ),
+            ],
+            ..PreHirFunction::default()
+        };
+
+        let mut wide = shifted_loop(0x0fff_fffe);
+        let before = wide.body.clone();
+        assert!(!apply_nz_mask_simplification_pass(&mut wide));
+        assert_eq!(wide.body, before);
+
+        // Control: the bits of a loop that settles in time are known, so the
+        // mask over its result goes and the one that bounds it stays.
+        let mut narrow = shifted_loop(0xfe);
+        let before = narrow.body.clone();
+        assert!(apply_nz_mask_simplification_pass(&mut narrow));
+        assert_eq!(narrow.body[1], before[1]);
+        assert_eq!(
+            narrow.body[2],
+            PreHirStmt::Return(Some(var("x")), Default::default())
+        );
+
+        // Control: a mask of the whole type is redundant whatever `x` holds.
+        let mut whole = shifted_loop(0xffff_fffe);
+        apply_nz_mask_simplification_pass(&mut whole);
+        assert_eq!(
+            whole.body[2],
+            PreHirStmt::Return(Some(var("x")), Default::default())
+        );
     }
 
     /// A width past 64 bits has no sign bit in a `u64` mask. Asking for one

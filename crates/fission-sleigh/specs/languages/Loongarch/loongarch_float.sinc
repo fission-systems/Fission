@@ -69,7 +69,7 @@ define pcodeop uncertain_fcsr;
 #la-fp.txt movfcc2fr mask=0x0114d400	[@orig_name=movcf2fr]
 #0x0114d400	0xffffff00	f0:5,c5:3	['freg0_5_s0', 'fcc5_3_s0']
 :movcf2fr FRD, fccJ                  is op10_31=0x4535 & FRD & fccJ {
-	FRD[0,1] = fccJ[0,1];
+	FRD = zext(fccJ);
 }
 
 #la-fp.txt movgr2fcc mask=0x0114d800	[@orig_name=movgr2cf]
@@ -152,13 +152,15 @@ define pcodeop uncertain_fcsr;
 #la-fp-s.txt fnmadd.s mask=0x08900000	
 #0x08900000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmadd.s  frD, frJ, frK, frA        is op20_31=0x89 & frD & frJ & frK & frA {
-	frD = f- fused_multiply_add(frJ, frK, frA);
+	local r:4 = fused_multiply_add(frJ, frK, frA);
+	frD = negate_unless_nan(r);
 }
 
 #la-fp-s.txt fnmsub.s mask=0x08d00000	
 #0x08d00000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmsub.s  frD, frJ, frK, frA        is op20_31=0x8d & frD & frJ & frK & frA {
-	frD = f- fused_multiply_sub(frJ, frK, frA);
+	local r:4 = fused_multiply_sub(frJ, frK, frA);
+	frD = negate_unless_nan(r);
 }
 
 

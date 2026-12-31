@@ -169,8 +169,16 @@ impl VectorRegisterBank {
             return None;
         }
         let mut best: Option<VectorRegisterSlot> = None;
+        // A narrower view shares a register's first byte in little-endian
+        // storage and its last byte in big-endian storage.
+        let big = emu.arch.endian != Endianness::Little;
         for (name, &(space_id, offset, size)) in &emu.register_map {
-            if space_id != reg_space || offset != out.offset {
+            let shared = if big {
+                offset + u64::from(size) == out.offset + u64::from(out.size)
+            } else {
+                offset == out.offset
+            };
+            if space_id != reg_space || !shared {
                 continue;
             }
             let size_usize = size as usize;
@@ -560,7 +568,10 @@ pub fn apply_vector_write(
     isa: VectorIsa,
     policy: UpperBitsPolicy,
 ) -> Result<VectorWriteAudit, VectorContractError> {
-    if emu.arch.endian != Endianness::Little {
+    // `data` numbers lanes from the least significant byte; big-endian
+    // AArch64 stores a register the other way round.
+    let big = emu.arch.endian != Endianness::Little;
+    if big && isa != VectorIsa::AArch64 {
         return Err(VectorContractError::UnsupportedEndianness(emu.arch.endian));
     }
     let out_size = out.size as usize;
@@ -574,8 +585,12 @@ pub fn apply_vector_write(
         return Err(VectorContractError::UnknownUpperPolicy);
     }
 
+    let mut stored = data.to_vec();
+    if big {
+        stored.reverse();
+    }
     emu.state
-        .write_space(out.space_id, out.offset, data)
+        .write_space(out.space_id, out.offset, &stored)
         .map_err(|_| VectorContractError::StorageWriteFailed)?;
 
     let slot = VectorRegisterBank::resolve_enclosing_slot(emu, out, isa);
@@ -587,8 +602,14 @@ pub fn apply_vector_write(
             if slot.is_some() && out_size < target_full {
                 let zero_len = target_full - out_size;
                 let zeros = vec![0u8; zero_len];
+                // The upper bits follow the value in little-endian storage and
+                // precede it in big-endian storage.
+                let upper = match &slot {
+                    Some(slot) if big => slot.offset,
+                    _ => out.offset + out_size as u64,
+                };
                 emu.state
-                    .write_space(out.space_id, out.offset + out_size as u64, &zeros)
+                    .write_space(out.space_id, upper, &zeros)
                     .map_err(|_| VectorContractError::StorageWriteFailed)?;
                 Ok(VectorWriteAudit {
                     written_bytes: out_size,

@@ -6,8 +6,10 @@ use super::types::{
     SEEK_SETTLE_DISPATCH_LIMIT, SymbolicAddressPolicy, SymbolicStdin, UnansweredUserop,
     UnansweredUseropCause, UnansweredUseropPolicy,
 };
-use crate::arch::ArchInfo;
+use crate::arch::{ArchInfo, McuReset, ResetEntry};
 use crate::os::env::OsEnvironment;
+use crate::pcode::page_map::prot;
+use crate::pcode::spaces::RegisterWindow;
 use crate::pcode::state::MachineState;
 use crate::trace::ExecutionTrace;
 use anyhow::Result;
@@ -290,6 +292,7 @@ impl Emulator {
             symbolic_address_policy: SymbolicAddressPolicy::default(),
             unanswered_userop_policy: UnansweredUseropPolicy::default(),
             pending_unanswered_userop: None,
+            made_up: Default::default(),
             symbolic_stdin: SymbolicStdin::default(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
@@ -352,12 +355,47 @@ impl Emulator {
         // stack `loader::map_binary_to_state` maps, which is also where the OS
         // images put theirs.
         let sp_base = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
-        // A biased ABI (SPARC V9) keeps its frame at `sp + bias`; leave the
-        // register-window save area there below the top of the stack.
-        let sp_init = sp_base
-            .saturating_sub(emu.arch.cc.register_window_save_bytes())
-            .saturating_sub(emu.arch.cc.stack_bias());
+        let narrow = emu
+            .register_location(emu.arch.sp_reg)
+            .ok()
+            .and_then(|(_, _, size)| crate::loader::narrow_stack(size, &emu.binary));
+        let reset = emu.arch.mcu_reset();
+        let sp_init = if let Some(sp) = emu.arch.fixed_stack_reset() {
+            sp
+        } else if let (Some((base, sp)), None) = (narrow, &reset) {
+            emu.state
+                .page_map
+                .map_region(base, 0x1000, crate::pcode::page_map::prot::RW, true);
+            sp
+        } else if emu.arch.cc.stack_grows_up() {
+            // The bottom, with a page for the caller's frame below it.
+            sp_base - crate::loader::DEFAULT_STACK_SIZE + 0x1000
+        } else {
+            // A biased ABI (SPARC V9) keeps its frame at `sp + bias`; leave the
+            // register-window save area there below the top of the stack.
+            sp_base
+                .saturating_sub(emu.arch.cc.register_window_save_bytes())
+                .saturating_sub(emu.arch.cc.stack_bias())
+        };
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
+        if let Some(reset) = &reset {
+            emu.apply_mcu_reset(reset)?;
+        }
+
+        // A flat image (raw, Intel HEX, S-record, UF2) on a 16-bit address
+        // space carries only its own bytes, so a part's RAM would be missing
+        // and the first stack push would fault. Without a memory map, the
+        // whole 64 KiB around the image is RAM. The Z380 has 32-bit registers
+        // but resets into Native mode, with that same 64 KiB space. A part with
+        // a reset record has said which memory it has.
+        if reset.is_none()
+            && (emu.arch.pointer_size == 2 || emu.arch.name.starts_with("Z380:"))
+            && crate::os::is_flat_image_format(&emu.binary.inner().format)
+        {
+            emu.state
+                .page_map
+                .map_region(0, 0x1_0000, crate::pcode::page_map::prot::RWX, true);
+        }
 
         // Architectural reset values for ordinary x86 floating-point state.
         // Some minimal language variants do not expose these registers.
@@ -376,11 +414,81 @@ impl Emulator {
         if emu.arch.name.starts_with("AARCH64") {
             crate::arch::aarch64::initialize_cpu_state(&mut emu)?;
         }
+        if emu.arch.name.starts_with("SuperH4:") {
+            // Linux starts SH-4 user code with FPSCR = 0x00080000: PR=1, double
+            // precision (`FPSCR_INIT`). The spec's FP constructors test the
+            // unpacked bytes, not FPSCR. A bare-metal image that starts from
+            // reset writes FPSCR itself.
+            emu.write_register_u64("FPSCR", 0x0008_0000)?;
+            emu.write_register_u64("FPSCR_PR", 1)?;
+        }
 
         // Enable PageFault checks for user-mode RAM after layout is ready.
         emu.state.enforce_page_faults = true;
 
         Ok(emu)
+    }
+
+    /// Put a microcontroller in its reset state. An OS image applied later
+    /// replaces the stack pointer. A flat image (raw, Intel HEX, S-record)
+    /// also gets the memory it does not carry, and the reset entry when
+    /// its own entry names no byte of the image.
+    fn apply_mcu_reset(&mut self, reset: &McuReset) -> Result<()> {
+        self.write_register_u64(self.arch.sp_reg, reset.stack_pointer)?;
+        let space = |name: &str| {
+            let by_name = &self.state.spaces_layout.by_name;
+            by_name
+                .get(name)
+                .copied()
+                .ok_or_else(|| anyhow::anyhow!("{} has no {name} space", self.arch.name))
+        };
+        if reset.register_window > 0 {
+            let window = RegisterWindow {
+                space: space("INTMEM")?,
+                len: reset.register_window,
+            };
+            self.state.spaces_layout.register_window = Some(window);
+        }
+        if !reset.sfr.is_empty() {
+            let sfr = space("SFR")?;
+            for &(address, value) in reset.sfr {
+                self.state.write_space(sfr, address, &[value])?;
+            }
+        }
+        if !crate::os::is_flat_image_format(&self.binary.inner().format) {
+            return Ok(());
+        }
+        let in_image = |address: u64| {
+            self.binary.sections.iter().any(|s| {
+                address >= s.virtual_address && address - s.virtual_address < s.virtual_size
+            })
+        };
+        let entry = if in_image(self.pc) {
+            None
+        } else {
+            match reset.entry {
+                ResetEntry::At(address) => in_image(address).then_some(address),
+                ResetEntry::Vector16(vector) => self
+                    .binary
+                    .view_bytes_exact(vector, 2)
+                    .map(|b| u64::from(u16::from_be_bytes([b[0], b[1]]))),
+            }
+        };
+        let page = crate::pcode::page_map::PAGE_SIZE;
+        for address in reset.memory.clone().step_by(page as usize) {
+            if !self.state.page_map.is_mapped(address) {
+                self.state.page_map.map_region(
+                    address,
+                    page,
+                    prot::VALID | prot::READ | prot::WRITE,
+                    false,
+                );
+            }
+        }
+        if let Some(entry) = entry {
+            self.pc = entry;
+        }
+        Ok(())
     }
 
     /// Construct an emulator over a memory image that has no file behind it:
@@ -470,7 +578,9 @@ impl Emulator {
     ) -> Result<()> {
         // An ARM ELF marks a Thumb entry point with the address's low bit.
         self.pc = self.normalize_low_bit_code_entry(info.entry);
-        crate::os::linux::image_info::apply_stack_pointer(self, &info)?;
+        if self.arch.fixed_stack_reset().is_none() {
+            crate::os::linux::image_info::apply_stack_pointer(self, &info)?;
+        }
         if let Some(toc) = info.entry_toc {
             self.write_register_u64("r2", toc)?;
         }

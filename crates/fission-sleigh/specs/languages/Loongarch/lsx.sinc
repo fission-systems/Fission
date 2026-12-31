@@ -77,22 +77,22 @@
 	local k_0:4 = vrK(0);
 	local a_0:4 = vrA(0);
 	local r_0:4 = fused_multiply_add(j_0, k_0, a_0);
-	r_0 = f- r_0;
+	r_0 = negate_unless_nan(r_0);
 	local j_1:4 = vrJ(4);
 	local k_1:4 = vrK(4);
 	local a_1:4 = vrA(4);
 	local r_1:4 = fused_multiply_add(j_1, k_1, a_1);
-	r_1 = f- r_1;
+	r_1 = negate_unless_nan(r_1);
 	local j_2:4 = vrJ(8);
 	local k_2:4 = vrK(8);
 	local a_2:4 = vrA(8);
 	local r_2:4 = fused_multiply_add(j_2, k_2, a_2);
-	r_2 = f- r_2;
+	r_2 = negate_unless_nan(r_2);
 	local j_3:4 = vrJ(12);
 	local k_3:4 = vrK(12);
 	local a_3:4 = vrA(12);
 	local r_3:4 = fused_multiply_add(j_3, k_3, a_3);
-	r_3 = f- r_3;
+	r_3 = negate_unless_nan(r_3);
 	vrD = zext(r_0) | (zext(r_1) << 32) | (zext(r_2) << 64) | (zext(r_3) << 96);
 }
 
@@ -103,12 +103,12 @@
 	local k_0:8 = vrK(0);
 	local a_0:8 = vrA(0);
 	local r_0:8 = fused_multiply_add(j_0, k_0, a_0);
-	r_0 = f- r_0;
+	r_0 = negate_unless_nan(r_0);
 	local j_1:8 = vrJ(8);
 	local k_1:8 = vrK(8);
 	local a_1:8 = vrA(8);
 	local r_1:8 = fused_multiply_add(j_1, k_1, a_1);
-	r_1 = f- r_1;
+	r_1 = negate_unless_nan(r_1);
 	vrD = zext(r_0) | (zext(r_1) << 64);
 }
 
@@ -119,22 +119,22 @@
 	local k_0:4 = vrK(0);
 	local a_0:4 = vrA(0);
 	local r_0:4 = fused_multiply_sub(j_0, k_0, a_0);
-	r_0 = f- r_0;
+	r_0 = negate_unless_nan(r_0);
 	local j_1:4 = vrJ(4);
 	local k_1:4 = vrK(4);
 	local a_1:4 = vrA(4);
 	local r_1:4 = fused_multiply_sub(j_1, k_1, a_1);
-	r_1 = f- r_1;
+	r_1 = negate_unless_nan(r_1);
 	local j_2:4 = vrJ(8);
 	local k_2:4 = vrK(8);
 	local a_2:4 = vrA(8);
 	local r_2:4 = fused_multiply_sub(j_2, k_2, a_2);
-	r_2 = f- r_2;
+	r_2 = negate_unless_nan(r_2);
 	local j_3:4 = vrJ(12);
 	local k_3:4 = vrK(12);
 	local a_3:4 = vrA(12);
 	local r_3:4 = fused_multiply_sub(j_3, k_3, a_3);
-	r_3 = f- r_3;
+	r_3 = negate_unless_nan(r_3);
 	vrD = zext(r_0) | (zext(r_1) << 32) | (zext(r_2) << 64) | (zext(r_3) << 96);
 }
 
@@ -145,12 +145,12 @@
 	local k_0:8 = vrK(0);
 	local a_0:8 = vrA(0);
 	local r_0:8 = fused_multiply_sub(j_0, k_0, a_0);
-	r_0 = f- r_0;
+	r_0 = negate_unless_nan(r_0);
 	local j_1:8 = vrJ(8);
 	local k_1:8 = vrK(8);
 	local a_1:8 = vrA(8);
 	local r_1:8 = fused_multiply_sub(j_1, k_1, a_1);
-	r_1 = f- r_1;
+	r_1 = negate_unless_nan(r_1);
 	vrD = zext(r_0) | (zext(r_1) << 64);
 }
 

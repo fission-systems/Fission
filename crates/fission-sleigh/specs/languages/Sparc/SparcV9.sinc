@@ -144,6 +144,9 @@ define register offset=0x2000 size=16 [
 define pcodeop segment;
 define pcodeop sw_trap;
 define pcodeop reset;
+# Fission: an 8-byte dividend by an 8-byte divisor, as the nearest 4-byte value
+define pcodeop saturating_divide;
+define pcodeop signed_saturating_divide;
 
 define token instr(32)
 	op       = (30,31)
@@ -889,7 +892,7 @@ callreloff: reloc  is disp30 [reloc=inst_start+4*disp30;] { export *:$(SIZE) rel
 {
 	local res:8 = zext(RS1:4) * zext(regorimm:4);
 	Y = zext(res[32,32]);
-	zeroflags(res:4);
+	zeroflags(res);
 @if SIZE=="4"
 	RD = res:4;     # 32 bit only gets lower 4 bytes
 @else
@@ -901,7 +904,7 @@ callreloff: reloc  is disp30 [reloc=inst_start+4*disp30;] { export *:$(SIZE) rel
 {
 	local res:8 = sext(RS1:4) * sext(regorimm:4);
 	Y = zext(res[32,32]);
-	zeroflags(res:4);
+	zeroflags(res);
 @if SIZE=="4"
 	RD = res:4;     # 32 bit only gets lower 4 bytes
 @else
@@ -942,37 +945,39 @@ callreloff: reloc  is disp30 [reloc=inst_start+4*disp30;] { export *:$(SIZE) rel
 {
 	numerator:8 = (zext(Y) << 32) + zext(RS1:4);
 	denom:8 = zext(regorimm:4);
-	local res:8 = numerator / denom;
-	RD = zext(res:4);
+	local res:4 = saturating_divide(numerator, denom);
+	RD = zext(res);
 }
 :sdiv    RS1,regorimm,RD             is op=2 & RD & op3=0x0f & RS1 & regorimm
 {
 	numerator:8 = (sext(Y) << 32) + zext(RS1:4);
 	denom:8 = sext(regorimm:4);
-	local res:8 = numerator s/ denom;
-	RD = sext(res:4);
+	local res:4 = signed_saturating_divide(numerator, denom);
+	RD = sext(res);
 }
 
 :udivcc    RS1,regorimm,RD           is op=2 & RD & op3=0x1e & RS1 & regorimm
 {
 	numerator:8 = (zext(Y) << 32) + zext(RS1:4);
 	denom:8 = zext(regorimm:4);
-	local res:8 = numerator / denom;
-	zeroflags(res:4);
-	RD = zext(res:4);
-	i_vf = res > 0xffffffff;
+	local res:4 = saturating_divide(numerator, denom);
+	local wide:8 = zext(res);
+	zeroflags(wide);
+	RD = zext(res);
+	i_vf = (numerator / denom) != wide;
 	i_cf = 0;
 	x_vf = 0;
 	x_cf = 0;
 }
 :sdivcc    RS1,regorimm,RD           is op=2 & RD & op3=0x1f & RS1 & regorimm
 {
-	numerator:8 = (sext(Y) << 32) + (zext(RS1) & 0xffffffff);
+	numerator:8 = (sext(Y) << 32) + zext(RS1:4);
 	denom:8 = sext(regorimm:4);
-	local res:8 = numerator s/ denom;
-	zeroflags(res:4);
-	RD = sext(res:4);
-	i_vf = (res s>= 0x80000000) || (res s<= -0x7ffffffff);
+	local res:4 = signed_saturating_divide(numerator, denom);
+	local wide:8 = sext(res);
+	zeroflags(wide);
+	RD = sext(res);
+	i_vf = (numerator s/ denom) != wide;
 	i_cf = 0;
 	x_vf = 0;
 	x_cf = 0;
@@ -1338,8 +1343,22 @@ define pcodeop stqa;
 :ld  ea,fsrd                         is op=3 & fsrd & op3=0x20 & ea { fsrd = *:4 ea; }
 :ldd ea,fdrd                         is op=3 & fdrd & op3=0x23 & ea { fdrd = *:8 ea; }
 :ldq ea,fqrd                         is op=3 & fqrd & op3=0x22 & ea { fqrd = *:16 ea; }
-:ld  ea,"%fsr"                       is op=3 & op3=0x21 & rd=0 & ea { fsr = *:2 ea; }
-:ldx ea,"%fsr"                       is op=3 & op3=0x21 & rd=1 & ea { fsr = *:2 ea; }
+:ld  ea,"%fsr"                       is op=3 & op3=0x21 & rd=0 & ea
+{
+@if SIZE=="4"
+	fsr = *:4 ea;
+@else
+	fsr[0,32] = *:4 ea;
+@endif
+}
+:ldx ea,"%fsr"                       is op=3 & op3=0x21 & rd=1 & ea
+{
+@if SIZE=="4"
+	fsr = *:4 ea;
+@else
+	fsr = *:8 ea;
+@endif
+}
 
 :lda  ea_alt,fsrd                    is op=3 & fsrd & op3=0x30 & ea_alt { fsrd = *:4 ea_alt; }
 :ldda ea_alt,fdrd                    is op=3 & fdrd & op3=0x33 & ea_alt { fdrd = *:8 ea_alt; }
@@ -1348,8 +1367,18 @@ define pcodeop stqa;
 :st  fsrd,ea                         is op=3 & fsrd & op3=0x24 & ea { *ea = fsrd:4; }
 :std fdrd,ea                         is op=3 & fdrd & op3=0x27 & ea { *ea = fdrd:8; }
 :stq fqrd,ea                         is op=3 & fqrd & op3=0x26 & ea { *ea = fqrd:16; }
-:st  "%fsr",ea                       is op=3 & op3=0x25 & rd=0 & ea { *ea = fsr; }
-:stx "%fsr",ea                       is op=3 & op3=0x25 & rd=1 & ea { *ea = fsr; }
+:st  "%fsr",ea                       is op=3 & op3=0x25 & rd=0 & ea
+{
+	*:4 ea = fsr:4;
+}
+:stx "%fsr",ea                       is op=3 & op3=0x25 & rd=1 & ea
+{
+@if SIZE=="4"
+	*:4 ea = fsr;
+@else
+	*:8 ea = fsr;
+@endif
+}
 
 :sta  fsrd,ea_alt                    is op=3 & fsrd & op3=0x34 & ea_alt { *ea_alt = fsrd:4; }
 :stda fdrd,ea_alt                    is op=3 & fdrd & op3=0x37 & ea_alt { *ea_alt = fdrd:8; }

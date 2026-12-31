@@ -284,3 +284,35 @@ vsetvl.raw: vsetvl a0, a1, a2; csrr a2, vl; csrr a3, vtype
 vsetvl.vlmax: andi t0, a2, 0x3f; vsetvl a0, zero, t0; csrr a3, vtype
 vsetvl.rd_rs2: andi a2, a2, 0x1f; vsetvl a2, a1, a2; csrr a0, vl
 vset.vstart: csrw vstart, a1; vsetvli a0, a1, e32, m1, ta, ma; csrr a2, vstart
+
+# Arithmetic in each dynamic rounding mode (frm)
+frm.rtz.fadd.d: fsrmi 1; fadd.d fa0, fa0, fa1; fsrmi 0
+frm.rtz.fsub.d: fsrmi 1; fsub.d fa0, fa0, fa1; fsrmi 0
+frm.rtz.fmul.d: fsrmi 1; fmul.d fa0, fa0, fa1; fsrmi 0
+frm.rtz.fdiv.d: fsrmi 1; fdiv.d fa0, fa0, fa1; fsrmi 0
+frm.rtz.fsqrt.d: fsrmi 1; fsqrt.d fa0, fa0; fsrmi 0
+frm.rtz.fmadd.d: fsrmi 1; fmadd.d fa0, fa0, fa1, fa2; fsrmi 0
+frm.rtz.fmsub.d: fsrmi 1; fmsub.d fa0, fa0, fa1, fa2; fsrmi 0
+frm.rtz.fadd.s single: fsrmi 1; fadd.s fa0, fa0, fa1; fsrmi 0
+frm.rtz.fcvt.s.d: fsrmi 1; fcvt.s.d fa0, fa0; fsrmi 0
+frm.rtz.fcvt.d.l: fsrmi 1; fcvt.d.l fa0, a0; fsrmi 0
+frm.rdn.fadd.d: fsrmi 2; fadd.d fa0, fa0, fa1; fsrmi 0
+frm.rdn.fsub.d: fsrmi 2; fsub.d fa0, fa0, fa1; fsrmi 0
+frm.rdn.fmul.d: fsrmi 2; fmul.d fa0, fa0, fa1; fsrmi 0
+frm.rdn.fdiv.d: fsrmi 2; fdiv.d fa0, fa0, fa1; fsrmi 0
+frm.rdn.fsqrt.d: fsrmi 2; fsqrt.d fa0, fa0; fsrmi 0
+frm.rdn.fmadd.d: fsrmi 2; fmadd.d fa0, fa0, fa1, fa2; fsrmi 0
+frm.rdn.fmsub.d: fsrmi 2; fmsub.d fa0, fa0, fa1, fa2; fsrmi 0
+frm.rdn.fadd.s single: fsrmi 2; fadd.s fa0, fa0, fa1; fsrmi 0
+frm.rdn.fcvt.s.d: fsrmi 2; fcvt.s.d fa0, fa0; fsrmi 0
+frm.rdn.fcvt.d.l: fsrmi 2; fcvt.d.l fa0, a0; fsrmi 0
+frm.rup.fadd.d: fsrmi 3; fadd.d fa0, fa0, fa1; fsrmi 0
+frm.rup.fsub.d: fsrmi 3; fsub.d fa0, fa0, fa1; fsrmi 0
+frm.rup.fmul.d: fsrmi 3; fmul.d fa0, fa0, fa1; fsrmi 0
+frm.rup.fdiv.d: fsrmi 3; fdiv.d fa0, fa0, fa1; fsrmi 0
+frm.rup.fsqrt.d: fsrmi 3; fsqrt.d fa0, fa0; fsrmi 0
+frm.rup.fmadd.d: fsrmi 3; fmadd.d fa0, fa0, fa1, fa2; fsrmi 0
+frm.rup.fmsub.d: fsrmi 3; fmsub.d fa0, fa0, fa1, fa2; fsrmi 0
+frm.rup.fadd.s single: fsrmi 3; fadd.s fa0, fa0, fa1; fsrmi 0
+frm.rup.fcvt.s.d: fsrmi 3; fcvt.s.d fa0, fa0; fsrmi 0
+frm.rup.fcvt.d.l: fsrmi 3; fcvt.d.l fa0, a0; fsrmi 0

@@ -1012,13 +1012,15 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
     // Where the taken edge of a qualifying relative branch lands: the target
     // op's location, plus the target instruction's address when the branch leaves its
     // own instruction (an end-of-instruction label is a jump to the next instruction).
+    // After an instruction in a delay slot comes the transfer the slot belongs to, whose
+    // own address names the ops it ran before the slot, so that branch stays relative.
     // `None` when no op carries the target seq, or the target is the middle of another
     // instruction, which no block edge can express.
     let exact_target = |op: &crate::pcode::PcodeOp| -> Option<((usize, usize), Option<u64>)> {
         let target_seq = instruction_local_branch_target_seq(op, op.inputs.first()?)?;
         let location = *seq_location.get(&target_seq)?;
         let target = op_at(location);
-        if target.address == op.address {
+        if target.address <= op.address {
             return Some((location, None));
         }
         let instruction_entry = target_seq
@@ -1026,6 +1028,21 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
             .and_then(|prev_seq| seq_location.get(&prev_seq))
             .is_none_or(|&prev| op_at(prev).address != target.address);
         instruction_entry.then_some((location, Some(target.address)))
+    };
+    // Where a jump from inside an instruction to the address of the next one lands (`goto
+    // inst_next`). It says what an end-of-instruction label says, so in an instruction that is
+    // split it ends a block as well; left inside one, the arms after it would run regardless.
+    let next_instruction_exit = |op: &crate::pcode::PcodeOp| -> Option<(usize, usize)> {
+        let target = op.inputs.first().filter(|target| !target.is_constant)?;
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            return None;
+        }
+        let mut after = (op.seq_num + 1..).map_while(|seq| seq_location.get(&seq).copied());
+        if op_at(after.next()?).address != op.address {
+            return None;
+        }
+        let next = after.find(|&location| op_at(location).address != op.address)?;
+        (op_at(next).address == target.offset).then_some(next)
     };
 
     // An instruction is split only if every one of its relative branches has
@@ -1050,11 +1067,15 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
     for (block_idx, block) in pcode.blocks.iter().enumerate() {
         let qualifying = &qualifying_per_block[block_idx];
         for (op_idx, op) in block.ops.iter().enumerate() {
-            if !qualifying.contains(&op.address) || !is_relative_branch_in_block(block, op_idx, op)
-            {
+            if !qualifying.contains(&op.address) {
                 continue;
             }
-            let Some(((target_block, target_op), exit_address)) = exact_target(op) else {
+            let landing = if is_relative_branch_in_block(block, op_idx, op) {
+                exact_target(op)
+            } else {
+                next_instruction_exit(op).map(|location| (location, None))
+            };
+            let Some(((target_block, target_op), exit_address)) = landing else {
                 continue;
             };
             if op_idx + 1 < block.ops.len() {
@@ -1219,6 +1240,148 @@ pub(super) fn with_return_thunk_jumps(
         block.ops.insert(index, load);
     }
     Some(rewritten)
+}
+
+/// Read a jump to the return address the function popped as the return it is
+/// (`popw x; addw sp, #2; jp (x)` on STM8, where the callee drops its stack
+/// arguments and `ret` cannot). Left as a jump it is a tail call through the
+/// caller's return address. See [`fission_cspec::popped_jumps`].
+///
+/// The convention may have several result registers and the jump does not say
+/// which one the caller reads. The registers the address was popped into are
+/// not it; among the others, the one the function writes for its caller is
+/// (`fission_cspec::registers_written_for_the_caller`), and becomes the result
+/// register of the returned options.
+///
+/// Fails when the jump may be such a return but neither can be settled: a tail
+/// call through the popped address, or a `return` without the value the
+/// function computed, would be wrong output.
+pub(super) fn with_popped_returns(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Result<Option<(PcodeFunction, MlilPreviewOptions)>, MlilPreviewError> {
+    use fission_cspec::PoppedJump;
+
+    let Some(slot) = pushed_return_address(options) else {
+        return Ok(None);
+    };
+    let namer = crate::midend::cspec::RegisterNamer::from_options(options);
+    let jumps = fission_cspec::popped_jumps(pcode, &namer, options.cspec_extrapop, slot);
+    if jumps.is_empty() {
+        return Ok(None);
+    }
+    let mut held_in = Vec::new();
+    let mut returns = Vec::new();
+    for (block, jump) in jumps {
+        match jump {
+            PoppedJump::ReturnAddress { held_in: held } => {
+                returns.push(block);
+                held_in.extend(held);
+            }
+            PoppedJump::Unknown if options.calling_convention == CallingConvention::Generic => {
+                return Err(MlilPreviewError::UnsupportedCfgBranchTarget);
+            }
+            PoppedJump::Unknown => {}
+        }
+    }
+    if returns.is_empty() {
+        return Ok(None);
+    }
+    let holds_address = |&(offset, size): &(u64, u32)| {
+        held_in.iter().any(|vn| {
+            fission_pcode_ir::space::is_register_space_id(vn.space_id)
+                && vn.offset < offset.saturating_add(u64::from(size))
+                && offset < vn.offset.saturating_add(u64::from(vn.size))
+        })
+    };
+
+    let mut options = options.clone();
+    // A built-in convention returns integers in one register.
+    if options.calling_convention == CallingConvention::Generic {
+        let candidates: Vec<(u64, u32)> = fission_cspec::apply::return_output_registers(&options)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|storage| {
+                !holds_address(storage) && options.cspec_float_return_offset != Some(storage.0)
+            })
+            .collect();
+        match candidates[..] {
+            [] => {}
+            [(only, _)] => options.cspec_return_offset = Some(only),
+            _ => {
+                let written = fission_cspec::registers_written_for_the_caller(pcode, &candidates);
+                match written.as_deref() {
+                    // Nothing it computed is left for the caller to read.
+                    Some([]) => {}
+                    Some(&[(result, _)]) => options.cspec_return_offset = Some(result),
+                    _ => return Err(MlilPreviewError::UnsupportedCfgBranchTarget),
+                }
+            }
+        }
+    }
+    let mut rewritten = pcode.clone();
+    for block in returns {
+        if let Some(jump) = rewritten.blocks[block].ops.last_mut() {
+            jump.opcode = PcodeOpcode::Return;
+        }
+    }
+    Ok(Some((rewritten, options)))
+}
+
+/// The options with the result register `pcode` leaves its value in, where that
+/// is not the one a return is read from.
+///
+/// Some conventions return a wide value in a register of its own (a byte in `A`
+/// and a word in `X` on STM8, `A` and `HL` on eZ80). A return names neither, and
+/// read as the byte alone the word is lost without a trace: `int f(int)` becomes
+/// `void`. The body tells them apart where it writes exactly one of them for its
+/// caller (`fission_cspec::registers_written_for_the_caller`). Registers of one
+/// width are not told apart here: they differ by type (m68k `D0` and `A0`), and
+/// a pointer stepped past the last element is written for nobody.
+pub(super) fn with_wide_result_register(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Option<MlilPreviewOptions> {
+    if options.calling_convention != CallingConvention::Generic {
+        return None;
+    }
+    let default = options.cspec_return_offset?;
+    let candidates: Vec<(u64, u32)> = fission_cspec::apply::return_output_registers(options)?
+        .into_iter()
+        .filter(|storage| options.cspec_float_return_offset != Some(storage.0))
+        .collect();
+    let &(_, default_size) = candidates.iter().find(|storage| storage.0 == default)?;
+    let is_wide = |&(offset, size): &(u64, u32)| {
+        size > default_size
+            && (offset >= default + u64::from(default_size) || offset + u64::from(size) <= default)
+    };
+    if !candidates.iter().any(is_wide) {
+        return None;
+    }
+    let written = fission_cspec::registers_written_for_the_caller(pcode, &candidates)?;
+    let &[only] = written.as_slice() else {
+        return None;
+    };
+    is_wide(&only).then(|| MlilPreviewOptions {
+        cspec_return_offset: Some(only.0),
+        ..options.clone()
+    })
+}
+
+/// Where the convention's call instruction pushes the return address, or
+/// `None` where it does not: the prototype's `extrapop` bytes in front of the
+/// first stack argument.
+fn pushed_return_address(options: &MlilPreviewOptions) -> Option<fission_cspec::ReturnAddressSlot> {
+    let bytes = options.cspec_extrapop.filter(|&bytes| bytes > 0)?;
+    let offset = if options.calling_convention.call_pushes_return_address() {
+        0
+    } else {
+        options.cspec_stack_arg_base?.checked_sub(bytes)?
+    };
+    Some(fission_cspec::ReturnAddressSlot {
+        offset,
+        size: u32::try_from(bytes).ok()?,
+    })
 }
 
 /// Give a conditional jump to a function outside this one a block of its own.

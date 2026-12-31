@@ -61,8 +61,6 @@ attach variables [ qRegPair4_2 ] [ BC DE HL AF ];
 # Pseudo Instructions
 ################################################################
 
-define pcodeop BCDadjust;
-define pcodeop hasEvenParity;
 define pcodeop disableMaskableInterrupts;
 define pcodeop enableMaskableInterrupts;
 define pcodeop readInterruptMask;
@@ -75,27 +73,50 @@ define pcodeop setInterruptMask;
 macro setResultFlags(result) {
 	Z_flag = (result == 0);
 	S_flag = (result s< 0);
+	local p = result ^ (result >> 4);
+	p = p ^ (p >> 2);
+	p = p ^ (p >> 1);
+	P_flag = ((p & 1) == 0);
 }
 
-macro setAddCarryFlags(op1,op2) {
-	CY_flag = (carry(op1,zext(CY_flag)) || carry(op2,op1 + zext(CY_flag)));
-#	P_flag = (scarry(op1,CY_flag) || scarry(op2,op1 + CY_flag));
-#   AC_flag = ??
+# Subtraction adds the one's complement, so AC is the carry out of bit 3 of that addition.
+macro addA(value, cin) {
+	local sum:2 = zext(A) + zext(value) + zext(cin);
+	AC_flag = (((A & 0xf) + (value & 0xf) + cin) & 0x10) != 0;
+	CY_flag = sum > 0xff;
+	A = sum:1;
+	setResultFlags(A);
 }
 
-macro setAddFlags(op1,op2) {
-	CY_flag = carry(op1,op2);
-#	P_flag = scarry(op1,op2);
-#   AC_flag = ??
+macro subA(value, result) {
+	AC_flag = (((A & 0xf) + (~value & 0xf) + 1) & 0x10) != 0;
+	CY_flag = A < value;
+	result = A - value;
+	setResultFlags(result);
 }
 
-macro setSubtractCarryFlags(op1,op2) {
-	local notC = ~CY_flag;
-	CY_flag = ((op1 < sext(notC)) || (op2 < (op1 - sext(notC))));
+macro sbbA(value, cin, result) {
+	local diff:1 = A - value;
+	AC_flag = (((A & 0xf) + (~value & 0xf) + (cin ^ 1)) & 0x10) != 0;
+	CY_flag = (A < value) || (diff < cin);
+	result = diff - cin;
+	setResultFlags(result);
 }
 
-macro setSubtractFlags(op1,op2) {
-	CY_flag = (op1 < op2);
+macro addHL(value) {
+	CY_flag = carry(HL, value);
+}
+
+macro packPSW() {
+	F = (F & 0x2a) | (S_flag << 7) | (Z_flag << 6) | (AC_flag << 4) | (P_flag << 2) | CY_flag;
+}
+
+macro unpackPSW() {
+	S_flag = (F >> 7) & 1;
+	Z_flag = (F >> 6) & 1;
+	AC_flag = (F >> 4) & 1;
+	P_flag = (F >> 2) & 1;
+	CY_flag = F & 1;
 }
 
 macro push16(val16) {
@@ -205,6 +226,16 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 	pop16(qRegPair4_2);
 }
 
+:PUSH AF  is op0_8=0xf5 & AF {
+	packPSW();
+	push16(AF);
+}
+
+:POP AF  is op0_8=0xf1 & AF {
+	pop16(AF);
+	unpackPSW();
+}
+
 :XCHG  is op0_8=0xeb {
 	tmp:2 = DE;
 	DE = HL;
@@ -218,85 +249,82 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 }
 
 :ADD reg0_3  is op6_2=0x2 & bits3_3=0x0 & reg0_3 {
-	setAddFlags(A,reg0_3);
-	A = A + reg0_3;
-	setResultFlags(A);
+	addA(reg0_3, 0:1);
 }
 
 :ADI imm8  is op0_8=0xc6; imm8 {
-	setAddFlags(A,imm8);
-	A = A + imm8;
-	setResultFlags(A);
+	local n:1 = imm8;
+	addA(n, 0:1);
 }
 
 :ADD (HL)  is op0_8=0x86 & HL {
 	val:1 = *:1 HL;
-	setAddFlags(A,val);
-	A = A + val;
-	setResultFlags(A);
+	addA(val, 0:1);
 }
 
 :ADC reg0_3  is op6_2=0x2 & bits3_3=0x1 & reg0_3 {
-	setAddCarryFlags(A,reg0_3);
-	A = A + reg0_3 + CY_flag;
-	setResultFlags(A);
+	local c = CY_flag;
+	addA(reg0_3, c);
 }
 
 :ACI imm8  is op0_8=0xce; imm8 {
-	setAddCarryFlags(A,imm8);
-	A = A + imm8 + CY_flag;
-	setResultFlags(A);
+	local n:1 = imm8;
+	local c = CY_flag;
+	addA(n, c);
 }
 
 :ADC (HL)  is op0_8=0x8e & HL {
 	val:1 = *:1 HL;
-	setAddCarryFlags(A,val);
-	A = A + val + CY_flag;
-	setResultFlags(A);
+	local c = CY_flag;
+	addA(val, c);
 }
 
 :SUB reg0_3  is op6_2=0x2 & bits3_3=0x2 & reg0_3 {
-	setSubtractFlags(A,reg0_3);
-	A = A - reg0_3;
-	setResultFlags(A);
+	local r:1 = 0;
+	subA(reg0_3, r);
+	A = r;
 }
 
 :SUI imm8  is op0_8=0xd6; imm8 {
-	setSubtractFlags(A,imm8);
-	A = A - imm8;
-	setResultFlags(A);
+	local n:1 = imm8;
+	local r:1 = 0;
+	subA(n, r);
+	A = r;
 }
 
 :SUB (HL)  is op0_8=0x96 & HL {
 	val:1 = *:1 HL;
-	setSubtractFlags(A,val);
-	A = A - val;
-	setResultFlags(A);
+	local r:1 = 0;
+	subA(val, r);
+	A = r;
 }
 
 :SBB reg0_3  is op6_2=0x2 & bits3_3=0x3 & reg0_3 {
-	setSubtractCarryFlags(A,reg0_3);
-	A = A - reg0_3 - CY_flag;
-	setResultFlags(A);
+	local c = CY_flag;
+	local r:1 = 0;
+	sbbA(reg0_3, c, r);
+	A = r;
 }
 
 :SBI imm8  is op0_8=0xde; imm8 {
-	setSubtractCarryFlags(A,imm8);
-	A = A - imm8 - CY_flag;
-	setResultFlags(A);
+	local n:1 = imm8;
+	local c = CY_flag;
+	local r:1 = 0;
+	sbbA(n, c, r);
+	A = r;
 }
 
 :SBB (HL)  is op0_8=0x9e & HL {
 	val:1 = *:1 HL;
-	setSubtractCarryFlags(A,val);
-	A = A - val - CY_flag;
-	setResultFlags(A);
+	local c = CY_flag;
+	local r:1 = 0;
+	sbbA(val, c, r);
+	A = r;
 }
 
 :ANA reg0_3  is op6_2=0x2 & bits3_3=0x4 & reg0_3 {
 	AC_flag = 1;
 	CY_flag = 0;
-	P_flag = 0;
 	A = A & reg0_3;
 	setResultFlags(A);
 }
@@ -304,7 +332,6 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 :ANI imm8  is op0_8=0xe6; imm8 {
 	AC_flag = 1;
 	CY_flag = 0;
-	P_flag = 0;
 	A = A & imm8;
 	setResultFlags(A);
 }
@@ -312,7 +339,6 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 :ANA (HL)  is op0_8=0xa6 & HL {
 	AC_flag = 1;
 	CY_flag = 0;
-	P_flag = 0;
 	A = A & *:1 HL;
 	setResultFlags(A);
 }
@@ -320,7 +346,6 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 :ORA reg0_3  is op6_2=0x2 & bits3_3=0x6 & reg0_3 {
 	AC_flag = 0;
 	CY_flag = 0;
-	P_flag = 0;
 	A = A | reg0_3;
 	setResultFlags(A);
 }
@@ -328,7 +353,6 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 :ORI imm8  is op0_8=0xf6; imm8 {
 	AC_flag = 0;
 	CY_flag = 0;
-	P_flag = 0;
 	A = A | imm8;
 	setResultFlags(A);
 }
@@ -336,7 +360,6 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 :ORA (HL)  is op0_8=0xb6 & HL {
 	AC_flag = 0;
 	CY_flag = 0;
-	P_flag = 0;
 	A = A | *:1 HL;
 	setResultFlags(A);
 }
@@ -344,7 +367,6 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 :XRA reg0_3  is op6_2=0x2 & bits3_3=0x5 & reg0_3 {
 	AC_flag = 0;
 	CY_flag = 0;
-	P_flag = 0;
 	A = A ^ reg0_3;
 	setResultFlags(A);
 }
@@ -352,7 +374,6 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 :XRA (HL)  is op0_8=0xae & HL {
 	AC_flag = 0;
 	CY_flag = 0;
-	P_flag = 0;
 	A = A ^ *:1 HL;
 	setResultFlags(A);
 }
@@ -360,62 +381,64 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 :XRI imm8  is op0_8=0xee; imm8 {
 	AC_flag = 0;
 	CY_flag = 0;
-	P_flag = 0;
 	A = A ^ imm8;
 	setResultFlags(A);
 }
 
 :CMP reg0_3  is op6_2=0x2 & bits3_3=0x7 & reg0_3 {
-	setSubtractFlags(A,reg0_3);
-	cmp:1 = A - reg0_3;
-	setResultFlags(cmp);
+	local r:1 = 0;
+	subA(reg0_3, r);
 }
 
 :CPI imm8  is op0_8=0xfe; imm8 {
-	setSubtractFlags(A,imm8);
-	cmp:1 = A - imm8;
-	setResultFlags(cmp);
+	local n:1 = imm8;
+	local r:1 = 0;
+	subA(n, r);
 }
 
 :CMP (HL)  is op0_8=0xbe & HL {
 	val:1 = *:1 HL;
-	setSubtractFlags(A,val);
-	cmp:1 = A - val;
-	setResultFlags(cmp);
+	local r:1 = 0;
+	subA(val, r);
 }
 
 :INR reg3_3  is op6_2=0x0 & reg3_3 & bits0_3=0x4 {
-	P_flag = (reg3_3 == 0x7f);
 	reg3_3 = reg3_3 + 1;
+	AC_flag = (reg3_3 & 0xf) == 0;
 	setResultFlags(reg3_3);
 }
 
 :INR (HL)  is op0_8=0x34 & HL {
 	val:1 = *:1 HL;
-	P_flag = (val == 0x7f);
 	val = val + 1;
+	AC_flag = (val & 0xf) == 0;
 	*:1 HL = val;
 	setResultFlags(val);
 }
 
 :DCR reg3_3  is op6_2=0x0 & reg3_3 & bits0_3=0x5 {
-	P_flag = (reg3_3 == 0x80);
 	reg3_3 = reg3_3 - 1;
+	AC_flag = (reg3_3 & 0xf) != 0xf;
 	setResultFlags(reg3_3);
 }
 
 :DCR (HL)  is op0_8=0x35 & HL {
 	val:1 = *:1 HL;
-	P_flag = (val == 0x80);
 	val = val - 1;
+	AC_flag = (val & 0xf) != 0xf;
 	*:1 HL = val;
 	setResultFlags(val);
 }
 
 :DAA  is op0_8=0x27 {
-	A = BCDadjust(A);
+	local low:1 = A & 0xf;
+	local lowadj:1 = AC_flag | (low > 9);
+	local highadj:1 = CY_flag | (A > 0x99);
+	local adj:1 = (lowadj * 0x06) | (highadj * 0x60);
+	AC_flag = ((low + (adj & 0xf)) & 0x10) != 0;
+	CY_flag = highadj;
+	A = A + adj;
 	setResultFlags(A);
-	P_flag = hasEvenParity(A);
 }
 
 :CMA  is op0_8=0x2f {
@@ -428,7 +451,6 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 
 :STC  is op0_8=0x37 {
 	CY_flag = 1;
-	AC_flag = 0;
 }
 
 :NOP  is op0_8=0x0 {
@@ -459,7 +481,7 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 }
 
 :DAD HL,sRegPair4_2  is op6_2=0x0 & sRegPair4_2 & bits0_4=0x9 & HL {
-	setAddFlags(HL,sRegPair4_2);
+	addHL(sRegPair4_2);
 	HL = HL + sRegPair4_2;
 }
 
@@ -474,27 +496,23 @@ cc: "M"             is bits3_3=0x7                              { export S_flag;
 :RLC  is op0_8=0x07 {
 	CY_flag = (A >> 7);
 	A = (A << 1) | CY_flag;
-	AC_flag = 0;
 }
 
 :RAL  is op0_8=0x17 {
 	nextC:1 = (A >> 7);
 	A = (A << 1) | CY_flag;
 	CY_flag = nextC;
-	AC_flag = 0;
 }
 
 :RRC  is op0_8=0x0f {
 	CY_flag = (A & 1);
 	A = (A >> 1) | (CY_flag << 7);
-	AC_flag = 0;
 }
 
 :RAR  is op0_8=0x1f {
 	nextC:1 = (A & 1);
 	A = (A >> 1) | (CY_flag << 7);
 	CY_flag = nextC;
-	AC_flag = 0;
 }
 
 :JMP Addr16  is op0_8=0xc3; Addr16 {

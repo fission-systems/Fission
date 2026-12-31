@@ -316,7 +316,35 @@ impl AbiState {
             return None;
         }
         let offsets = self.cspec_float_param_offsets.as_deref()?;
+        if names_float_file_by_prefix(self.abi) {
+            return self.cspec_float_carrier_for_name(offsets, name);
+        }
         independent_float_carrier_for_name(self.abi, offsets, self.pointer_size, name)
+    }
+
+    /// The carrier of an ABI whose float argument registers are the `.cspec`
+    /// float pentries themselves, one parameter per entry.
+    fn cspec_float_carrier_for_name(
+        &self,
+        offsets: &[u64],
+        name: &str,
+    ) -> Option<IndependentFloatParamCarrier> {
+        let (bank_index, reg) = self
+            .cspec_float_param_regs
+            .as_deref()?
+            .iter()
+            .enumerate()
+            .find_map(|(slot, aliases)| {
+                aliases
+                    .iter()
+                    .find(|reg| reg.name.eq_ignore_ascii_case(name))
+                    .map(|reg| (slot, reg))
+            })?;
+        Some(IndependentFloatParamCarrier {
+            offset: *offsets.get(bank_index)?,
+            bits: reg.bits,
+            bank_index,
+        })
     }
 
     /// Positions of the independent float bank that a register named `name`
@@ -354,6 +382,16 @@ impl AbiState {
                 let digits = register.split('_').next().unwrap_or(register);
                 (digits.parse().ok()?, 1)
             }
+            _ if names_float_file_by_prefix(self.abi) => {
+                // An argument register sits at its `.cspec` position; any
+                // other register of the float file lies past the bank.
+                let offsets = self.cspec_float_param_offsets.as_deref().unwrap_or(&[]);
+                if let Some(carrier) = self.cspec_float_carrier_for_name(offsets, &lower) {
+                    (carrier.bank_index, 1)
+                } else {
+                    (offsets.len() + float_file_index(&lower)?, 1)
+                }
+            }
             _ => return None,
         };
         let start = index.checked_mul(span)?;
@@ -368,6 +406,41 @@ impl AbiState {
             _ => 1,
         }
     }
+}
+
+/// ABIs that spell the registers of the float file `f…` and give each float
+/// argument register one `.cspec` pentry of its own.
+fn names_float_file_by_prefix(abi: CallingConvention) -> bool {
+    matches!(
+        abi,
+        CallingConvention::PowerPc32
+            | CallingConvention::PowerPc64
+            | CallingConvention::Mips32
+            | CallingConvention::Mips64
+            | CallingConvention::RiscV32
+            | CallingConvention::RiscV64
+            | CallingConvention::LoongArch32
+            | CallingConvention::LoongArch64
+            | CallingConvention::Generic
+    )
+}
+
+/// The number in a float register's name: `f3`, `fa3`, `ft3`, `fs3` or the
+/// pair `f12_13`.
+fn float_file_index(name: &str) -> Option<usize> {
+    let rest = name.strip_prefix('f')?;
+    let rest = rest.strip_prefix(['a', 's', 't']).unwrap_or(rest);
+    let first = rest.split_once('_').map_or(rest, |(first, second)| {
+        if second.bytes().all(|byte| byte.is_ascii_digit()) {
+            first
+        } else {
+            rest
+        }
+    });
+    if first.is_empty() || !first.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    first.parse().ok()
 }
 
 fn parse_register_index(name: &str, prefix: char) -> Option<usize> {
@@ -687,6 +760,36 @@ fn hw_names_for_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float_bank_positions_come_from_the_cspec_registers() {
+        for (abi, first, second, other) in [
+            (CallingConvention::RiscV64, "fa0", "fa1", "ft0"),
+            (CallingConvention::PowerPc32, "f1", "f2", "f31"),
+            (CallingConvention::PowerPc64, "f1", "f2", "f31"),
+            (CallingConvention::Mips32, "f12_13", "f14_15", "f0_1"),
+            (CallingConvention::LoongArch64, "fa0", "fa1", "ft0"),
+            (CallingConvention::Generic, "f0", "f2", "f8"),
+        ] {
+            let reg = |name: &str| {
+                vec![FloatParamReg {
+                    name: name.to_string(),
+                    bits: 64,
+                }]
+            };
+            let state = AbiState::new(abi, true, 8, 0)
+                .with_float_params(Some(vec![0x100, 0x108]), false)
+                .with_float_param_regs(Some(vec![reg(first), reg(second)]));
+            let carrier = state
+                .independent_float_param_carrier_for_name(second)
+                .unwrap_or_else(|| panic!("{abi:?} {second}"));
+            assert_eq!((carrier.offset, carrier.bank_index), (0x108, 1), "{abi:?}");
+            assert_eq!(state.independent_float_bank_positions(first), Some(0..1));
+            assert!(state.is_float_register(other), "{abi:?} {other}");
+            assert_eq!(state.independent_float_bank_positions(other), None);
+            assert!(!state.is_float_register("fp"), "{abi:?}");
+        }
+    }
 
     #[test]
     fn abi_state_new_resolves_fallback_parameter_slots() {

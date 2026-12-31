@@ -3,6 +3,7 @@ mod debug;
 mod exec;
 mod faults;
 mod init;
+mod made_up;
 mod observe;
 mod taint_tracking;
 mod ttd;
@@ -222,6 +223,8 @@ pub struct Emulator {
     /// The userop the dispatch in progress could not answer, set by
     /// [`Self::note_unanswered_userop`] and consumed by the dispatcher.
     pub(crate) pending_unanswered_userop: Option<(String, UnansweredUseropCause)>,
+    /// The value a run gives for what nothing answers, see [`Self::set_made_up_answer`].
+    made_up: made_up::MadeUpAnswers,
 
     /// The variables of the standard input, and a replay's values for it.
     symbolic_stdin: SymbolicStdin,

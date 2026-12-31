@@ -174,11 +174,9 @@
    <negative>
 
    # float the integer portion of register B, 2's complement negate
-   tmpB = int2float( -( tmpE ) );
+   tmpB = int2float( tmpE );
    setSPEFSCR_L( tmpB );
 
-   # negate the float
-   tmpB = f-( tmpB );
    setSPEFSCR_L( tmpB );
  
    <done>
@@ -203,11 +201,9 @@
    <negative1>
 
    # float the integer portion of register B, 2's complement negate
-   tmpC = int2float( -( tmpE ) );
+   tmpC = int2float( tmpE );
    setSPEFSCR_H( tmpC );
 
-   # negate the float
-   tmpC = f-( tmpC );
    setSPEFSCR_H( tmpC );
  
    <done1>
@@ -281,7 +277,8 @@
    #
    tmpE:4 = B:4;
 
-   tmpC:4 = int2float( tmpE );
+   widetmpC:8 = zext(tmpE);
+   tmpC:4 = int2float( widetmpC );
    setSPEFSCR_L( tmpC );
 
    #
@@ -289,7 +286,8 @@
    #
    tmpE = B(4);
 
-   tmpD:4 = int2float( tmpE );
+   widetmpD:8 = zext(tmpE);
+   tmpD:4 = int2float( widetmpD );
    setSPEFSCR_H( tmpD );
 
    setSummarySPEFSCR();
@@ -1349,12 +1347,11 @@
 # ISA-info: evmwsmi - Form "EVX" Page 544 Category "SP"
 # binutils: mytest.d:  244:	10 22 1c 59 	evmwsmi r1,r2,r3
 # collides with machhwo
-:evmwsmi D,A,B is OP=4 & D & A & B & XOP_0_10=1113
-{
-   tmpAL:8 = zext( A:4 );
-   tmpBL:8 = zext( B:4 );
-
-   D = tmpAL * tmpBL;
+:evmwsmi D,A,B is OP=4 & D & A & B & XOP_0_10=1113 {
+	local al:4 = A:4;
+	local bl:4 = B:4;
+	local product:8 = sext(al) * sext(bl);
+	D = product;
 }
 
 
@@ -1367,14 +1364,12 @@
 # ISA-info: evmwsmiaa - Form "EVX" Page 544 Category "SP"
 # binutils: mytest.d:  24c:	10 22 1d 59 	evmwsmiaa r1,r2,r3
 # collides with macchwo.
-:evmwsmiaa D,A,B is OP=4 & D & A & B & XOP_0_10=1369
-{
-   tmpAL:8 = zext( A:4 );
-   tmpBL:8 = zext( B:4 );
-
-   temp:8 = tmpAL * tmpBL;
-   D = ACC + temp;
-   ACC = D;
+:evmwsmiaa D,A,B is OP=4 & D & A & B & XOP_0_10=1369 {
+	local al:4 = A:4;
+	local bl:4 = B:4;
+	local product:8 = sext(al) * sext(bl);
+	D = ACC + product;
+	ACC = D;
 }
 
 
@@ -1388,14 +1383,12 @@
 # ISA-info: evmwsmian - Form "EVX" Page 544 Category "SP"
 # binutils: mytest.d:  25c:	10 22 1d d9 	evmwsmian r1,r2,r3
 # collides with macchwso.
-:evmwsmian D,A,B is OP=4 & D & A & B & XOP_0_10=1497
-{
-   tmpAL:8 = zext( A:4 );
-   tmpBL:8 = zext( B:4 );
-
-   temp:8 = tmpAL * tmpBL;
-   D = ACC - temp;
-   ACC = D;
+:evmwsmian D,A,B is OP=4 & D & A & B & XOP_0_10=1497 {
+	local al:4 = A:4;
+	local bl:4 = B:4;
+	local product:8 = sext(al) * sext(bl);
+	D = ACC - product;
+	ACC = D;
 }
 
 

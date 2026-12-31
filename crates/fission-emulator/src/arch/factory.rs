@@ -1,8 +1,29 @@
-use super::{ArchInfo, MipsNanMode};
+use super::{ArchInfo, MipsNanMode, NanPolicy};
 use anyhow::{Result, bail};
 use fission_loader::loader::LoadedBinary;
 
+/// `e_flags` bit of a MIPS image built for `FCSR.NAN2008 = 1`.
+const EF_MIPS_NAN2008: u32 = 0x400;
+
 impl ArchInfo {
+    /// The float rules of the image's `FCSR.NAN2008`, which the loader sets
+    /// from `e_flags` and Release 6 fixes to 1 (MD00083, FCSR).
+    fn with_mips_nan_mode(self, lang_id: &str, binary: Option<&LoadedBinary>) -> Self {
+        let flagged = binary
+            .and_then(|b| b.elf_header_flags())
+            .is_some_and(|flags| flags & EF_MIPS_NAN2008 != 0);
+        if !(flagged || lang_id.contains("R6")) {
+            return self;
+        }
+        let mode = MipsNanMode::Nan2008;
+        Self {
+            nan_policy: NanPolicy::SignalingFirstAddendLeads,
+            default_nan: mode.default_nan(),
+            trunc_overflow: mode.trunc_overflow(),
+            ..self
+        }
+    }
+
     // ── Factory ──────────────────────────────────────────────────────────────
 
     /// Derive `ArchInfo` from a Sleigh Language ID and (optionally) a binary.
@@ -34,18 +55,10 @@ impl ArchInfo {
             s if s.contains("AARCH64") || s.contains("AArch64") => ArchInfo::aarch64(),
             s if s.contains("ARM:LE:32") => ArchInfo::arm32(),
             s if s.contains("ARM:BE:32") => ArchInfo::arm32be(),
-            // Release 6 fixes FCSR.NAN2008 to 1 (MD00083, FCSR).
-            s if s.starts_with("MIPS:") && s.contains("R6") => {
-                let base: Vec<&str> = s.split(':').take(3).collect();
-                ArchInfo {
-                    trunc_overflow: MipsNanMode::Nan2008.trunc_overflow(),
-                    ..Self::from_language_id(&base.join(":"), binary)?
-                }
-            }
-            s if s.contains("MIPS:BE:32") => ArchInfo::mips32be(),
-            s if s.contains("MIPS:LE:32") => ArchInfo::mips32le(),
-            s if s.contains("MIPS:BE:64") => ArchInfo::mips64be(),
-            s if s.contains("MIPS:LE:64") => ArchInfo::mips64le(),
+            s if s.starts_with("MIPS:BE:32") => ArchInfo::mips32be().with_mips_nan_mode(s, binary),
+            s if s.starts_with("MIPS:LE:32") => ArchInfo::mips32le().with_mips_nan_mode(s, binary),
+            s if s.starts_with("MIPS:BE:64") => ArchInfo::mips64be().with_mips_nan_mode(s, binary),
+            s if s.starts_with("MIPS:LE:64") => ArchInfo::mips64le().with_mips_nan_mode(s, binary),
             s if s.starts_with("Loongarch:LE:64") || s.starts_with("LoongArch:LE:64") => {
                 ArchInfo::loongarch64()
             }
@@ -56,10 +69,12 @@ impl ArchInfo {
             s if s.contains("PowerPC:BE:64") => ArchInfo::ppc64(),
             s if s.contains("PowerPC:LE:32") => ArchInfo::ppc32le(),
             s if s.contains("PowerPC:LE:64") => ArchInfo::ppc64le(),
+            s if s.starts_with("68000:BE:32") => ArchInfo::m68k(),
             s if s.contains("sparc:BE:64") => ArchInfo::sparc64(),
             s if s.contains("sparc:BE:32") => ArchInfo::sparc32(),
             s if s.starts_with("Hexagon:LE:32") => ArchInfo::hexagon(),
             s if s.starts_with("s390x:BE:64") => ArchInfo::s390x(),
+            s if s.starts_with("pa-risc:BE:32") => ArchInfo::parisc32(),
             s if (s.starts_with("21064:LE:64")
                 || s.starts_with("21164:LE:64")
                 || s.starts_with("21264:LE:64")
@@ -99,6 +114,8 @@ impl ArchInfo {
                 ArchInfo::dalvik(ArchInfo::dalvik_language_id(s).expect("checked"))
             }
             s if s.starts_with("65816:LE:16") => ArchInfo::w65816(),
+            s if s.starts_with("6502:LE:16") => ArchInfo::mos6502("6502:LE:16:default"),
+            s if s.starts_with("65C02:LE:16") => ArchInfo::mos6502("65C02:LE:16:default"),
             s if s.starts_with("HD6301:BE:16") => ArchInfo::m6800("HD6301:BE:16:default"),
             s if s.starts_with("MC6800:BE:16") => ArchInfo::m6800("MC6800:BE:16:default"),
             s if s.starts_with("MC6801:BE:16") => ArchInfo::m6800("MC6801:BE:16:default"),
@@ -129,6 +146,11 @@ impl ArchInfo {
             s if s.starts_with("CHIP8:BE:16:VIP") => ArchInfo::chip8("CHIP8:BE:16:VIP"),
             s if s.starts_with("CHIP8:BE:16:SCHIP") => ArchInfo::chip8("CHIP8:BE:16:SCHIP"),
             s if s.starts_with("SM83:LE:16") => ArchInfo::sm83(),
+            s if s.starts_with("z80:LE:16") => ArchInfo::z80("z80:LE:16:default"),
+            s if s.starts_with("z180:LE:16") => ArchInfo::z80("z180:LE:16:default"),
+            s if s.starts_with("z182:LE:16") => ArchInfo::z80("z182:LE:16:default"),
+            s if s.starts_with("z8401x:LE:16") => ArchInfo::z80("z8401x:LE:16:default"),
+            s if s == "8085:LE:16:default" => ArchInfo::i8085(),
             s if s.starts_with("V810:LE:32") => ArchInfo::v810(),
             s if s.starts_with("CDP1802:BE:16:SCRT") => ArchInfo::cdp1802("CDP1802:BE:16:SCRT"),
             s if s.starts_with("CDP1802:BE:16") => ArchInfo::cdp1802("CDP1802:BE:16:default"),
@@ -227,7 +249,12 @@ impl ArchInfo {
             s if s.starts_with("KR1878:LE:16") => ArchInfo::kr1878(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
+            s if s.starts_with("SuperH4:LE:32") => ArchInfo::superh4("SuperH4:LE:32:default"),
+            s if s.starts_with("SuperH4:BE:32") => ArchInfo::superh4("SuperH4:BE:32:default"),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
+            // SH-2 and SH-2A share the register names and calling convention.
+            s if s.starts_with("SuperH:BE:32:SH-2A") => ArchInfo::superh32("SuperH:BE:32:SH-2A"),
+            s if s.starts_with("SuperH:BE:32:SH-2") => ArchInfo::superh32("SuperH:BE:32:SH-2"),
             s if s.starts_with("sh3:BE:32") => ArchInfo::superh32("sh3:BE:32:default"),
             s if s.starts_with("sh3:LE:32") => ArchInfo::superh32("sh3:LE:32:default"),
             s if s.starts_with("sh3e:BE:32") => ArchInfo::superh32("sh3e:BE:32:default"),
@@ -244,6 +271,8 @@ impl ArchInfo {
             s if s.starts_with("r5900:LE:32") => ArchInfo::r5900(),
             s if s.starts_with("VAX:LE:32") => ArchInfo::vax32(),
             s if s.starts_with("lanai:BE:32") => ArchInfo::lanai32(),
+            s if s.starts_with("eBPF:LE:64") => ArchInfo::ebpf64(false),
+            s if s.starts_with("eBPF:BE:64") => ArchInfo::ebpf64(true),
             s if s.starts_with("xCORE:LE:32:XS1") => ArchInfo::xcore32("XS1"),
             s if s.starts_with("xCORE:LE:32:XS2") => ArchInfo::xcore32("XS2"),
             s if s.starts_with("xCORE:LE:32") => ArchInfo::xcore32("XS3"),
@@ -300,6 +329,12 @@ impl ArchInfo {
             s if s == "SH5:LE:64:SHmedia" => ArchInfo::sh5(false),
             s if s == "SHARC:BE:32:214xx" => ArchInfo::sharc(),
             s if s == "8051:BE:24:si4440" => ArchInfo::si4440(),
+            s if s.starts_with("8051:BE:16") => ArchInfo::mcs51("8051:BE:16:default"),
+            s if s == "8051:BE:24:cip-51" => ArchInfo::mcs51("8051:BE:24:cip-51"),
+            s if s.starts_with("80390:BE:24") => ArchInfo::mcs51("80390:BE:24:default"),
+            s if s.starts_with("HC05:BE:16") => ArchInfo::hc05(),
+            s if s.starts_with("HC08:BE:16") => ArchInfo::hcs08("HC08:BE:16:default"),
+            s if s.starts_with("HCS08:BE:16") => ArchInfo::hcs08("HCS08:BE:16:default"),
             s if s == "StarCore:LE:32:SC140" => ArchInfo::starcore(),
             s if s == "TILEGX:LE:64:default" => ArchInfo::tilegx(),
             s if s == "TILEPRO:LE:32:default" => ArchInfo::tilepro(),

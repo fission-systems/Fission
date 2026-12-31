@@ -2642,8 +2642,8 @@ define pcodeop mffscdrn;
 	_tmpRM:1 = RM;
 	packFPSCR(tmp);
 	fT = tmp & 0x7000000ff;
-	fp_rn0=_tmpRM[0,1];
-	fp_rn1=_tmpRM[1,1];
+	fp_rn0=_tmpRM[1,1];
+	fp_rn1=_tmpRM[0,1];
 }
 
 

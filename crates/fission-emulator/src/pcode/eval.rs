@@ -59,6 +59,8 @@ pub struct Evaluator<'a> {
     pub unimplemented: Option<PcodeOpcode>,
     pub(crate) fp_environment: Option<FpEnvironment>,
     pub(crate) fp_status: Option<u64>,
+    /// Fused multiply-add picks its NaN as Arm's `FPMulAdd` does.
+    pub(crate) arm32_nan_order: bool,
     /// Architectural NaN payload propagation rule for binary float ops.
     pub nan_policy: crate::arch::NanPolicy,
     /// The NaN an invalid float operation produces on the guest.
@@ -66,6 +68,9 @@ pub struct Evaluator<'a> {
     /// What `FLOAT_TRUNC` yields for a float with no integer of the output
     /// width.
     pub trunc_overflow: crate::arch::TruncOverflow,
+    /// Bytes per unit of an indirect branch, call or return target
+    /// ([`crate::arch::ArchInfo::indirect_target_scale`]).
+    pub indirect_target_scale: u64,
     /// Whether float ops can be computed as IEEE 754 on the guest.
     pub float_arithmetic: crate::arch::FloatArithmetic,
     /// Whether `step` reads and writes the shadow layer itself, treating each
@@ -100,9 +105,11 @@ impl<'a> Evaluator<'a> {
             unimplemented: None,
             fp_environment: None,
             fp_status: None,
+            arm32_nan_order: false,
             nan_policy: crate::arch::NanPolicy::FirstOperand,
             default_nan: crate::arch::DefaultNan::Negative,
             trunc_overflow: crate::arch::TruncOverflow::default(),
+            indirect_target_scale: 1,
             float_arithmetic: crate::arch::FloatArithmetic::default(),
             track_shadow: true,
             cpool: None,
@@ -125,6 +132,11 @@ impl<'a> Evaluator<'a> {
 
     pub fn with_default_nan(mut self, default_nan: crate::arch::DefaultNan) -> Self {
         self.default_nan = default_nan;
+        self
+    }
+
+    pub fn with_indirect_target_scale(mut self, bytes: u64) -> Self {
+        self.indirect_target_scale = bytes;
         self
     }
 
@@ -335,6 +347,14 @@ impl<'a> Evaluator<'a> {
                 | Op::IntSLessEqual
                 | Op::LzCount
                 | Op::PopCount
+                | Op::IntMult
+                | Op::IntDiv
+                | Op::IntSDiv
+                | Op::IntRem
+                | Op::IntSRem
+                | Op::IntCarry
+                | Op::IntSCarry
+                | Op::IntSBorrow
         )
     }
 
@@ -347,6 +367,12 @@ impl<'a> Evaluator<'a> {
         }
         let max_size = Self::max_varnode_size(op);
         if max_size > 16 {
+            // Integer arithmetic with no wide form (`PTRADD`, `PTRSUB`) must
+            // not fall through to the `u64` arms, which would truncate it.
+            if Self::u128_opcode(op.opcode) && !Self::wide_bytes_opcode(op.opcode) {
+                self.unimplemented = Some(op.opcode);
+                return Ok(true);
+            }
             self.try_step_wide_bytes(op)
         } else if max_size > 8 {
             self.try_step_u128(op)
@@ -808,6 +834,27 @@ impl<'a> Evaluator<'a> {
                 }
                 self.write_le_u64_to_wide(&out, lz)?;
             }
+            Op::IntMult => {
+                let a = self.read_wide_le(&op.inputs[0])?;
+                let b = self.read_wide_le(&op.inputs[1])?;
+                let res = mul_le_bytes(&a, &b, out_len);
+                self.write_wide_le(&out, &res)?;
+            }
+            // Division by zero gives 0, as on the `u64` path.
+            Op::IntDiv | Op::IntRem | Op::IntSDiv | Op::IntSRem => {
+                let a = self.read_wide_le(&op.inputs[0])?;
+                let b = self.read_wide_le(&op.inputs[1])?;
+                let signed = matches!(op.opcode, Op::IntSDiv | Op::IntSRem);
+                let quotient = matches!(op.opcode, Op::IntDiv | Op::IntSDiv);
+                let res = divide_le_bytes(&a, &b, out_len, signed, quotient);
+                self.write_wide_le(&out, &res)?;
+            }
+            Op::IntCarry | Op::IntSCarry | Op::IntSBorrow => {
+                let a = self.read_wide_le(&op.inputs[0])?;
+                let b = self.read_wide_le(&op.inputs[1])?;
+                let flag = overflow_le_bytes(&a, &b, op.opcode);
+                self.write_le_u64_to_wide(&out, u64::from(flag))?;
+            }
             other => {
                 self.unimplemented = Some(other);
                 return Ok(false);
@@ -877,7 +924,7 @@ impl<'a> Evaluator<'a> {
         Ok(u128::from_le_bytes(bytes))
     }
 
-    fn write_float_bits(&mut self, vn: &Varnode, bits: u128) -> Result<()> {
+    pub(crate) fn write_float_bits(&mut self, vn: &Varnode, bits: u128) -> Result<()> {
         let n = (vn.size as usize).min(16);
         let mut bytes = bits.to_le_bytes();
         if self.state.spaces_layout.big_endian {
@@ -1263,11 +1310,15 @@ impl<'a> Evaluator<'a> {
             }
             PcodeOpcode::CallInd | PcodeOpcode::BranchInd => {
                 let target = self.read_varnode_u64(&op.inputs[0])?;
-                return Ok(StepResult::Branch(target));
+                return Ok(StepResult::Branch(
+                    target.wrapping_mul(self.indirect_target_scale),
+                ));
             }
             PcodeOpcode::Return => {
                 let target = self.read_varnode_u64(&op.inputs[0])?;
-                return Ok(StepResult::Branch(target));
+                return Ok(StepResult::Branch(
+                    target.wrapping_mul(self.indirect_target_scale),
+                ));
             }
 
             // ── Pointer arithmetic ────────────────────────────────────────────
@@ -1497,7 +1548,22 @@ impl<'a> Evaluator<'a> {
                 &[(op.inputs[0].size, a), (op.inputs[1].size, b)],
             )?;
         }
+        let res = self.canonical_nan(out.size, res);
         self.write_float_bits(out, res)
+    }
+
+    /// Under [`crate::arch::NanPolicy::Canonical`] a computed NaN, whatever
+    /// its operands, is the canonical NaN.
+    fn canonical_nan(&self, size: u32, bits: u128) -> u128 {
+        use crate::softfloat::{Format, is_nan};
+        match Format::from_size(size) {
+            Some(fmt)
+                if self.nan_policy == crate::arch::NanPolicy::Canonical && is_nan(fmt, bits) =>
+            {
+                softfloat::default_nan(fmt, crate::arch::DefaultNan::Positive)
+            }
+            _ => bits,
+        }
     }
 
     /// `fused_multiply_add(a, b, c)`: `a * b + c` (`fused_multiply_sub`:
@@ -1526,7 +1592,24 @@ impl<'a> Evaluator<'a> {
             .filter(|_| same)
             .and_then(|(src, dst)| {
                 let nans = (self.nan_policy, self.default_nan);
-                softfloat::fused_multiply_add(src, dst, nans, inputs.map(|i| i.1))
+                if self.arm32_nan_order
+                    && src == dst
+                    && let Some(nan) =
+                        softfloat::arm_fused_nan(src, self.default_nan, inputs.map(|i| i.1))
+                {
+                    return Some(nan);
+                }
+                let mut ctx = self
+                    .fp_environment
+                    .map(FpEnvironment::context)
+                    .unwrap_or_default();
+                softfloat::fused_multiply_add_with_context(
+                    src,
+                    dst,
+                    nans,
+                    inputs.map(|i| i.1),
+                    &mut ctx,
+                )
             })
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -1694,6 +1777,11 @@ impl<'a> Evaluator<'a> {
                 &[(op.inputs[0].size, a)],
             )?;
         }
+        let res = if matches!(fop, FloatUnOp::Sqrt | FloatUnOp::Float2Float) {
+            self.canonical_nan(out.size, res)
+        } else {
+            res
+        };
         self.write_float_bits(out, res)
     }
 
@@ -2051,6 +2139,115 @@ fn shift_right_bytes(a: &[u8], out_len: usize, shift: Option<usize>, fill: u8) -
         };
     }
     res
+}
+
+/// `a` widened to `len` bytes, little-endian, with its sign bit or with zeros.
+fn extend_le_bytes(a: &[u8], len: usize, signed: bool) -> Vec<u8> {
+    let negative = signed && a.last().is_some_and(|&b| b & 0x80 != 0);
+    let mut out = vec![if negative { 0xFF } else { 0 }; len];
+    let take = a.len().min(len);
+    out[..take].copy_from_slice(&a[..take]);
+    out
+}
+
+/// The two's complement of `a`, at its own width.
+fn negate_le_bytes(a: &mut [u8]) {
+    let mut carry = true;
+    for byte in a {
+        (*byte, carry) = (!*byte).overflowing_add(u8::from(carry));
+    }
+}
+
+/// The low `len` bytes of `a * b`.
+fn mul_le_bytes(a: &[u8], b: &[u8], len: usize) -> Vec<u8> {
+    let mut out = vec![0u8; len];
+    for (i, &x) in a.iter().enumerate().take(len) {
+        let mut carry = 0u32;
+        for (j, slot) in out[i..].iter_mut().enumerate() {
+            let y = b.get(j).copied().unwrap_or(0);
+            let v = u32::from(*slot) + u32::from(x) * u32::from(y) + carry;
+            *slot = v as u8;
+            carry = v >> 8;
+        }
+    }
+    out
+}
+
+/// Long division of two little-endian integers, one bit at a time; a zero
+/// divisor gives a zero quotient and remainder. Signed division truncates
+/// toward zero, and the remainder takes the dividend's sign.
+fn divide_le_bytes(a: &[u8], b: &[u8], len: usize, signed: bool, quotient: bool) -> Vec<u8> {
+    let width = a.len().max(b.len());
+    let mut a = extend_le_bytes(a, width, signed);
+    let mut b = extend_le_bytes(b, width, signed);
+    let a_negative = signed && a.last().is_some_and(|&x| x & 0x80 != 0);
+    let b_negative = signed && b.last().is_some_and(|&x| x & 0x80 != 0);
+    if a_negative {
+        negate_le_bytes(&mut a);
+    }
+    if b_negative {
+        negate_le_bytes(&mut b);
+    }
+    // One byte of headroom: the running remainder is shifted before it is
+    // reduced.
+    b.push(0);
+    let mut q = vec![0u8; width];
+    let mut r = vec![0u8; width + 1];
+    if b.iter().any(|&x| x != 0) {
+        for bit in (0..width * 8).rev() {
+            let mut carry = (a[bit / 8] >> (bit % 8)) & 1;
+            for byte in r.iter_mut() {
+                let next = *byte >> 7;
+                *byte = (*byte << 1) | carry;
+                carry = next;
+            }
+            if cmp_le_bytes(&r, &b, false) != std::cmp::Ordering::Less {
+                let mut borrow = false;
+                for (x, &y) in r.iter_mut().zip(&b) {
+                    let (d, first) = x.overflowing_sub(y);
+                    let (d, second) = d.overflowing_sub(u8::from(borrow));
+                    *x = d;
+                    borrow = first || second;
+                }
+                q[bit / 8] |= 1 << (bit % 8);
+            }
+        }
+    }
+    let (mut value, negative) = if quotient {
+        (q, a_negative != b_negative)
+    } else {
+        r.truncate(width);
+        (r, a_negative)
+    };
+    if negative {
+        negate_le_bytes(&mut value);
+    }
+    extend_le_bytes(&value, len, signed)
+}
+
+/// `INT_CARRY`, `INT_SCARRY` and `INT_SBORROW`, at the inputs' width.
+fn overflow_le_bytes(a: &[u8], b: &[u8], opcode: PcodeOpcode) -> bool {
+    let width = a.len().max(b.len());
+    let a = extend_le_bytes(a, width, false);
+    let b = extend_le_bytes(b, width, false);
+    let subtract = opcode == PcodeOpcode::IntSBorrow;
+    let mut carry = u16::from(subtract);
+    let mut top = 0u8;
+    for (&x, &y) in a.iter().zip(&b) {
+        let y = if subtract { !y } else { y };
+        let sum = u16::from(x) + u16::from(y) + carry;
+        top = sum as u8;
+        carry = sum >> 8;
+    }
+    if opcode == PcodeOpcode::IntCarry {
+        return carry != 0;
+    }
+    let sign = |v: u8| v & 0x80 != 0;
+    let (a_sign, b_sign) = (
+        a.last().is_some_and(|&v| sign(v)),
+        b.last().is_some_and(|&v| sign(v)),
+    );
+    (a_sign == (b_sign != subtract)) && sign(top) != a_sign
 }
 
 fn cmp_le_bytes(a: &[u8], b: &[u8], signed: bool) -> std::cmp::Ordering {

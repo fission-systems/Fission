@@ -51,6 +51,15 @@ define pcodeop unimplemented_instruction;
 
 define token h1(16)
   maj     = (11,15)
+  bpair0 = (8,10)
+  bpair1 = (8,10)
+  bpair2 = (8,10)
+  bpair3 = (8,10)
+  bpair4 = (8,10)
+  bpair5 = (8,10)
+  bpair6 = (8,10)
+  bpair7 = (8,10)
+  blo0    = (8,8)
   blo     = (8,10)
   bl0     = (8,10)
   bl1     = (8,10)
@@ -136,6 +145,10 @@ define token h1(16)
 
 define token h2(16)
   F       = (15,15)
+  areg0   = (0,0)
+  apair   = (0,5)
+  creg0   = (6,6)
+  cpair   = (6,11)
   bhi     = (12,14)
   creg    = (6,11)
   areg    = (0,5)
@@ -188,6 +201,17 @@ attach variables [ shl5 ] [ r40 r41 r42 r43 r44 r45 r46 r47 ];
 attach variables [ shl6 ] [ r48 r49 r50 r51 r52 r53 r54 r55 ];
 attach variables [ shl7 ] [ r56 r57 r58 r59 lp_count r61 r62 pcl ];
 
+# Fission: 64-bit register pairs
+attach variables [ apair cpair ] [ r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 gp fp sp ilink r30 blink r32 r33 r34 r35 r36 r37 r38 r39 r40 r41 r42 r43 r44 r45 r46 r47 r48 r49 r50 r51 r52 r53 r54 r55 r56 r57 r58 r59 lp_count r61 r62 pcl _ ];
+attach variables [ bpair0 ] [ r1 r2 r3 r4 r5 r6 r7 r8 ];
+attach variables [ bpair1 ] [ r9 r10 r11 r12 r13 r14 r15 r16 ];
+attach variables [ bpair2 ] [ r17 r18 r19 r20 r21 r22 r23 r24 ];
+attach variables [ bpair3 ] [ r25 gp fp sp ilink r30 blink r32 ];
+attach variables [ bpair4 ] [ r33 r34 r35 r36 r37 r38 r39 r40 ];
+attach variables [ bpair5 ] [ r41 r42 r43 r44 r45 r46 r47 r48 ];
+attach variables [ bpair6 ] [ r49 r50 r51 r52 r53 r54 r55 r56 ];
+attach variables [ bpair7 ] [ r57 r58 r59 lp_count r61 r62 pcl _ ];
+
 macro flagsZN(r) { Z = (r == 0); N = (r s< 0); }
 macro flagsAdd(x, y) { C = carry(x, y); V = scarry(x, y); }
 macro flagsSub(x, y) { C = (x < y); V = sborrow(x, y); }
@@ -225,6 +249,18 @@ srcC: "pcl" is maj ; creg=63 { local t:4 = inst_start & 0xfffffffc; export t; }
 
 dstA: areg is maj ; areg { export areg; }
 dstA: "0" is maj ; areg=62 { local t:4 = 0; export t; }
+
+# Fission: 64-bit register pairs: the odd register of the pair named by A, B or C
+dstAhi: apair is maj ; areg0=0 & apair { export apair; }
+dstAhi: "0" is maj ; areg=62 { local t:4 = 0; export t; }
+dstBhi: bpair0 is blo0=0 & bpair0 ; bhi=0 { export bpair0; }
+dstBhi: bpair1 is blo0=0 & bpair1 ; bhi=1 { export bpair1; }
+dstBhi: bpair2 is blo0=0 & bpair2 ; bhi=2 { export bpair2; }
+dstBhi: bpair3 is blo0=0 & bpair3 ; bhi=3 { export bpair3; }
+dstBhi: bpair4 is blo0=0 & bpair4 ; bhi=4 { export bpair4; }
+dstBhi: bpair5 is blo0=0 & bpair5 ; bhi=5 { export bpair5; }
+dstBhi: bpair6 is blo0=0 & bpair6 ; bhi=6 { export bpair6; }
+dstBhi: bpair7 is blo0=0 & bpair7 ; bhi=7 { export bpair7; }
 
 immU6: u6 is maj ; u6 { export *[const]:4 u6; }
 immS12: v is maj ; s12hi & s12lo [ v = (s12hi << 6) | s12lo; ] { export *[const]:4 v; }
@@ -420,6 +456,18 @@ docc: "."^cc is pp=3 ; cc { if (!cc) goto inst_next; }
 :rcmp^docc srcB, src2 is (maj=4 & sub=0x0d ; F=1) ... & docc ... & srcB ... & src2 ... { local x:4 = srcB; local y:4 = src2; local r:4 = y - x; flagsSub(y, x); flagsZN(r); }
 :btst^docc srcB, src2 is (maj=4 & sub=0x11 ; F=1) ... & docc ... & srcB ... & src2 ... { local r:4 = srcB & (1 << (src2 & 31)); flagsZN(r); }
 
+@ifndef ARCOMPACT
+# Fission: 64-bit register pairs: MPYD / MPYDU
+:mpyd dstA, srcB, src2 is (maj=5 & sub=0x18 & pp=0 ; F=0) ... & dstA ... & dstAhi ... & srcB ... & src2 ... { local p:8 = sext(srcB) * sext(src2); local lo:4 = p:4; local hi:4 = p(4); r58 = lo; r59 = hi; dstA = lo; dstAhi = hi; }
+:mpyd dstA, srcB, src2 is (maj=5 & sub=0x18 & pp=1 ; F=0) ... & dstA ... & dstAhi ... & srcB ... & src2 ... { local p:8 = sext(srcB) * sext(src2); local lo:4 = p:4; local hi:4 = p(4); r58 = lo; r59 = hi; dstA = lo; dstAhi = hi; }
+:mpyd^docc dstB, srcB, src2 is (maj=5 & sub=0x18 & pp=2 ; F=0) ... & docc ... & dstB ... & dstBhi ... & srcB ... & src2 ... { local p:8 = sext(srcB) * sext(src2); local lo:4 = p:4; local hi:4 = p(4); r58 = lo; r59 = hi; dstB = lo; dstBhi = hi; }
+:mpyd^docc dstB, srcB, src2 is (maj=5 & sub=0x18 & pp=3 ; F=0) ... & docc ... & dstB ... & dstBhi ... & srcB ... & src2 ... { local p:8 = sext(srcB) * sext(src2); local lo:4 = p:4; local hi:4 = p(4); r58 = lo; r59 = hi; dstB = lo; dstBhi = hi; }
+:mpydu dstA, srcB, src2 is (maj=5 & sub=0x19 & pp=0 ; F=0) ... & dstA ... & dstAhi ... & srcB ... & src2 ... { local p:8 = zext(srcB) * zext(src2); local lo:4 = p:4; local hi:4 = p(4); r58 = lo; r59 = hi; dstA = lo; dstAhi = hi; }
+:mpydu dstA, srcB, src2 is (maj=5 & sub=0x19 & pp=1 ; F=0) ... & dstA ... & dstAhi ... & srcB ... & src2 ... { local p:8 = zext(srcB) * zext(src2); local lo:4 = p:4; local hi:4 = p(4); r58 = lo; r59 = hi; dstA = lo; dstAhi = hi; }
+:mpydu^docc dstB, srcB, src2 is (maj=5 & sub=0x19 & pp=2 ; F=0) ... & docc ... & dstB ... & dstBhi ... & srcB ... & src2 ... { local p:8 = zext(srcB) * zext(src2); local lo:4 = p:4; local hi:4 = p(4); r58 = lo; r59 = hi; dstB = lo; dstBhi = hi; }
+:mpydu^docc dstB, srcB, src2 is (maj=5 & sub=0x19 & pp=3 ; F=0) ... & docc ... & dstB ... & dstBhi ... & srcB ... & src2 ... { local p:8 = zext(srcB) * zext(src2); local lo:4 = p:4; local hi:4 = p(4); r58 = lo; r59 = hi; dstB = lo; dstBhi = hi; }
+@endif
+
 # ---- jumps ----
 
 jdst: [srcC] is pp=0 ... & srcC ... { export srcC; }
@@ -435,7 +483,7 @@ jdst: immU6 is (pp=3 ; m=1) ... & immU6 ... { export immU6; }
 :j.d "[blink]" is maj=4 & sub=0x21 & pp=0 ; F=0 & creg=31 { local t:4 = blink; delayslot(1); return [t]; }
 :j^jccd^".d" "[blink]" is (maj=4 & sub=0x21 & pp=3 ; F=0 & creg=31 & m=0) ... & jccd ... { local c:1 = jccd; local t:4 = blink; delayslot(1); if (!c) goto <skip>; return [t]; <skip> }
 :jl^jcc jdst is (maj=4 & sub=0x22 ; F=0) ... & jcc ... & jdst ... { local t:4 = jdst; blink = inst_next; call [t]; }
-:jl^jccd^".d" jdst is (maj=4 & sub=0x23 ; F=0) ... & jccd ... & jdst ... { local c:1 = jccd; local t:4 = jdst; delayslot(1); if (!c) goto <skip>; blink = inst_next2; call [t]; <skip> }
+:jl^jccd^".d" jdst is (maj=4 & sub=0x23 ; F=0) ... & jccd ... & jdst ... { local c:1 = jccd; local t:4 = jdst; delayslot(1); if (!c) goto <skip>; blink = inst_next; call [t]; <skip> }
 
 @ifndef ARCOMPACT
 :bi [srcC] is (maj=4 & sub=0x24 & pp=0 ; F=0) ... & srcC ... { local t:4 = inst_next + (srcC << 2); goto [t]; }
@@ -710,6 +758,14 @@ stsfx: ".aw" is maj ; staa=1 { }
 stsfx: ".ab" is maj ; staa=2 { }
 stsfx: ".as" is maj ; staa=3 { }
 
+@ifndef ARCOMPACT
+# Fission: 64-bit register pairs: LDD / STD
+:ldd^ldsfx dstA, ldEA is (maj=2 ; ldzz=3 & ldx=0 & areg0=0) ... & ldsfx ... & dstA ... & dstAhi ... & ldEA ... { local ea:4 = ldEA; local lo:4 = *:4 ea; local hi:4 = *:4 (ea + 4); dstA = lo; dstAhi = hi; }
+:ldd^rrsfx dstA, rrEA is maj=4 ... & rrsub=6 ... & rrzz=3 ... & rrx=0 ... & rrsfx ... & dstA ... & dstAhi ... & rrEA ... { local ea:4 = rrEA; local lo:4 = *:4 ea; local hi:4 = *:4 (ea + 4); dstA = lo; dstAhi = hi; }
+stValHi: cpair is maj ; creg0=0 & cpair { export cpair; }
+:std^stsfx srcC, stEA is (maj=3 ; stzz=3 & stw=0 & creg0=0 & cpair!=62) ... & stsfx ... & srcC ... & stValHi ... & stEA ... & stWB ... { local lo:4 = srcC; local hi:4 = stValHi; local ea:4 = stEA; build stWB; *:4 ea = lo; *:4 (ea + 4) = hi; }
+@endif
+
 @ifdef ARCOMPACT
 stVal: srcC is maj ... & srcC ... { export srcC; }
 @else
@@ -739,11 +795,11 @@ brTarget: addr is brdisp ; ldS [ addr = (inst_start & 0xfffffffc) + ((ldS << 8) 
 :b.d bFar is (maj=0 & bfar=1 ; dslot=1) ... & bFar ... { delayslot(1); goto bFar; }
 
 :bl blTarget is (maj=1 & bfar=0 & blfar=0 ; dslot=0 & Q=0) ... & blTarget ... { blink = inst_next; call blTarget; }
-:bl.d blTarget is (maj=1 & bfar=0 & blfar=0 ; dslot=1 & Q=0) ... & blTarget ... { blink = inst_next2; delayslot(1); call blTarget; }
+:bl.d blTarget is (maj=1 & bfar=0 & blfar=0 ; dslot=1 & Q=0) ... & blTarget ... { blink = inst_next; delayslot(1); call blTarget; }
 :bl^cc blTarget is (maj=1 & bfar=0 & blfar=0 ; dslot=0 & cc) ... & blTarget ... { if (!cc) goto inst_next; blink = inst_next; call blTarget; }
-:bl^cc^".d" blTarget is (maj=1 & bfar=0 & blfar=0 ; dslot=1 & cc) ... & blTarget ... { local t:1 = cc; delayslot(1); if (!t) goto <skip>; blink = inst_next2; call blTarget; <skip> }
+:bl^cc^".d" blTarget is (maj=1 & bfar=0 & blfar=0 ; dslot=1 & cc) ... & blTarget ... { local t:1 = cc; delayslot(1); if (!t) goto <skip>; blink = inst_next; call blTarget; <skip> }
 :bl blFar is (maj=1 & bfar=0 & blfar=1 ; dslot=0) ... & blFar ... { blink = inst_next; call blFar; }
-:bl.d blFar is (maj=1 & bfar=0 & blfar=1 ; dslot=1) ... & blFar ... { blink = inst_next2; delayslot(1); call blFar; }
+:bl.d blFar is (maj=1 & bfar=0 & blfar=1 ; dslot=1) ... & blFar ... { blink = inst_next; delayslot(1); call blFar; }
 
 brC: srcC is (maj ; brm=0) ... & srcC ... { export srcC; }
 brC: immU6 is (maj ; brm=1) ... & immU6 ... { export immU6; }
@@ -878,7 +934,7 @@ sRel13: addr is sd11 [ addr = (inst_start & 0xfffffffc) + (sd11 << 2); ] { expor
 :j_s [sb] is maj=0x0f & sop5=0 & sop3=0 & sb { goto [sb]; }
 :j_s.d [sb] is maj=0x0f & sop5=0 & sop3=1 & sb { local t:4 = sb; delayslot(1); goto [t]; }
 :jl_s [sb] is maj=0x0f & sop5=0 & sop3=2 & sb { local t:4 = sb; blink = inst_next; call [t]; }
-:jl_s.d [sb] is maj=0x0f & sop5=0 & sop3=3 & sb { local t:4 = sb; blink = inst_next2; delayslot(1); call [t]; }
+:jl_s.d [sb] is maj=0x0f & sop5=0 & sop3=3 & sb { local t:4 = sb; blink = inst_next; delayslot(1); call [t]; }
 :sub_s.ne sb, sb2, sb3 is maj=0x0f & sop5=0 & sop3=6 & sb & sb2 & sb3 { if (Z) goto inst_next; sb = 0; }
 :nop_s  is maj=0x0f & sop5=0 & sop3=7 & sb=0 { }
 :unimp_s  is maj=0x0f & sop5=0 & sop3=7 & sb=1 { unimplemented_instruction(); }

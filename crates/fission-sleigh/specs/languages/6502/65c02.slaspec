@@ -1,3 +1,5 @@
+# fission: mos6502-family
+@define CMOS "1"
 @include "6502.slaspec"
 
 define token bitopbyte (8)
@@ -20,6 +22,7 @@ define token testopbyte (8)
 
 # Zero Page Indirect
 ZIOP:   (imm8)    is bbb=4; imm8  { addr:2 = imm8; tmp:2 = *:2 addr; export *:1 tmp; }
+ZIOP:   (imm8)    is bbb=4; imm8 & imm8all=0xff { lowAt:2 = 0xff; highAt:2 = 0; low:1 = *:1 lowAt; high:1 = *:1 highAt; tmp:2 = (zext(high) << 8) | zext(low); export *:1 tmp; }
 
 OPTB:   imm8      is tbb=1; imm8  { export *:1 imm8; }
 OPTB:   imm16     is tbb=3; imm16 { export *:1 imm16; }
@@ -31,13 +34,7 @@ ADDRIX: (imm16,X) is X; imm16     { addr:2 = imm16 + zext(X); tmp:2 = *:2 addr; 
 
 :ADC ZIOP                      is (cc=2 & aaa=3) ... & ZIOP
 {
-    local op1 = ZIOP;
-    local tmpC = C;
-
-    C = carry(A, op1);
-    A = A + op1 + tmpC;
-    resultFlags(A);
-    V = C;
+    addWithCarry(ZIOP);
 }
 
 :AND ZIOP                      is (cc=2 & aaa=1) ... & ZIOP
@@ -62,10 +59,7 @@ ADDRIX: (imm16,X) is X; imm16     { addr:2 = imm16 + zext(X); tmp:2 = *:2 addr; 
 
 :BIT "#"imm8                   is op=0x89; imm8
 {
-    local value:1 = imm8;
-    N = (value & 0x80) == 0x80;
-    V = (value & 0x40) == 0x40;
-    value = A & value;
+    local value:1 = A & imm8;
     Z = (value == 0);
 }
 
@@ -162,11 +156,7 @@ ADDRIX: (imm16,X) is X; imm16     { addr:2 = imm16 + zext(X); tmp:2 = *:2 addr; 
 
 :SBC ZIOP                      is (cc=2 & aaa=7) ... & ZIOP
 {
-    local op1 = ZIOP;
-    local result = A - op1 - !C;
-
-    subtraction_flags1(A, op1, result);
-    A = result;
+    subtractWithBorrow(ZIOP);
 }
 
 :SMB "#"bitindex, imm8         is (action=1 & optype=7) & bitindex ; imm8 {
@@ -208,15 +198,13 @@ ADDRIX: (imm16,X) is X; imm16     { addr:2 = imm16 + zext(X); tmp:2 = *:2 addr; 
 :TRB OPTB                      is (tcc=0 & taaa=0 & td=1) ... & OPTB
 {
     local op1 = OPTB;
-    local result = (~A) & op1;
-    OPTB = result;
-    Z = result == 0;
+    Z = (A & op1) == 0;
+    OPTB = (~A) & op1;
 }
 
 :TSB OPTB                      is (tcc=0 & taaa=0 & td=0) ... & OPTB
 {
     local op1 = OPTB;
-    local result = A | op1;
-    OPTB = result;
-    Z = result == 0;
+    Z = (A & op1) == 0;
+    OPTB = A | op1;
 }

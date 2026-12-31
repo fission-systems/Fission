@@ -71,6 +71,27 @@ impl CallingConvention for SuperH32Cc {
     }
 }
 
+/// SuperH-4 integer ABI: arguments in r4-r7 then the stack, result in r0,
+/// r8-r15 preserved, return address in PR.
+pub struct SuperH4Cc;
+impl CallingConvention for SuperH4Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("PR")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
 /// Renesas RX 32-bit ABI
 /// Integer args: R1–R4; return in R1; return address pushed to stack on call
 pub struct RxCc;
@@ -148,7 +169,10 @@ impl CallingConvention for LanaiCc {
         "rv"
     }
     fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("rca")
+        // `rca` holds the address only for the caller's own `st`: the
+        // callee returns through `ld -4[%fp], %pc`, so it is on the stack
+        // at entry.
+        None
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         4 + n as u64 * 4
@@ -240,14 +264,24 @@ impl CallingConvention for EbcCc {
     }
 }
 
-/// AMDGPU (GCN / RDNA / CDNA) scalar+vector default kernel ABI
+/// AMDGPU (GCN / RDNA / CDNA) callable-function ABI (LLVM AMDGPU backend,
+/// "Non-Kernel Function Calling Convention"): arguments in VGPRs, the return
+/// address in `s30_31`, and `EXEC` naming the active lanes on entry.
 pub struct AmdgpuCc;
 impl CallingConvention for AmdgpuCc {
     fn killed_by_call(&self) -> &[&'static str] {
-        &["s0_1", "s2_3", "s4_5", "s6_7", "s8_9", "v0", "v1", "v2"]
+        &[
+            "s0_1", "s2_3", "s4_5", "s6_7", "s8_9", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+            "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19",
+            "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+        ]
     }
     fn arg_regs(&self) -> &[&'static str] {
-        &["s0_1", "s2_3", "s4_5", "s6_7", "s8_9", "v0", "v1", "v2"]
+        &[
+            "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13",
+            "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25",
+            "v26", "v27", "v28", "v29", "v30", "v31",
+        ]
     }
     fn return_reg(&self) -> &'static str {
         "v0"
@@ -257,6 +291,31 @@ impl CallingConvention for AmdgpuCc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         n as u64 * 4
+    }
+    // The specs model one lane.
+    fn entry_registers(&self) -> &[(&'static str, u64)] {
+        &[("exec", 1)]
+    }
+}
+
+/// eBPF 64-bit ABI (`eBPF.cspec`): arguments in R1-R5, the result in R0.
+/// `EXIT` is `return [*:8 R10]`, so the return address is on the stack at R10.
+pub struct EbpfCc;
+impl CallingConvention for EbpfCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "R4", "R5"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R1", "R2", "R3", "R4", "R5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        8 + n as u64 * 8
     }
 }
 

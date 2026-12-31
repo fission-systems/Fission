@@ -237,6 +237,23 @@ impl DolLoader {
         looks_like_dol(bytes)
     }
 
+    /// Whether every text section of the header lies inside the file. A file
+    /// with the DOL shape that fails this is either a truncated DOL or another
+    /// format: an AVR flash image begins with `JMP` vectors whose words pass
+    /// as section offsets.
+    pub fn text_sections_fit(bytes: &[u8]) -> bool {
+        let reader = ByteReader::big(bytes);
+        (0..TEXT_SECTIONS).all(|index| {
+            let (Ok(offset), Ok(size)) = (
+                reader.u32(TEXT_FILE_OFFSETS + index * 4),
+                reader.u32(TEXT_SIZES + index * 4),
+            ) else {
+                return false;
+            };
+            u64::from(offset) + u64::from(size) <= bytes.len() as u64
+        })
+    }
+
     pub fn parse(data: DataBuffer, path: String) -> Result<LoadedBinary> {
         let header = parse_dol_header(data.as_slice())?;
         let mut section_infos: Vec<SectionInfo> = header

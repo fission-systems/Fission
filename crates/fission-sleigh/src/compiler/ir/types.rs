@@ -254,6 +254,23 @@ impl CompiledFrontend {
             })
     }
 
+    /// Whether `address` lies past the end of the code space `space_index`.
+    ///
+    /// The loader puts a relocatable object at an address of its own choosing,
+    /// which a 16-bit code space (AVR, MSP430) may not reach. Addresses such an
+    /// instruction computes from its own are as far outside, and wrapping them
+    /// into the space would send every branch out of its function. Only the
+    /// space instructions live in qualifies.
+    pub(crate) fn is_outside_code_space(&self, space_index: u64, address: u64) -> bool {
+        if self.sla_default_cur_space_index().ok() != Some(space_index) {
+            return false;
+        }
+        self.sla_space(space_index).is_some_and(|space| {
+            matches!(space.addr_size, 1..=7)
+                && address >= (1u64 << (space.addr_size * 8)) * u64::from(space.word_size.max(1))
+        })
+    }
+
     /// Addressable unit size in bytes of the default space (`1` for byte-addressed
     /// spaces such as `ram`, `2` for word-addressed code spaces such as `PDK` `rom`).
     pub fn sla_default_space_word_size(&self) -> u64 {

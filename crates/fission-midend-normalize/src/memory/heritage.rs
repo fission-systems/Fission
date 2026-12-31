@@ -1,5 +1,6 @@
 use super::super::global_opt::{AliasKey, MemDef, MemPhi, MemUse, build_mem_ssa, nir_byte_size};
 use super::partition_key_for_pointer_expr;
+use crate::analysis::defuse::collect_assigned_names;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 
@@ -17,12 +18,22 @@ use crate::{HashMap, HashSet};
 pub fn apply_memory_heritage(func: &mut PreHirFunction) -> bool {
     let mem_ssa = build_mem_ssa(func);
 
+    // A partition is keyed by the name its address is built on. A name this
+    // function assigns is a variable, not a slot's address: in `local_8 =
+    // e->next; *(local_8 + 8) = p` the store lands in the node, however the
+    // variable is named and whether or not it is typed as a pointer yet.
+    // Dead-store elimination leaves the same names out.
+    let mut assigned = HashSet::default();
+    collect_assigned_names(&func.body, &mut assigned);
+
     // All heritage-promotable spaces: fixed non-escaping stack/aggregate partitions.
     let mut promotable_keys = HashSet::default();
     for def in &mem_ssa.defs {
         if !def.may_escape {
             if let AliasKey::Partition(partition) = &def.key {
-                if partition.is_heritage_promotable() {
+                if partition.is_heritage_promotable()
+                    && !assigned.contains(partition.base_object.as_str())
+                {
                     promotable_keys.insert(def.key.clone());
                 }
             }
@@ -1120,6 +1131,58 @@ mod tests {
             func.body
         );
         assert!(returns_two(&func), "{:#?}", func.body);
+    }
+
+    /// `n = e->next; n->prev = p; return n;` with `n` spilled to a slot that is
+    /// still typed as an integer. The store lands in the node `n` points to, so
+    /// it has to stay a store: as a new name it would be an unread assignment
+    /// and be removed.
+    #[test]
+    fn heritage_keeps_a_store_through_a_spilled_pointer_typed_as_an_integer() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let load_next = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("local_8".to_string()),
+            rhs: PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Var("param_1".to_string())),
+                ty: u64_ty.clone(),
+            },
+        };
+        let store_prev = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Deref {
+                ptr: Box::new(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::Var("local_8".to_string())),
+                    offset: 8,
+                }),
+                ty: u64_ty.clone(),
+            },
+            rhs: PreHirExpr::Var("param_2".to_string()),
+        };
+        let mut func = heritage_func(vec![
+            load_next.clone(),
+            store_prev.clone(),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("local_8".to_string())),
+                Default::default(),
+            ),
+        ]);
+        func.locals = vec![PreHirBinding {
+            name: "local_8".to_string(),
+            ty: u64_ty,
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::StackOffset(-8)),
+            initializer: None,
+        }];
+        assert!(!apply_memory_heritage(&mut func), "{:#?}", func.body);
+        assert_eq!(func.body[..2], [load_next, store_prev]);
+
+        // Control: a base nothing assigns is the slot itself.
+        func.body.remove(0);
+        assert!(apply_memory_heritage(&mut func), "{:#?}", func.body);
     }
 
     #[test]

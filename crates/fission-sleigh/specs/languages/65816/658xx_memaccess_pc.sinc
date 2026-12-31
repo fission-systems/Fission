@@ -1,26 +1,31 @@
 # Absolute.
-MemAbsJmp: !$imm16    is imm16  {
-    local offset:2 = imm16;
-    local address:3 = (zext(PBR) << 16) | zext(offset);
-    export *:3 address;
+# fission: mos6502-family
+MemAbsJmp: !$reloc    is imm16
+    [ reloc = (inst_start $and 0xff0000) $or imm16; ]
+{
+    export *:3 reloc;
 }
 
 # Absolute indexed by X, indirect.
 MemAbsIdxIndJmp: (!$imm16,"X")    is imm16 & IdxX  {
+    local here:3 = inst_start;
+    local bank:3 = here & 0xff0000;
     # Accessing the indirect address must wrap to stay within the bank.
     # Indexing does NOT allow the indirect lookup to cross bank boundaries.
     local offset:2 = imm16 + IdxX;
-    local ind_lo_addr:3 = (zext(PBR) << 16) | zext(offset);
-    local ind_hi_addr:3 = (zext(PBR) << 16) | zext(offset + 1);
+    local ind_lo_addr:3 = bank | zext(offset);
+    local ind_hi_addr:3 = bank | zext(offset + 1);
 
     local addr_lo:1 = *:1 ind_lo_addr;
     local addr_hi:1 = *:1 ind_hi_addr;
-    local address:3 = (zext(PBR) << 16) | (zext(addr_hi) << 8) | zext(addr_lo);
-    export *:3 address;
+    local address:3 = bank | (zext(addr_hi) << 8) | zext(addr_lo);
+    export address;
 }
 
 # Absolute indirect.
 MemAbsIndJmp: (!$imm16)    is imm16  {
+    local here:3 = inst_start;
+    local bank:3 = here & 0xff0000;
     # Accessing the indirect address must wrap to stay within bank 0.
     local offset:2 = imm16;
     local ind_lo_addr:3 = zext(offset);
@@ -28,8 +33,8 @@ MemAbsIndJmp: (!$imm16)    is imm16  {
 
     local addr_lo:1 = *:1 ind_lo_addr;
     local addr_hi:1 = *:1 ind_hi_addr;
-    local address:3 = (zext(PBR) << 16) | (zext(addr_hi) << 8) | zext(addr_lo);
-    export *:3 address;
+    local address:3 = bank | (zext(addr_hi) << 8) | zext(addr_lo);
+    export address;
 }
 
 # Absolute indirect long.
@@ -44,13 +49,12 @@ MemAbsIndLongJmp: [!$imm16]    is imm16  {
     local addr_hi:1 = *:1 ind_hi_addr;
     local addr_bank:1 = *:1 ind_bank_addr;
     local address:3 = (zext(addr_bank) << 16) | (zext(addr_hi) << 8) | zext(addr_lo);
-    export *:3 address;
+    export address;
 }
 
 # Absolute long.
 MemAbsLongJmp: !>$imm24    is imm24  {
-    local address:3 = imm24;
-    export *:3 address;
+    export *:3 imm24;
 }
 
 # PC relative.

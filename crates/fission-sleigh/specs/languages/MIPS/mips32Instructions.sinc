@@ -207,7 +207,12 @@ define pcodeop special2;
     # Note that msbd = size - 1
     rs_tmp:$(REGSIZE) = RSsrc << ($(REGSIZE) * 8 - (msbd + lsb + 1));
     rs_tmp = rs_tmp >> ($(REGSIZE) * 8 - (msbd + 1));
+@ifdef MIPS64
+    local low:4 = rs_tmp:4;
+    RT = sext(low);
+@else
     RT = zext(rs_tmp);
+@endif
 }
 
 # 0111 11ss ssst tttt mmmm mLLL LL00 0100
@@ -218,7 +223,13 @@ define pcodeop special2;
     tmpa = tmpa << lsb;
     tmpa = ~tmpa;
     tmpb = tmpb << lsb;
+@ifdef MIPS64
+    local merged:8 = (RT & tmpa) | tmpb;
+    local low:4 = merged:4;
+    RT = sext(low);
+@else
     RT = (RT & tmpa) | tmpb;
+@endif
 }
 
 # 0000 10aa aaaa aaaa aaaa aaaa aaaa aaaa
@@ -802,7 +813,13 @@ define pcodeop SYNC;
     tmp2:$(REGSIZE) = (RTsrc >> 8) & 0xff;
     tmp3:$(REGSIZE) = (RTsrc >> 16) & 0xff; 
     tmp4:$(REGSIZE) = (RTsrc >> 24) & 0xff;
+@ifdef MIPS64
+    local swapped:8 = (tmp3 << 24) | (tmp4 << 16) | (tmp1 << 8) | (tmp2);
+    local low:4 = swapped:4;
+    RD = sext(low);
+@else
     RD = (tmp3 << 24) | (tmp4 << 16) | (tmp1 << 8) | (tmp2); 
+@endif
 }
 
 # 0000 00ss ssst tttt dddd d000 0010 0110

@@ -892,6 +892,13 @@ impl MachineState {
             bail!("Attempted to read from const space via memory read");
         }
         let size = buf.len();
+        if let Some(head) = self.register_window_head(space_id, addr, size) {
+            self.read_into(self.spaces_layout.register, addr, &mut buf[..head])?;
+            if head == size {
+                return Ok(());
+            }
+            return self.read_into(space_id, addr + head as u64, &mut buf[head..]);
+        }
         // Hot path: register space is the host register file, directly.
         if space_id == self.spaces_layout.register && self.host_reg_in_range(addr, size) {
             let start = addr as usize;
@@ -1188,6 +1195,14 @@ impl MachineState {
         if space_id == 0 {
             bail!("Attempted to read from const space via memory read");
         }
+        if let Some(head) = self.register_window_head(space_id, addr, size) {
+            let mut out = self.read_space_readonly(self.spaces_layout.register, addr, head)?;
+            if head < size {
+                let tail = addr + head as u64;
+                out.extend(self.read_space_readonly(space_id, tail, size - head)?);
+            }
+            return Ok(out);
+        }
         if space_id == self.spaces_layout.register && self.host_reg_in_range(addr, size) {
             let start = addr as usize;
             return Ok(self.host_reg_file[start..start + size].to_vec());
@@ -1249,6 +1264,16 @@ impl MachineState {
     ) -> Result<()> {
         if space_id == 0 {
             bail!("Attempted to write to const space");
+        }
+
+        if let Some(head) = self.register_window_head(space_id, addr, data.len()) {
+            let register = self.spaces_layout.register;
+            self.write_space_impl(register, addr, &data[..head], guest_write)?;
+            if head == data.len() {
+                return Ok(());
+            }
+            let tail = addr + head as u64;
+            return self.write_space_impl(space_id, tail, &data[head..], guest_write);
         }
 
         if guest_write
@@ -1342,7 +1367,28 @@ impl MachineState {
         Ok(())
     }
 
+    /// How many leading bytes of an access to `space_id` are registers
+    /// ([`crate::pcode::spaces::RegisterWindow`]), if any are.
+    #[inline]
+    fn register_window_head(&self, space_id: u64, addr: u64, size: usize) -> Option<usize> {
+        let window = self.spaces_layout.register_window?;
+        (window.space == space_id && addr < window.len && size > 0)
+            .then(|| (window.len - addr).min(size as u64) as usize)
+    }
+
+    /// The space that holds the byte at `addr` of `space_id`: its shadow is
+    /// there too.
+    #[inline]
+    fn backing_space(&self, space_id: u64, addr: u64) -> u64 {
+        if self.register_window_head(space_id, addr, 1).is_some() {
+            self.spaces_layout.register
+        } else {
+            space_id
+        }
+    }
+
     pub fn set_shadow_memory(&mut self, space_id: u64, addr: u64, node: u32) {
+        let space_id = self.backing_space(space_id, addr);
         if space_id == self.spaces_layout.register {
             self.register_shadowed = true;
         }
@@ -1369,10 +1415,12 @@ impl MachineState {
     }
 
     pub fn get_shadow_memory(&self, space_id: u64, addr: u64) -> Option<u32> {
+        let space_id = self.backing_space(space_id, addr);
         self.spaces.get(&space_id).and_then(|s| s.get_shadow(addr))
     }
 
     pub fn clear_shadow_memory(&mut self, space_id: u64, addr: u64) {
+        let space_id = self.backing_space(space_id, addr);
         if let Some(space) = self.spaces.get_mut(&space_id) {
             let old_node = space.clear_shadow(addr);
             if self.tracing_memory && old_node.is_some() {

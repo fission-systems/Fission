@@ -86,7 +86,7 @@ define pcodeop ums;
 ################################################################
 
 macro packF() {
-  F = (S_flag << 7) | (Z_flag << 6) | (LV_flag << 2) | C_flag;
+  F = (F & 0x3a) | (S_flag << 7) | (Z_flag << 6) | (LV_flag << 2) | C_flag;
 }
 
 macro unpackF() {

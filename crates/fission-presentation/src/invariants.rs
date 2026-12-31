@@ -7,7 +7,7 @@
 //! On violation, [`crate::apply_hir_presentation`] restores the pre-polish tree
 //! so HIR never ships a worse-than-NIR broken form from a bad pass interaction.
 
-use super::{HirExpr, HirFunction, HirLValue, HirStmt};
+use super::{HirExpr, HirFunction, HirLValue, HirStmt, is_presentation_pure_call};
 use fission_midend_core::ir::PresentationEffectMetrics;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::HashSet as StdHashSet;
@@ -374,19 +374,6 @@ fn collect_var_uses_in_expr(expr: &HirExpr, out: &mut HashSet<String>) {
     }
 }
 
-fn is_presentation_pure_intrinsic(target: &str) -> bool {
-    matches!(
-        target,
-        "__popcount"
-            | "__popcount64"
-            | "__lzcnt"
-            | "__carry"
-            | "__scarry"
-            | "__sborrow"
-            | "__parity"
-    )
-}
-
 pub(super) fn count_real_calls_in_stmts(stmts: &[HirStmt]) -> usize {
     stmts.iter().map(count_real_calls_in_stmt).sum()
 }
@@ -439,12 +426,13 @@ fn count_real_calls_in_stmt(stmt: &HirStmt) -> usize {
 
 pub(super) fn count_real_calls_in_expr(expr: &HirExpr) -> usize {
     match expr {
-        HirExpr::Call { target, args, .. } => {
-            let self_count = if is_presentation_pure_intrinsic(target) {
-                0
-            } else {
-                1
-            };
+        HirExpr::Call {
+            origin,
+            target,
+            args,
+            ..
+        } => {
+            let self_count = usize::from(!is_presentation_pure_call(target, origin.as_ref()));
             self_count + args.iter().map(count_real_calls_in_expr).sum::<usize>()
         }
         HirExpr::Unary { expr, .. } | HirExpr::Cast { expr, .. } => count_real_calls_in_expr(expr),

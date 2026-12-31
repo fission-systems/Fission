@@ -1108,6 +1108,42 @@ fn hir_presentation_keeps_a_global_read_before_a_call_that_may_write_it() {
 // effect: presentation may not drop it, merge it, make it conditional or move
 // it past a store, any more than a `Load` (ADR 0011: same effects, same order).
 
+/// `t = roundeven(x);` with `t` unread is dead when it is the user operation.
+/// A call instruction to a program's function of that name stays.
+#[test]
+fn hir_presentation_drops_an_unread_rounding_operation_but_not_a_call() {
+    let real = fission_midend_core::ir::CallOrigin {
+        instruction_address: 0x1000,
+        pcode_sequence: 0,
+    };
+    for name in ["roundeven", "round_to_integral"] {
+        for (origin, calls) in [(None, 0), (Some(real), 1)] {
+            let rounded = HirExpr::Call {
+                origin,
+                target: name.into(),
+                args: vec![HirExpr::Var("x".into())],
+                ty: NirType::Float { bits: 64 },
+            };
+            let mut func = HirFunction {
+                name: "f".into(),
+                params: vec![param("x")],
+                locals: vec![local("t")],
+                return_type: int_ty(32, true),
+                body: vec![assign("t", rounded), ret(const_i(0))],
+                ..Default::default()
+            };
+            let report = apply_hir_presentation_with_globals_reported(&mut func, &HashSet::new());
+            assert!(!report.rolled_back, "{name}: {:?}", report.violation_codes);
+            assert_eq!(
+                format!("{:?}", func.body).matches("Call {").count(),
+                calls,
+                "{name} {origin:?}: {:#?}",
+                func.body
+            );
+        }
+    }
+}
+
 fn global_g() -> HashSet<String> {
     ["g".to_string()].into_iter().collect()
 }

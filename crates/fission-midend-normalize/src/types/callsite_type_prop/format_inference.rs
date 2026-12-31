@@ -19,7 +19,7 @@ use super::*;
 /// `NirRenderOptions::from_loaded_binary` (`fission-midend-core/src/ir/
 /// options.rs`) pre-populates with every extracted `.rdata` string,
 /// already wrapped in quotes and escaped -- to `PreHirExpr::AddressOfGlobal(
-/// "\"...\"")`. [`arg_var_name`] (used by [`collect_callsites_stmts`]
+/// "\"...\"")`. [`arg_var`] (used by [`collect_callsites_stmts`]
 /// already, for the unrelated existing per-parameter typing above) already
 /// captures `AddressOfGlobal` names verbatim, so the quoted format-string
 /// text is already sitting in `arg_vars` by the time this runs -- no new
@@ -35,7 +35,7 @@ use super::*;
 /// not worth the risk without a dedicated fixture to validate against).
 pub(super) fn apply_variadic_printf_format_string_arg_types(
     func: &mut PreHirFunction,
-    callsites: &[(Option<String>, String, Vec<Option<String>>)],
+    callsites: &[CallSite],
 ) -> bool {
     // The call-site argument variable is often just a same-block temp
     // holding a plain copy of the real source binding (`argN = param_2;
@@ -58,8 +58,8 @@ pub(super) fn apply_variadic_printf_format_string_arg_types(
         };
         let Some(literal) = arg_vars
             .get(format_index)
-            .and_then(|arg| arg.as_deref())
-            .and_then(quoted_string_literal_text)
+            .and_then(Option::as_ref)
+            .and_then(|arg| quoted_string_literal_text(&arg.name))
         else {
             continue;
         };
@@ -73,7 +73,8 @@ pub(super) fn apply_variadic_printf_format_string_arg_types(
             let Some(Some(arg_var)) = arg_vars.get(arg_index) else {
                 continue;
             };
-            changed |= apply_variadic_printf_arg_ty_transitively(func, &copy_sources, arg_var, &ty);
+            changed |=
+                apply_variadic_printf_arg_ty_transitively(func, &copy_sources, &arg_var.name, &ty);
         }
     }
     changed
@@ -505,7 +506,7 @@ pub(super) fn collect_copy_sources(stmts: &[PreHirStmt], out: &mut HashMap<Strin
 /// Strips the surrounding quotes `NirRenderOptions::from_loaded_binary`
 /// wraps every extracted string constant in, or `None` if `name` isn't
 /// one (e.g. an ordinary symbol/global name, or a non-constant argument
-/// [`arg_var_name`] captured by variable name instead).
+/// [`arg_var`] captured by variable name instead).
 pub(super) fn quoted_string_literal_text(name: &str) -> Option<&str> {
     name.strip_prefix('"')?.strip_suffix('"')
 }

@@ -11,6 +11,7 @@
 
 mod aarch64_neon_operands;
 mod arm_spec_defects;
+mod avr8_flags_stack_and_fmul;
 mod cfg_snapshot_fixture;
 // A directory module: the decoder against llvm-mc and GNU objdump.
 mod decode_differential;
@@ -28,6 +29,7 @@ mod x86_decode_gaps;
 mod x86_evex_masked_stores;
 mod x86_kuna_parity;
 mod x86_vex_wide_crypto_ifma;
+mod xtensa_spec_defects;
 
 #[test]
 fn every_file_is_a_module() {

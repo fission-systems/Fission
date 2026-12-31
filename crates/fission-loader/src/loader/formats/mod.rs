@@ -20,6 +20,7 @@ pub mod omf;
 pub mod pebble;
 pub mod psxexe;
 pub mod raw;
+pub mod sim65;
 pub(crate) mod sparse;
 pub mod te;
 pub mod uf2;

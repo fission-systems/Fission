@@ -1676,6 +1676,25 @@ fn mips32_be_branch_reports_its_delay_slot_bytes() {
     assert_eq!(details.delay_slot_bytes, 0);
 }
 
+/// `std` with a long immediate as its source has no upper word to name: the
+/// pair field reads 62, which is the limm marker and not a register pair.
+#[test]
+fn arcv2_std_of_a_long_immediate_does_not_decode() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("ARC:LE:32:ARCv2").expect("ARCv2 runtime");
+    // std r2,[r0]
+    let pair = [0x00, 0x18, 0x86, 0x00];
+    assert!(frontend.decode_and_lift_with_len(&pair, 0x1000).is_ok());
+    // std 0x80000000,[r0] ; std -305419896,[r0]
+    for bytes in [
+        [0x00, 0x18, 0x86, 0x0f, 0x00, 0x80, 0x00, 0x00],
+        [0x00, 0x18, 0x86, 0x0f, 0xcb, 0xed, 0x88, 0xa9],
+    ] {
+        let lifted = frontend.decode_and_lift_with_len(&bytes, 0x1000);
+        assert!(lifted.is_err(), "{lifted:?}");
+    }
+}
+
 /// A delayed instruction's `inst_next` is the address after its delay slot
 /// (Ghidra `ParserContext::naddr`), not the delay-slot instruction itself.
 #[test]
@@ -1873,6 +1892,32 @@ fn m68000_lifts_nop_from_spec_template() {
         .decode_and_lift_with_len(&bytes, 0x1000)
         .expect("68000 NOP should lift from .sla ConstructTpl");
     assert_eq!(length, 2);
+}
+
+#[test]
+fn m68000_absolute_long_addresses_stay_inside_the_32_bit_space() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("68000:BE:32:default").expect("68000 runtime");
+    // jsr 0x800013bc.l; move.l (0x80001000).l,%d0; move.l %d0,(0x80002000).l
+    for (bytes, address) in [
+        (&[0x4e, 0xb9, 0x80, 0x00, 0x13, 0xbc][..], 0x8000_13bc_u64),
+        (&[0x20, 0x39, 0x80, 0x00, 0x10, 0x00][..], 0x8000_1000),
+        (&[0x23, 0xc0, 0x80, 0x00, 0x20, 0x00][..], 0x8000_2000),
+    ] {
+        let (ops, _) = frontend
+            .decode_and_lift_with_len(bytes, 0x8000_0000)
+            .expect("lift");
+        let varnodes: Vec<_> = ops
+            .iter()
+            .flat_map(|op| op.output.iter().chain(&op.inputs))
+            .filter(|v| !v.is_constant && v.offset & 0xffff_ffff == address)
+            .collect();
+        assert!(!varnodes.is_empty(), "{address:#x}: {ops:?}");
+        assert!(
+            varnodes.iter().all(|v| v.offset == address),
+            "{address:#x}: {varnodes:?}"
+        );
+    }
 }
 
 #[test]
@@ -3191,6 +3236,40 @@ fn flowthru_export_constructors_preserve_memory_dereference_and_passthrough() {
         x64_load_ops.iter().any(|op| op.opcode == PcodeOpcode::Load),
         "x86-64 memory operand must preserve LOAD; ops={x64_load_ops:?}"
     );
+}
+
+/// A branch wraps at the end of a 16-bit code space, but one in an object that
+/// the loader put past that end stays next to its instruction.
+#[test]
+fn a_branch_wraps_only_when_its_instruction_is_inside_the_code_space() {
+    for (language, bytes, address, target) in [
+        // AVR, 64 Ki words of 2 bytes: rjmp .+0, brcs .+0
+        ("avr8:LE:16:default", [0x00, 0xc0], 0x100_u64, 0x102_u64),
+        ("avr8:LE:16:default", [0x00, 0xc0], 0x1_fffe, 0),
+        ("avr8:LE:16:default", [0x00, 0xc0], 0x10_0028, 0x10_002a),
+        ("avr8:LE:16:default", [0x00, 0xf0], 0x10_0028, 0x10_002a),
+        // MSP430, 64 KiB: jmp $+2
+        ("TI_MSP430:LE:16:default", [0x00, 0x3c], 0xfffe, 0),
+        (
+            "TI_MSP430:LE:16:default",
+            [0x00, 0x3c],
+            0x10_0028,
+            0x10_002a,
+        ),
+    ] {
+        let frontend = RuntimeSleighFrontend::new_for_language(language).expect(language);
+        let (ops, _) = frontend
+            .decode_and_lift_with_len(&bytes, address)
+            .expect("lift");
+        let branch = ops
+            .iter()
+            .find(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
+            .expect("a branch");
+        assert_eq!(
+            branch.inputs[0].offset, target,
+            "{language} {bytes:x?} at {address:#x}: {ops:?}"
+        );
+    }
 }
 
 #[test]

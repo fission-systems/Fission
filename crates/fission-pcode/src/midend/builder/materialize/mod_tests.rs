@@ -447,6 +447,70 @@ fn fixed_frame_call_arguments_follow_reused_unique_def_sites() {
     );
 }
 
+/// AVR `push r24; rcall f; rcall .`: the call pushes its word address low byte
+/// first, each byte cut out of a shifted constant. The register pushed before
+/// it is a value, and so is what an instruction pushes without calling.
+#[test]
+fn a_call_that_pushes_its_return_address_byte_by_byte_stores_no_value() {
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let at = |mut op: PcodeOp, address: u64| {
+        op.address = address;
+        op
+    };
+    let store = |seq: u32, value: Varnode| {
+        op(
+            seq,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3), rsp.clone(), value],
+        )
+    };
+    let decrement = |seq: u32| {
+        op(
+            seq,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(1)],
+        )
+    };
+    let push_next = |seq: u32, temporary: u64, next: i64, shift: i64| {
+        let shifted = register(RUST_SLEIGH_UNIQUE_SPACE_ID, temporary, 4);
+        let byte = register(RUST_SLEIGH_UNIQUE_SPACE_ID, temporary, 1);
+        [
+            op(
+                seq,
+                PcodeOpcode::IntRight,
+                Some(shifted),
+                vec![Varnode::constant(next, 4), Varnode::constant(shift, 4)],
+            ),
+            store(seq + 1, byte),
+            decrement(seq + 2),
+        ]
+    };
+    let r24 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 1);
+    let mut ops = vec![at(store(0, r24), 0x1000), at(decrement(1), 0x1000)];
+    for pushed in [
+        push_next(2, 0x500, 0x1004, 1),
+        push_next(5, 0x800, 0x1004, 9),
+    ] {
+        ops.extend(pushed.map(|op| at(op, 0x1002)));
+    }
+    let target = crate::midend::builder::materialize::test_support::varnode(0x2000);
+    ops.push(at(op(8, PcodeOpcode::Call, None, vec![target]), 0x1002));
+    ops.extend(push_next(9, 0x500, 0x1006, 1).map(|op| at(op, 0x1004)));
+
+    let pcode = pcode_function(vec![block(ops)]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let block = &pcode.blocks[0];
+    let scaffold: Vec<usize> = (0..block.ops.len())
+        .filter(|&idx| block.ops[idx].opcode == PcodeOpcode::Store)
+        .filter(|&idx| builder.is_call_return_scaffold_store(block, idx, &block.ops[idx]))
+        .collect();
+    assert_eq!(scaffold, [3, 6]);
+}
+
 #[test]
 fn red_zone_loop_pointer_creates_negative_base_stack_frame_backing() {
     let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);

@@ -14130,7 +14130,7 @@ define pcodeop swi;
 define pcodeop swizzle;
 
 :swiz Rd5,rs5 EndPacket	is iclass=8 & op2127=0x64 & op0507=0x7 & rs5 & Rd5 & $(END_PACKET) {
-	Rd5 = swizzle(rs5);
+	local v:4 = rs5; Rd5 = (((v >> 0) & 0xff) << 24) | (((v >> 8) & 0xff) << 16) | (((v >> 16) & 0xff) << 8) | (((v >> 24) & 0xff) << 0);
 	build EndPacket;
 }
 
