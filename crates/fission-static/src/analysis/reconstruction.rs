@@ -279,11 +279,16 @@ fn resolve_indirect_calls(
         .keys()
         .map(|&address| (address, BTreeSet::new()))
         .collect();
-    for reference in index.finish().refs {
-        if reference.kind == XrefKind::Call
-            && reference.evidence.pcode_op.as_deref() == Some("CALLIND")
-            && let Some(target) = reference.target.address
-        {
+    let index = index.finish();
+    let call_refs = index
+        .refs
+        .iter()
+        .filter(|reference| reference.kind == XrefKind::Call);
+    for reference in call_refs {
+        if reference.evidence.pcode_op.as_deref() != Some("CALLIND") {
+            continue;
+        }
+        if let Some(target) = reference.target.address {
             targets
                 .entry(reference.source.address)
                 .or_default()
