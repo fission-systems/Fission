@@ -203,6 +203,13 @@ fn deliver_ap_lapic_irq(
     mode: X86Mode,
     stats: &mut SystemRunStats,
 ) -> bool {
+    let nmi_pending = machine
+        .lock()
+        .expect("PcMachine lock poisoned")
+        .poll_pending_nmi();
+    if nmi_pending {
+        return deliver_ap_vector(machine, emu, mode, vector::NMI, emu.pc, None, false, stats);
+    }
     let if_set = emu.read_register_u64("IF").is_ok_and(|v| v != 0);
     if !if_set {
         machine
@@ -558,11 +565,16 @@ impl SystemRunner {
                 break;
             }
 
-            // 2. Deliver any pending external interrupt if live IF=1 (or wake from HLT).
+            // 2. Deliver pending NMI (bypasses IF/TPR/SVR), or maskable IRQ if live IF=1.
             // SLEIGH's `CLI`/`STI` update the standalone `IF` register without touching
             // packed `rflags.IF`, so never OR stale `rflags.IF` here.
+            let nmi_pending = self
+                .machine
+                .lock()
+                .expect("PcMachine lock poisoned")
+                .poll_pending_nmi();
             let if_set = emu.read_register_u64("IF").is_ok_and(|v| v != 0);
-            if if_set {
+            if nmi_pending || if_set {
                 let live_rflags = pack_live_rflags(emu);
                 let irq_mode = self
                     .machine
@@ -573,10 +585,15 @@ impl SystemRunner {
                 let irq_rsp = read_stack_ptr(emu, irq_mode);
                 let (delivered, new_base) = {
                     let mut m = self.machine.lock().expect("PcMachine lock poisoned");
-                    if m.cpu.interrupt_shadow {
+                    let next_vec = if nmi_pending {
+                        Some(vector::NMI)
+                    } else if m.cpu.interrupt_shadow {
                         m.cpu.interrupt_shadow = false;
-                        (None, 0)
-                    } else if let Some(vec) = m.poll_next_interrupt() {
+                        None
+                    } else {
+                        m.poll_next_interrupt()
+                    };
+                    if let Some(vec) = next_vec {
                         let cs_base = if irq_mode == X86Mode::Real {
                             m.cpu.cs.base
                         } else {
@@ -585,7 +602,11 @@ impl SystemRunner {
                         let regs = InterruptRegs {
                             rip: emu.pc.wrapping_sub(cs_base),
                             rsp: irq_rsp,
-                            rflags: live_rflags | rflags::IF,
+                            rflags: if nmi_pending {
+                                live_rflags
+                            } else {
+                                live_rflags | rflags::IF
+                            },
                         };
                         let m_ref = &mut *m;
                         match deliver_interrupt(
