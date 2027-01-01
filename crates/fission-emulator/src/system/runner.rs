@@ -532,7 +532,7 @@ impl SystemRunner {
         let mut stats = SystemRunStats::default();
         let mut ap_emus: Vec<Option<(Emulator, ModeSwitcher)>> = Vec::new();
         #[cfg(feature = "jit")]
-        let mut replay_interp_pc: Option<u64> = None;
+        let mut replay_interp_countdown: u32 = 0;
         #[cfg(feature = "jit")]
         let ctrl_reg_locs: Vec<(u64, u64)> = ["CR0", "CR2", "CR3", "CR4", "CR8", "XCR0"]
             .into_iter()
@@ -789,6 +789,10 @@ impl SystemRunner {
                     };
                     match delivered {
                         Ok((outcome, new_base)) => {
+                            #[cfg(feature = "jit")]
+                            {
+                                replay_interp_countdown = 0;
+                            }
                             emu.pc = new_base.wrapping_add(outcome.new_rip);
                             write_stack_ptr(emu, mode, outcome.new_rsp);
                             unpack_live_rflags(emu, outcome.new_rflags);
@@ -846,13 +850,12 @@ impl SystemRunner {
                     > = None;
                     #[cfg(feature = "jit")]
                     let jit_stepped: Option<u64> = if !is_sti
-                        && replay_interp_pc != Some(emu.pc)
+                        && replay_interp_countdown == 0
                         && let Some(jit_arc) = &self.jit
                         && JitSession::can_accelerate(
                             emu.shadow_mode == crate::observe::ShadowMode::Off,
                             emu.observers.is_empty(),
                         ) {
-                        replay_interp_pc = None;
                         const JIT_CYCLE_BUDGET: i64 = 4096;
                         let has_sys_ram = emu.state.system_ram.is_some();
                         let paging_on = (self
@@ -930,7 +933,7 @@ impl SystemRunner {
                                 Some(insns_run)
                             }
                             CachedDispatch::FaultRollback => {
-                                replay_interp_pc = Some(start_pc);
+                                replay_interp_countdown = 128;
                                 None
                             }
                             CachedDispatch::FaultAfterMmio(fault) => {
@@ -1115,7 +1118,7 @@ impl SystemRunner {
                                                     ..
                                                 },
                                             ) => {
-                                                replay_interp_pc = Some(start_pc);
+                                                replay_interp_countdown = 128;
                                                 None
                                             }
                                             Ok(
@@ -1187,7 +1190,7 @@ impl SystemRunner {
                             CachedDispatch::Miss => None,
                         }
                     } else {
-                        replay_interp_pc = None;
+                        replay_interp_countdown = replay_interp_countdown.saturating_sub(1);
                         None
                     };
                     #[cfg(not(feature = "jit"))]
@@ -1196,6 +1199,7 @@ impl SystemRunner {
                     let ticked_insns = jit_stepped.unwrap_or(1).max(1);
                     #[cfg(feature = "jit")]
                     if let Some(fault) = jit_pf_after_mmio {
+                        replay_interp_countdown = 0;
                         let fault_rip = emu.pc;
                         let fault_rsp = read_stack_ptr(emu, mode);
                         let fault_rflags = pack_live_rflags(emu);
@@ -1298,6 +1302,10 @@ impl SystemRunner {
                                 };
                                 match delivered {
                                     Some(Ok((outcome, cr2))) => {
+                                        #[cfg(feature = "jit")]
+                                        {
+                                            replay_interp_countdown = 0;
+                                        }
                                         let _ = emu.write_register_u64("CR2", cr2);
                                         emu.pc = outcome.new_rip;
                                         write_stack_ptr(emu, mode, outcome.new_rsp);
