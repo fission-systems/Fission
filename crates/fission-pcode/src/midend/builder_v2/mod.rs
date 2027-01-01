@@ -10,6 +10,7 @@ mod edge_copies;
 mod liveness;
 mod lower_op;
 mod storage;
+mod switch;
 
 #[cfg(test)]
 mod tests;
@@ -23,7 +24,7 @@ use fission_midend_core::ir::{
     StmtOrigin, ValidationMode,
 };
 use fission_midend_prehir::{
-    BlockId, FlatBlock, FlatPreHirFunction, FlatSideMetadata, FlatTerm, PreHirExpr, PreHirStmt,
+    BlockId, FlatBlock, FlatPreHirFunction, FlatSideMetadata, FlatSwitchCase, FlatTerm, PreHirExpr,
 };
 use fission_midend_ssa::call_effects::active_register_space;
 use fission_midend_ssa::dynamic_guards::PointerResolver;
@@ -36,8 +37,12 @@ use fission_pcode_ir::{PcodeFunction, PcodeOpcode};
 use self::cfg_split::{SplitTermTarget, split_and_normalize_cfg};
 use self::edge_copies::place_edge_copies;
 use self::liveness::compute_live_slice;
-use self::lower_op::{OpLowerer, compute_return_reaching_values, recover_return_expr};
+use self::lower_op::{
+    OpLowerer, TailCallArg, compute_return_reaching_values, compute_tail_call_reaching_values,
+    recover_return_expr,
+};
 use self::storage::{ControlRegs, V2Tables, build_abi_contract};
+use self::switch::{ResolvedBranchInd, resolve_indirect_branches};
 
 /// Returns `true` when `FISSION_BUILDER=v2` (ASCII case-insensitive) selects the
 /// SSA-native Flat-PreHIR pipeline.
@@ -98,25 +103,58 @@ pub fn build_flat_prehir(
     let numbering = PcodeSpaceNumbering::detect(&split.pcode);
     let reachable: BTreeSet<usize> = (0..split.pcode.blocks.len()).collect();
     let active_reg_space = active_register_space(&split.pcode, &reachable);
+    let resolved_branch_inds = resolve_indirect_branches(
+        &split,
+        &ssa,
+        numbering,
+        options,
+        binary,
+        &register_namer,
+        &control,
+    );
     let return_reaching = compute_return_reaching_values(
         &split.pcode,
         &split.term_targets,
+        &resolved_branch_inds,
         &ssa,
         &idom,
         active_reg_space,
         options,
         &register_namer,
     );
+    let tail_calls = compute_tail_call_reaching_values(
+        &split.pcode,
+        &split.term_targets,
+        &resolved_branch_inds,
+        &ssa,
+        &idom,
+        active_reg_space,
+        options,
+        type_context,
+        &register_namer,
+    );
     let liveness = compute_live_slice(
         &split.pcode,
         &split.term_targets,
+        &resolved_branch_inds,
+        &tail_calls,
         &ssa,
         numbering,
         options,
+        type_context,
         &register_namer,
         &control,
         &return_reaching,
     );
+    let min_reg_param_arity = tail_calls
+        .values()
+        .flat_map(|tc| tc.args.iter())
+        .filter_map(|arg| match arg {
+            TailCallArg::EntryParamSlot(slot) => Some(slot + 1),
+            TailCallArg::Ssa(_) => None,
+        })
+        .max()
+        .unwrap_or(0);
     let mut tables = V2Tables::build(
         &split.pcode,
         &ssa,
@@ -125,6 +163,7 @@ pub fn build_flat_prehir(
         type_context,
         &register_namer,
         &control,
+        min_reg_param_arity,
     );
     let entry_inits = std::mem::take(&mut tables.entry_inits);
 
@@ -136,6 +175,7 @@ pub fn build_flat_prehir(
         numbering,
         liveness: &liveness,
         options,
+        type_context,
         register_namer: &register_namer,
         control: &control,
         tables: &mut tables,
@@ -214,31 +254,56 @@ pub fn build_flat_prehir(
                 };
                 FlatTerm::Return { value, origin }
             }
-            SplitTermTarget::TailBranch { addr } => {
-                let origin = pcode_block
-                    .ops
-                    .last()
-                    .map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address));
-                let target_name = type_context
-                    .and_then(|ctx| ctx.call_targets.get(addr))
-                    .cloned()
-                    .unwrap_or_else(|| format!("sub_{addr:x}"));
-                let call_expr = PreHirExpr::Call {
-                    origin: None,
-                    target: target_name,
-                    args: Vec::new(),
-                    ty: NirType::Unknown,
-                };
+            SplitTermTarget::TailBranch { .. } => {
+                let tc = tail_calls
+                    .get(&block_idx)
+                    .ok_or(MlilPreviewError::UnsupportedPattern("builder_v2_tail_call"))?;
                 only_computes = false;
-                FlatTerm::Leave {
-                    stmt: PreHirStmt::Return(Some(call_expr), origin),
+                lowerer.lower_tail_call(tc)?
+            }
+            SplitTermTarget::IndirectBranch { .. } => match resolved_branch_inds.get(&block_idx) {
+                Some(ResolvedBranchInd::Jump(dst)) => FlatTerm::Jump {
+                    target: BlockId(*dst as u32),
+                },
+                Some(ResolvedBranchInd::TailCall { .. }) => {
+                    let tc = tail_calls
+                        .get(&block_idx)
+                        .ok_or(MlilPreviewError::UnsupportedPattern("builder_v2_tail_call"))?;
+                    only_computes = false;
+                    lowerer.lower_tail_call(tc)?
                 }
-            }
-            SplitTermTarget::IndirectBranch { .. } => {
-                return Err(MlilPreviewError::UnsupportedPattern(
-                    "builder_v2_branch_ind",
-                ));
-            }
+                Some(ResolvedBranchInd::Switch(sw)) => {
+                    let selector_bid = lowerer.tables.binding_for_value(sw.selector_value).ok_or(
+                        MlilPreviewError::UnsupportedPattern("builder_v2_branch_ind"),
+                    )?;
+                    let selector =
+                        PreHirExpr::Var(lowerer.tables.binding_name(selector_bid).to_string());
+                    let cases = sw
+                        .cases
+                        .iter()
+                        .map(|(values, target)| FlatSwitchCase {
+                            values: values.clone(),
+                            target: BlockId(*target as u32),
+                        })
+                        .collect();
+                    let origin = pcode_block
+                        .ops
+                        .last()
+                        .map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address));
+                    FlatTerm::Switch {
+                        selector,
+                        origin,
+                        cases,
+                        default: None,
+                        fallback_stmt: None,
+                    }
+                }
+                None => {
+                    return Err(MlilPreviewError::UnsupportedPattern(
+                        "builder_v2_branch_ind",
+                    ));
+                }
+            },
             SplitTermTarget::Fallthrough(Some(next)) => FlatTerm::Jump {
                 target: BlockId(*next as u32),
             },

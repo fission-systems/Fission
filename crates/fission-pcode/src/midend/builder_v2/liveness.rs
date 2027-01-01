@@ -9,16 +9,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fission_cspec::RegisterNamer;
 use fission_midend_core::ir::{
-    MlilPreviewOptions, NirScalarSsa, SsaDynamicGuardKind, SsaGuardRangePrecision, SsaMemoryRegion,
-    SsaOpSite, SsaStorageKey, SsaUseSite, SsaValueDefinition, SsaValueId,
+    MlilPreviewOptions, NirScalarSsa, PreviewTypeContext, SsaDynamicGuardKind,
+    SsaGuardRangePrecision, SsaMemoryRegion, SsaOpSite, SsaStorageKey, SsaUseSite,
+    SsaValueDefinition, SsaValueId,
 };
 use fission_midend_ssa::dynamic_guards::PointerResolver;
 use fission_pcode_ir::space::{PcodeSpaceNumbering, is_register_space_id};
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
 use super::cfg_split::SplitTermTarget;
-use super::lower_op::{const_u64, return_reaching_run};
-use super::storage::{ControlRegs, register_width_at};
+use super::lower_op::{RecoveredTailCall, TailCallArg, const_u64, return_reaching_run};
+use super::storage::{ControlRegs, register_width_at, stack_arg_base};
+use super::switch::ResolvedBranchInd;
 
 const MAX_STACK_WALK_DEPTH: usize = 16;
 
@@ -32,17 +34,15 @@ pub(super) struct LiveSlice {
 }
 
 /// Returns `true` for a no-output `CallOther` emitted at the same instruction
-/// address as a block's terminal `Return` (e.g. mode-switch bookkeeping on
-/// return instructions across ARM/Thumb/MIPS).
-pub(super) fn is_return_target_callother_artifact(
+/// address as a block's terminal `Return` or resolved `BranchInd` (e.g.
+/// mode-switch bookkeeping across ARM/Thumb/MIPS).
+pub(super) fn is_terminal_callother_artifact(
     pcode: &PcodeFunction,
     term_targets: &[SplitTermTarget],
+    resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
     block_idx: usize,
     op_idx: usize,
 ) -> bool {
-    if !matches!(term_targets.get(block_idx), Some(SplitTermTarget::Return)) {
-        return false;
-    }
     let Some(block) = pcode.blocks.get(block_idx) else {
         return false;
     };
@@ -52,10 +52,34 @@ pub(super) fn is_return_target_callother_artifact(
     let Some(last) = block.ops.last() else {
         return false;
     };
-    op.opcode == PcodeOpcode::CallOther
-        && op.output.is_none()
-        && last.opcode == PcodeOpcode::Return
-        && op.address == last.address
+    if op.opcode != PcodeOpcode::CallOther || op.output.is_some() || op.address != last.address {
+        return false;
+    }
+    (matches!(term_targets.get(block_idx), Some(SplitTermTarget::Return))
+        && last.opcode == PcodeOpcode::Return)
+        || (resolved_branch_inds.contains_key(&block_idx) && last.opcode == PcodeOpcode::BranchInd)
+}
+
+/// Resolve a `CallInd` whose target operand folds to a constant code address
+/// (e.g. PC-relative `auipc + jalr` pairs).
+pub(super) fn resolve_call_ind_target(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    site: SsaOpSite,
+    op: &PcodeOp,
+    type_context: Option<&PreviewTypeContext>,
+) -> Option<(u64, String)> {
+    if op.opcode != PcodeOpcode::CallInd {
+        return None;
+    }
+    let vn = op.inputs.first()?;
+    let raw = eval_const_varnode(pcode, ssa, site, 0, vn, 0, &mut BTreeSet::new())?;
+    let addr = mask_to_bytes(raw as u64, vn.size);
+    let name = type_context
+        .and_then(|ctx| ctx.call_targets.get(&addr))
+        .cloned()
+        .unwrap_or_else(|| format!("sub_{addr:x}"));
+    Some((addr, name))
 }
 
 /// Returns `true` when a `Load` or `Store` targets a real memory address space
@@ -73,7 +97,7 @@ pub(super) fn is_ram_mem_op(numbering: PcodeSpaceNumbering, op: &PcodeOp) -> boo
     }
 }
 
-fn mask_to_bytes(val: u64, size: u32) -> u64 {
+pub(super) fn mask_to_bytes(val: u64, size: u32) -> u64 {
     let bits = size.saturating_mul(8);
     if bits == 0 {
         0
@@ -84,7 +108,7 @@ fn mask_to_bytes(val: u64, size: u32) -> u64 {
     }
 }
 
-fn sign_extend_bytes(val: u64, size: u32) -> i64 {
+pub(super) fn sign_extend_bytes(val: u64, size: u32) -> i64 {
     let bits = size.saturating_mul(8);
     if bits == 0 {
         0
@@ -119,7 +143,7 @@ fn is_stack_pointer_storage(
             == Some(storage.offset)
 }
 
-fn eval_const_varnode(
+pub(super) fn eval_const_varnode(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     site: SsaOpSite,
@@ -140,13 +164,39 @@ fn eval_const_varnode(
         input: input_idx as u32,
     };
     let pieces = ssa.operation_inputs.get(&use_site)?;
-    if pieces.len() != 1 {
+    let val_id = if pieces.len() == 1 {
+        pieces[0].value
+    } else if !pieces.is_empty() {
+        // Multi-lane constant (e.g. a 64-bit register split by a prior narrow read)
+        // stays foldable when every piece comes from the same full-width defining op.
+        let first_def = ssa.value(pieces[0].value)?.definition;
+        let SsaValueDefinition::Operation(def_site) = first_def else {
+            return None;
+        };
+        let def_out_size = pcode
+            .blocks
+            .get(def_site.block as usize)?
+            .ops
+            .get(def_site.op as usize)?
+            .output
+            .as_ref()?
+            .size;
+        if def_out_size != vn.size
+            || !pieces.iter().all(|p| {
+                ssa.value(p.value)
+                    .is_some_and(|v| v.definition == first_def)
+            })
+        {
+            return None;
+        }
+        pieces[0].value
+    } else {
         return None;
-    }
-    eval_const_value(pcode, ssa, pieces[0].value, depth + 1, visiting)
+    };
+    eval_const_value(pcode, ssa, val_id, depth + 1, visiting)
 }
 
-fn eval_const_value(
+pub(super) fn eval_const_value(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     val_id: SsaValueId,
@@ -220,6 +270,18 @@ fn eval_const_value(
                 let a = mask_to_bytes(eval_in(0, visiting)? as u64, op.inputs[0].size);
                 let sh = mask_to_bytes(eval_in(1, visiting)? as u64, op.inputs[1].size);
                 if sh >= 64 { 0 } else { a >> sh }
+            }
+            PcodeOpcode::IntNegate if !op.inputs.is_empty() => {
+                !mask_to_bytes(eval_in(0, visiting)? as u64, op.inputs[0].size)
+            }
+            PcodeOpcode::Int2Comp if !op.inputs.is_empty() => 0u64.wrapping_sub(mask_to_bytes(
+                eval_in(0, visiting)? as u64,
+                op.inputs[0].size,
+            )),
+            PcodeOpcode::SubPiece if op.inputs.len() >= 2 => {
+                let a = mask_to_bytes(eval_in(0, visiting)? as u64, op.inputs[0].size);
+                let drop_b = const_u64(&op.inputs[1]);
+                if drop_b >= 8 { 0 } else { a >> (drop_b * 8) }
             }
             _ => return None,
         };
@@ -394,12 +456,19 @@ fn is_entry_spill_register(
     register_namer: &RegisterNamer,
     control: &ControlRegs,
     int_param_offsets: &[u64],
+    float_param_offsets: &[u64],
+    in_private_frame: bool,
 ) -> bool {
     if !is_register_space_id(storage.space_id) {
         return false;
     }
-    if overlaps_any_offset(storage, int_param_offsets, options) {
+    if overlaps_any_offset(storage, int_param_offsets, options)
+        || overlaps_any_offset(storage, float_param_offsets, options)
+    {
         return false;
+    }
+    if in_private_frame {
+        return true;
     }
     let vn = Varnode {
         space_id: storage.space_id,
@@ -413,6 +482,7 @@ fn is_entry_spill_register(
         || overlaps_any_offset(storage, &options.cspec_unaffected_offsets, options)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn value_is_entry_spill_source(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
@@ -420,6 +490,8 @@ fn value_is_entry_spill_source(
     register_namer: &RegisterNamer,
     control: &ControlRegs,
     int_param_offsets: &[u64],
+    float_param_offsets: &[u64],
+    in_private_frame: bool,
     val_id: SsaValueId,
     depth: usize,
     visiting: &mut BTreeSet<SsaValueId>,
@@ -438,6 +510,8 @@ fn value_is_entry_spill_source(
                 register_namer,
                 control,
                 int_param_offsets,
+                float_param_offsets,
+                in_private_frame,
             ),
             SsaValueDefinition::Phi { .. } => false,
             SsaValueDefinition::Operation(def_site) => {
@@ -471,6 +545,8 @@ fn value_is_entry_spill_source(
                             register_namer,
                             control,
                             int_param_offsets,
+                            float_param_offsets,
+                            in_private_frame,
                             p.value,
                             depth + 1,
                             visiting,
@@ -516,9 +592,12 @@ fn push_use_inputs(
 pub(super) fn compute_live_slice(
     pcode: &PcodeFunction,
     term_targets: &[SplitTermTarget],
+    resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
+    tail_calls: &BTreeMap<usize, RecoveredTailCall>,
     ssa: &NirScalarSsa,
     numbering: PcodeSpaceNumbering,
     options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
     register_namer: &RegisterNamer,
     control: &ControlRegs,
     return_reaching: &BTreeMap<usize, Vec<(SsaStorageKey, SsaValueId)>>,
@@ -527,7 +606,9 @@ pub(super) fn compute_live_slice(
         .cspec_param_offsets
         .as_deref()
         .unwrap_or(&register_namer.int_param_offsets);
-    let word = options.pointer_size.max(1);
+    let float_param_offsets: &[u64] = options.cspec_float_param_offsets.as_deref().unwrap_or(&[]);
+    let private_frame_limit = stack_arg_base(options);
+    let _word = options.pointer_size.max(1);
 
     let mut exact_stack_mem: BTreeMap<SsaOpSite, (i64, u32)> = BTreeMap::new();
     let mut candidate_spills: Vec<(SsaOpSite, i64, u32)> = Vec::new();
@@ -580,6 +661,7 @@ pub(super) fn compute_live_slice(
                                 op: site.op,
                                 input: val_idx as u32,
                             };
+                            let in_private_frame = off < private_frame_limit;
                             if let Some(pieces) = ssa.operation_inputs.get(&use_site)
                                 && !pieces.is_empty()
                                 && pieces.iter().all(|p| {
@@ -590,6 +672,8 @@ pub(super) fn compute_live_slice(
                                         register_namer,
                                         control,
                                         int_param_offsets,
+                                        float_param_offsets,
+                                        in_private_frame,
                                         p.value,
                                         0,
                                         &mut BTreeSet::new(),
@@ -672,6 +756,43 @@ pub(super) fn compute_live_slice(
             }
         }
 
+        // 2b. Recovered switch selector root.
+        if let Some(ResolvedBranchInd::Switch(sw)) = resolved_branch_inds.get(&block_idx)
+            && live_values.insert(sw.selector_value)
+        {
+            worklist.push(sw.selector_value);
+        }
+
+        // 2c. Recovered tail-call argument roots (and escaped stack addresses).
+        if let Some(tc) = tail_calls.get(&block_idx) {
+            for arg in &tc.args {
+                if let TailCallArg::Ssa(pieces) = arg {
+                    for &(_, val_id) in pieces {
+                        if live_values.insert(val_id) {
+                            worklist.push(val_id);
+                        }
+                        if let Some(range) = resolver.value(val_id)
+                            && range.exact
+                            && range.region == SsaMemoryRegion::Stack
+                            && let Ok(off) = i64::try_from(range.maximum)
+                            && off != 0
+                        {
+                            escaped_stack_offsets.insert(off);
+                            let escape_size = escape_size_for(off);
+                            activate_spills_overlapping(
+                                off,
+                                escape_size,
+                                &mut live_ops,
+                                &mut live_values,
+                                &mut worklist,
+                                &mut activated_spills,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         for (op_idx, op) in block.ops.iter().enumerate() {
             let site = SsaOpSite {
                 block: block_idx as u32,
@@ -681,8 +802,25 @@ pub(super) fn compute_live_slice(
             // 3. Calls (`Call` / `CallInd`).
             if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
                 live_ops.insert(site);
-                if let Some(effect) = ssa.call_effects.get(&site) {
-                    for pieces in &effect.argument_inputs {
+                let effect = ssa.call_effects.get(&site);
+                let has_effect_target = effect.is_some_and(|e| e.target.is_some());
+                let resolved_ind_name = (op.opcode == PcodeOpcode::CallInd && !has_effect_target)
+                    .then(|| {
+                        resolve_call_ind_target(pcode, ssa, site, op, type_context)
+                            .map(|(_, name)| name)
+                    })
+                    .flatten();
+                let arg_limit = resolved_ind_name
+                    .as_deref()
+                    .and_then(|name| {
+                        type_context?
+                            .call_prototype_summaries
+                            .get(name)?
+                            .locked_exact_arity
+                    })
+                    .unwrap_or(usize::MAX);
+                if let Some(effect) = effect {
+                    for pieces in effect.argument_inputs.iter().take(arg_limit) {
                         for piece in pieces {
                             if live_values.insert(piece.value) {
                                 worklist.push(piece.value);
@@ -707,15 +845,24 @@ pub(super) fn compute_live_slice(
                         }
                     }
                 }
-                if op.opcode == PcodeOpcode::CallInd {
+                if op.opcode == PcodeOpcode::CallInd
+                    && !has_effect_target
+                    && resolved_ind_name.is_none()
+                {
                     push_use_inputs(ssa, site, 0, &mut live_values, &mut worklist);
                 }
                 continue;
             }
 
-            // 4. Observable `CallOther` (skip return-target mode bookkeeping artifacts).
+            // 4. Observable `CallOther` (skip terminal mode-bookkeeping artifacts).
             if op.opcode == PcodeOpcode::CallOther {
-                if !is_return_target_callother_artifact(pcode, term_targets, block_idx, op_idx) {
+                if !is_terminal_callother_artifact(
+                    pcode,
+                    term_targets,
+                    resolved_branch_inds,
+                    block_idx,
+                    op_idx,
+                ) {
                     live_ops.insert(site);
                     for in_idx in 1..op.inputs.len() {
                         push_use_inputs(ssa, site, in_idx, &mut live_values, &mut worklist);
@@ -799,9 +946,10 @@ pub(super) fn compute_live_slice(
                 }
             }
             SsaValueDefinition::Operation(def_site) => {
-                if is_return_target_callother_artifact(
+                if is_terminal_callother_artifact(
                     pcode,
                     term_targets,
+                    resolved_branch_inds,
                     def_site.block as usize,
                     def_site.op as usize,
                 ) {

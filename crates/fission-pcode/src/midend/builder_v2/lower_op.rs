@@ -8,19 +8,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fission_cspec::RegisterNamer;
 use fission_midend_core::ir::{
-    CallOrigin, MlilPreviewError, MlilPreviewOptions, NirScalarSsa, NirType, SsaAccessPiece,
-    SsaDynamicGuardKind, SsaGuardRangePrecision, SsaMemoryRegion, SsaOpSite, SsaStorageKey,
-    SsaUseSite, SsaValueDefinition, SsaValueId, StmtOrigin,
+    CallOrigin, MlilPreviewError, MlilPreviewOptions, NirScalarSsa, NirType, PreviewTypeContext,
+    SsaAccessPiece, SsaDynamicGuardKind, SsaGuardRangePrecision, SsaMemoryRegion, SsaOpSite,
+    SsaStorageKey, SsaUseSite, SsaValueDefinition, SsaValueId, StmtOrigin,
 };
-use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
+use fission_midend_prehir::{
+    FlatTerm, PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
+};
 use fission_midend_ssa::dynamic_guards::PointerResolver;
 use fission_pcode_ir::block_cfg::signed_const_displacement;
 use fission_pcode_ir::space::{PcodeSpaceNumbering, is_register_space_id};
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
 use super::cfg_split::SplitTermTarget;
-use super::liveness::{LiveSlice, is_return_target_callother_artifact};
+use super::liveness::{LiveSlice, is_terminal_callother_artifact, resolve_call_ind_target};
 use super::storage::{ControlRegs, V2Tables, register_width_at, sint_type, uint_type};
+use super::switch::ResolvedBranchInd;
 
 /// Extract the raw unsigned constant value of a constant varnode, masked to `vn.size` bytes.
 pub(super) fn const_u64(vn: &Varnode) -> u64 {
@@ -114,11 +117,338 @@ fn value_is_written(ssa: &NirScalarSsa, root: SsaValueId) -> bool {
     false
 }
 
+/// One argument recovered for a tail call terminator.
+#[derive(Debug, Clone)]
+pub(super) enum TailCallArg {
+    Ssa(Vec<(SsaStorageKey, SsaValueId)>),
+    EntryParamSlot(usize),
+}
+
+/// Complete recovered metadata for a block exiting through a tail call.
+#[derive(Debug, Clone)]
+pub(super) struct RecoveredTailCall {
+    pub target_name: String,
+    pub origin: Option<CallOrigin>,
+    pub stmt_origin: StmtOrigin,
+    pub args: Vec<TailCallArg>,
+    pub returns_void: bool,
+}
+
+fn select_written_run(
+    pieces: &[(SsaStorageKey, SsaValueId)],
+    base_off: u64,
+    width: u32,
+    is_big_endian: bool,
+) -> Vec<(SsaStorageKey, SsaValueId)> {
+    let end = base_off.saturating_add(u64::from(width));
+    let mut sorted = pieces.to_vec();
+    sorted.sort_by_key(|(s, _)| s.offset);
+    let mut run = Vec::new();
+    let mut total_bytes = 0u32;
+    if is_big_endian {
+        let mut cursor = end;
+        for &(storage, val_id) in sorted.iter().rev() {
+            let s_end = storage.offset.saturating_add(u64::from(storage.size));
+            if s_end == cursor && storage.offset >= base_off {
+                run.push((storage, val_id));
+                total_bytes = total_bytes.saturating_add(storage.size);
+                cursor = storage.offset;
+            }
+        }
+        run.reverse();
+    } else {
+        let mut cursor = base_off;
+        for &(storage, val_id) in &sorted {
+            if storage.offset == cursor
+                && storage.offset.saturating_add(u64::from(storage.size)) <= end
+            {
+                run.push((storage, val_id));
+                total_bytes = total_bytes.saturating_add(storage.size);
+                cursor = storage.offset.saturating_add(u64::from(storage.size));
+            }
+        }
+    }
+    if total_bytes == 0 || total_bytes > 8 {
+        Vec::new()
+    } else {
+        run
+    }
+}
+
+/// Walk the dominator tree once to snapshot reaching SSA values for all
+/// integer argument registers at every direct or constant-indirect tail call.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_tail_call_reaching_values(
+    pcode: &PcodeFunction,
+    term_targets: &[SplitTermTarget],
+    resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
+    ssa: &NirScalarSsa,
+    idom: &[Option<usize>],
+    active_reg_space: u64,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+    register_namer: &RegisterNamer,
+) -> BTreeMap<usize, RecoveredTailCall> {
+    let mut tail_addrs: BTreeMap<usize, u64> = BTreeMap::new();
+    for (block_idx, term) in term_targets.iter().enumerate() {
+        match term {
+            SplitTermTarget::TailBranch { addr } => {
+                tail_addrs.insert(block_idx, *addr);
+            }
+            SplitTermTarget::IndirectBranch { .. } => {
+                if let Some(ResolvedBranchInd::TailCall { addr }) =
+                    resolved_branch_inds.get(&block_idx)
+                {
+                    tail_addrs.insert(block_idx, *addr);
+                }
+            }
+            _ => {}
+        }
+    }
+    if tail_addrs.is_empty() {
+        return BTreeMap::new();
+    }
+
+    let int_param_offsets: &[u64] = options
+        .cspec_param_offsets
+        .as_deref()
+        .unwrap_or(&register_namer.int_param_offsets);
+    let slot_ranges: Vec<(u64, u32, u64)> = int_param_offsets
+        .iter()
+        .map(|&off| {
+            let w = register_width_at(off, options);
+            (off, w, off.saturating_add(u64::from(w)))
+        })
+        .collect();
+    let is_arg_storage = |s: SsaStorageKey| {
+        s.space_id == active_reg_space
+            && slot_ranges.iter().any(|&(off, _, end)| {
+                s.offset < end && off < s.offset.saturating_add(u64::from(s.size))
+            })
+    };
+
+    let n = pcode.blocks.len();
+    let mut roots = Vec::new();
+    let mut children = vec![Vec::new(); n];
+    for (b, parent) in idom.iter().copied().enumerate().take(n) {
+        if let Some(p) = parent {
+            if p < n {
+                children[p].push(b);
+            }
+        } else {
+            roots.push(b);
+        }
+    }
+
+    let mut stacks: BTreeMap<SsaStorageKey, Vec<SsaValueId>> = ssa
+        .inputs
+        .iter()
+        .filter(|(s, _)| is_arg_storage(**s))
+        .map(|(&s, &id)| (s, vec![id]))
+        .collect();
+    let mut snaps: BTreeMap<usize, Vec<(SsaStorageKey, SsaValueId)>> = BTreeMap::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        block: usize,
+        pcode: &PcodeFunction,
+        term_targets: &[SplitTermTarget],
+        resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
+        tail_addrs: &BTreeMap<usize, u64>,
+        ssa: &NirScalarSsa,
+        children: &[Vec<usize>],
+        is_arg_storage: &impl Fn(SsaStorageKey) -> bool,
+        stacks: &mut BTreeMap<SsaStorageKey, Vec<SsaValueId>>,
+        snaps: &mut BTreeMap<usize, Vec<(SsaStorageKey, SsaValueId)>>,
+    ) {
+        let mut pushed = Vec::new();
+        if let Some(phis) = ssa.phis.get(&(block as u32)) {
+            for phi in phis {
+                if is_arg_storage(phi.storage) {
+                    stacks.entry(phi.storage).or_default().push(phi.output);
+                    pushed.push(phi.storage);
+                }
+            }
+        }
+        if let Some(pcode_block) = pcode.blocks.get(block) {
+            let last_idx = pcode_block.ops.len().checked_sub(1);
+            for (op_idx, op) in pcode_block.ops.iter().enumerate() {
+                if tail_addrs.contains_key(&block)
+                    && last_idx == Some(op_idx)
+                    && matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::BranchInd)
+                {
+                    let snap = stacks
+                        .iter()
+                        .filter_map(|(&s, st)| Some((s, *st.last()?)))
+                        .collect();
+                    snaps.insert(block, snap);
+                }
+                let site = SsaOpSite {
+                    block: block as u32,
+                    op: op_idx as u32,
+                };
+                if let Some(outputs) = ssa.operation_outputs.get(&site) {
+                    for piece in outputs {
+                        if let Some(val) = ssa.value(piece.value)
+                            && is_arg_storage(val.storage)
+                        {
+                            stacks.entry(val.storage).or_default().push(piece.value);
+                            pushed.push(val.storage);
+                        }
+                    }
+                }
+                if !is_terminal_callother_artifact(
+                    pcode,
+                    term_targets,
+                    resolved_branch_inds,
+                    block,
+                    op_idx,
+                ) && let Some(effect) = ssa.call_effects.get(&site)
+                {
+                    for pieces in &effect.return_outputs {
+                        for piece in pieces {
+                            if let Some(val) = ssa.value(piece.value)
+                                && is_arg_storage(val.storage)
+                            {
+                                stacks.entry(val.storage).or_default().push(piece.value);
+                                pushed.push(val.storage);
+                            }
+                        }
+                    }
+                    for &clob_id in &effect.clobber_outputs {
+                        if let Some(val) = ssa.value(clob_id)
+                            && is_arg_storage(val.storage)
+                        {
+                            stacks.entry(val.storage).or_default().push(clob_id);
+                            pushed.push(val.storage);
+                        }
+                    }
+                }
+            }
+        }
+        for &child in &children[block] {
+            walk(
+                child,
+                pcode,
+                term_targets,
+                resolved_branch_inds,
+                tail_addrs,
+                ssa,
+                children,
+                is_arg_storage,
+                stacks,
+                snaps,
+            );
+        }
+        for storage in pushed.into_iter().rev() {
+            if let Some(st) = stacks.get_mut(&storage) {
+                st.pop();
+            }
+        }
+    }
+
+    for root in roots {
+        walk(
+            root,
+            pcode,
+            term_targets,
+            resolved_branch_inds,
+            &tail_addrs,
+            ssa,
+            &children,
+            &is_arg_storage,
+            &mut stacks,
+            &mut snaps,
+        );
+    }
+
+    let mut out = BTreeMap::new();
+    for (block_idx, addr) in tail_addrs {
+        let target_name = type_context
+            .and_then(|ctx| ctx.call_targets.get(&addr))
+            .cloned()
+            .unwrap_or_else(|| format!("sub_{addr:x}"));
+        let proto_summary =
+            type_context.and_then(|ctx| ctx.call_prototype_summaries.get(&target_name));
+        let returns_void = proto_summary.is_some_and(|p| p.returns_void)
+            || type_context
+                .and_then(|ctx| ctx.call_result_is_source_value.get(&target_name).copied())
+                == Some(false);
+        let locked = proto_summary.and_then(|p| p.locked_exact_arity);
+        let proven_min = proto_summary.and_then(|p| p.proven_min_arity).unwrap_or(0);
+        let snap = snaps.get(&block_idx).map(Vec::as_slice).unwrap_or(&[]);
+
+        let mut written_arity = 0usize;
+        for (slot_idx, &(off, _, end)) in slot_ranges.iter().enumerate() {
+            let any_written = snap.iter().any(|&(s, val_id)| {
+                s.offset < end
+                    && off < s.offset.saturating_add(u64::from(s.size))
+                    && value_is_written(ssa, val_id)
+            });
+            if any_written {
+                written_arity = slot_idx + 1;
+            }
+        }
+        let arity = locked
+            .unwrap_or_else(|| written_arity.max(proven_min))
+            .min(slot_ranges.len());
+
+        let mut args = Vec::with_capacity(arity);
+        for (slot_idx, &(off, width, end)) in slot_ranges.iter().enumerate().take(arity) {
+            let mut slot_written = Vec::new();
+            let mut slot_inputs = Vec::new();
+            for &(s, val_id) in snap {
+                if s.offset < end && off < s.offset.saturating_add(u64::from(s.size)) {
+                    if value_is_written(ssa, val_id) {
+                        slot_written.push((s, val_id));
+                    } else {
+                        slot_inputs.push((s, val_id));
+                    }
+                }
+            }
+            if !slot_written.is_empty() {
+                let run = select_written_run(&slot_written, off, width, options.is_big_endian);
+                if !run.is_empty() {
+                    args.push(TailCallArg::Ssa(run));
+                } else {
+                    slot_written.sort_by_key(|(s, _)| s.offset);
+                    args.push(TailCallArg::Ssa(slot_written));
+                }
+            } else if !slot_inputs.is_empty() {
+                slot_inputs.sort_by_key(|(s, _)| s.offset);
+                args.push(TailCallArg::Ssa(slot_inputs));
+            } else {
+                args.push(TailCallArg::EntryParamSlot(slot_idx));
+            }
+        }
+
+        let last_op = pcode.blocks.get(block_idx).and_then(|b| b.ops.last());
+        let origin = last_op.map(|op| CallOrigin {
+            instruction_address: op.address,
+            pcode_sequence: op.seq_num,
+        });
+        let stmt_origin = last_op.map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address));
+        out.insert(
+            block_idx,
+            RecoveredTailCall {
+                target_name,
+                origin,
+                stmt_origin,
+                args,
+                returns_void,
+            },
+        );
+    }
+    out
+}
+
 /// Walk the dominator tree once to snapshot reaching SSA values of the primary
 /// ABI return register at every block ending in `Return`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_return_reaching_values(
     pcode: &PcodeFunction,
     term_targets: &[SplitTermTarget],
+    resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
     ssa: &NirScalarSsa,
     idom: &[Option<usize>],
     active_reg_space: u64,
@@ -162,6 +492,7 @@ pub(super) fn compute_return_reaching_values(
         block: usize,
         pcode: &PcodeFunction,
         term_targets: &[SplitTermTarget],
+        resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
         ssa: &NirScalarSsa,
         children: &[Vec<usize>],
         is_ret_storage: &impl Fn(SsaStorageKey) -> bool,
@@ -200,8 +531,13 @@ pub(super) fn compute_return_reaching_values(
                         }
                     }
                 }
-                if !is_return_target_callother_artifact(pcode, term_targets, block, op_idx)
-                    && let Some(effect) = ssa.call_effects.get(&site)
+                if !is_terminal_callother_artifact(
+                    pcode,
+                    term_targets,
+                    resolved_branch_inds,
+                    block,
+                    op_idx,
+                ) && let Some(effect) = ssa.call_effects.get(&site)
                 {
                     for pieces in &effect.return_outputs {
                         for piece in pieces {
@@ -229,6 +565,7 @@ pub(super) fn compute_return_reaching_values(
                 child,
                 pcode,
                 term_targets,
+                resolved_branch_inds,
                 ssa,
                 children,
                 is_ret_storage,
@@ -248,6 +585,7 @@ pub(super) fn compute_return_reaching_values(
             root,
             pcode,
             term_targets,
+            resolved_branch_inds,
             ssa,
             &children,
             &is_ret_storage,
@@ -398,6 +736,7 @@ pub(super) struct OpLowerer<'a> {
     pub numbering: PcodeSpaceNumbering,
     pub liveness: &'a LiveSlice,
     pub options: &'a MlilPreviewOptions,
+    pub type_context: Option<&'a PreviewTypeContext>,
     pub register_namer: &'a RegisterNamer,
     pub control: &'a ControlRegs,
     pub tables: &'a mut V2Tables,
@@ -405,6 +744,84 @@ pub(super) struct OpLowerer<'a> {
 }
 
 impl<'a> OpLowerer<'a> {
+    fn exact_stack_addr_for_values(&mut self, value_ids: &[SsaValueId]) -> Option<PreHirExpr> {
+        if value_ids.is_empty() {
+            return None;
+        }
+        let mut common_offset: Option<i64> = None;
+        for &val_id in value_ids {
+            let range = self.resolver.value(val_id)?;
+            if !range.exact || range.region != SsaMemoryRegion::Stack {
+                return None;
+            }
+            let offset = i64::try_from(range.maximum).ok()?;
+            if offset == 0 {
+                return None;
+            }
+            match common_offset {
+                None => common_offset = Some(offset),
+                Some(prev) if prev == offset => {}
+                Some(_) => return None,
+            }
+        }
+        let slot_id = self.tables.stack_slot_by_offset(common_offset?)?;
+        Some(PreHirExpr::AddressOfLocal(
+            self.tables.binding_name(slot_id).to_string(),
+        ))
+    }
+
+    fn exact_stack_addr_for_pieces(&mut self, pieces: &[SsaAccessPiece]) -> Option<PreHirExpr> {
+        let ids: Vec<SsaValueId> = pieces.iter().map(|p| p.value).collect();
+        self.exact_stack_addr_for_values(&ids)
+    }
+
+    pub(super) fn lower_tail_call(
+        &mut self,
+        tc: &RecoveredTailCall,
+    ) -> Result<FlatTerm, MlilPreviewError> {
+        let mut args = Vec::with_capacity(tc.args.len());
+        for arg in &tc.args {
+            match arg {
+                TailCallArg::Ssa(pieces) => {
+                    let ids: Vec<SsaValueId> = pieces.iter().map(|&(_, id)| id).collect();
+                    if let Some(addr_expr) = self.exact_stack_addr_for_values(&ids) {
+                        args.push(addr_expr);
+                        continue;
+                    }
+                    let total_bytes: u32 = pieces.iter().map(|(s, _)| s.size).sum();
+                    let expr = assemble_pieces(
+                        pieces,
+                        None,
+                        self.tables,
+                        self.options.is_big_endian,
+                        total_bytes,
+                    )
+                    .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
+                    args.push(expr);
+                }
+                TailCallArg::EntryParamSlot(slot_idx) => {
+                    let bid = self
+                        .tables
+                        .param_binding_for_slot(*slot_idx)
+                        .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
+                    args.push(PreHirExpr::Var(self.tables.binding_name(bid).to_string()));
+                }
+            }
+        }
+        let call_expr = PreHirExpr::Call {
+            origin: tc.origin,
+            target: tc.target_name.clone(),
+            args,
+            ty: NirType::Unknown,
+        };
+        let stmt = if tc.returns_void {
+            PreHirStmt::Expr(call_expr, tc.stmt_origin)
+        } else {
+            PreHirStmt::Return(Some(call_expr), tc.stmt_origin)
+        };
+        Ok(FlatTerm::Leave { stmt })
+    }
+
     pub(super) fn read_varnode(
         &mut self,
         site: SsaOpSite,
@@ -435,17 +852,8 @@ impl<'a> OpLowerer<'a> {
         let Some(pieces) = self.ssa.operation_inputs.get(&use_site).cloned() else {
             return Err(MlilPreviewError::UnsupportedExprVarnodeLowering);
         };
-        if pieces.len() == 1
-            && let Some(range) = self.resolver.value(pieces[0].value)
-            && range.exact
-            && range.region == SsaMemoryRegion::Stack
-            && let Ok(offset) = i64::try_from(range.maximum)
-            && offset != 0
-            && let Some(slot_id) = self.tables.stack_slot_by_offset(offset)
-        {
-            return Ok(PreHirExpr::AddressOfLocal(
-                self.tables.binding_name(slot_id).to_string(),
-            ));
+        if let Some(addr_expr) = self.exact_stack_addr_for_pieces(&pieces) {
+            return Ok(addr_expr);
         }
         self.assemble_access_pieces(&pieces, Some(vn.offset), vn.size)
             .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)
@@ -611,16 +1019,8 @@ impl<'a> OpLowerer<'a> {
                 PcodeOpcode::Load | PcodeOpcode::Store | PcodeOpcode::Call | PcodeOpcode::CallInd
             )
             && let Some(pieces) = self.ssa.operation_outputs.get(&site).cloned()
-            && pieces.len() == 1
-            && let Some(range) = self.resolver.value(pieces[0].value)
-            && range.exact
-            && range.region == SsaMemoryRegion::Stack
-            && let Ok(offset) = i64::try_from(range.maximum)
-            && offset != 0
-            && let Some(slot_id) = self.tables.stack_slot_by_offset(offset)
+            && let Some(addr_expr) = self.exact_stack_addr_for_pieces(&pieces)
         {
-            let addr_expr =
-                PreHirExpr::AddressOfLocal(self.tables.binding_name(slot_id).to_string());
             self.write_access_pieces(
                 &pieces,
                 output.offset,
@@ -1246,19 +1646,39 @@ impl<'a> OpLowerer<'a> {
                         "builder_v2_missing_call_effect",
                     ));
                 };
-                let target = if let Some(name) = effect.target {
-                    name
+                let (target, resolved_ind) = if let Some(name) = effect.target {
+                    (name, false)
                 } else if op.opcode == PcodeOpcode::Call
                     && let Some(first) = op.inputs.first()
                 {
-                    format!("sub_{:x}", first.offset)
+                    (format!("sub_{:x}", first.offset), false)
+                } else if let Some((_, name)) =
+                    resolve_call_ind_target(self.pcode, self.ssa, site, op, self.type_context)
+                {
+                    (name, true)
                 } else {
                     return Err(MlilPreviewError::UnsupportedPattern(
                         "builder_v2_indirect_call",
                     ));
                 };
-                let mut args = Vec::with_capacity(effect.argument_inputs.len());
-                for pieces in &effect.argument_inputs {
+                let proto_summary = resolved_ind
+                    .then(|| self.type_context?.call_prototype_summaries.get(&target))
+                    .flatten();
+                let arg_limit = proto_summary
+                    .and_then(|p| p.locked_exact_arity)
+                    .unwrap_or(usize::MAX);
+                let returns_void = resolved_ind
+                    && (proto_summary.is_some_and(|p| p.returns_void)
+                        || self
+                            .type_context
+                            .and_then(|ctx| ctx.call_result_is_source_value.get(&target).copied())
+                            == Some(false));
+                let mut args = Vec::with_capacity(effect.argument_inputs.len().min(arg_limit));
+                for pieces in effect.argument_inputs.iter().take(arg_limit) {
+                    if let Some(addr_expr) = self.exact_stack_addr_for_pieces(pieces) {
+                        args.push(addr_expr);
+                        continue;
+                    }
                     let arg_bytes: u32 = pieces
                         .iter()
                         .filter_map(|p| Some(self.ssa.value(p.value)?.storage.size))
@@ -1275,7 +1695,8 @@ impl<'a> OpLowerer<'a> {
                     instruction_address: op.address,
                     pcode_sequence: op.seq_num,
                 });
-                if let Some(ret_pieces) = effect.return_outputs.first()
+                if !returns_void
+                    && let Some(ret_pieces) = effect.return_outputs.first()
                     && !ret_pieces.is_empty()
                     && ret_pieces
                         .iter()
