@@ -70,12 +70,13 @@ impl PointerRange {
     }
 }
 
-pub(crate) fn build_dynamic_guards(
+pub(crate) fn build_dynamic_guards_with_config(
     pcode: &PcodeFunction,
     reachable: &BTreeSet<usize>,
     ssa: &NirScalarSsa,
     options: &MlilPreviewOptions,
     type_context: Option<&PreviewTypeContext>,
+    include_callother_calls: bool,
 ) -> BTreeMap<SsaOpSite, SsaDynamicGuard> {
     let mut guards = BTreeMap::new();
     let mut pointers = PointerResolver::new(pcode, ssa, options);
@@ -118,6 +119,28 @@ pub(crate) fn build_dynamic_guards(
                 }
                 PcodeOpcode::Call | PcodeOpcode::CallInd => {
                     call_guard(op, site, options, type_context)
+                }
+                PcodeOpcode::CallOther
+                    if include_callother_calls
+                        && crate::call_effects::should_include_callother_dynamic_guard(
+                            op, options,
+                        ) =>
+                {
+                    let call_target =
+                        crate::call_effects::resolve_userop_name(op, options).map(str::to_owned);
+                    SsaDynamicGuard {
+                        site,
+                        kind: SsaDynamicGuardKind::Call,
+                        effect: SsaMemoryEffect::ReadWrite,
+                        region: None,
+                        space_id: None,
+                        minimum_offset: 0,
+                        maximum_offset_exclusive: None,
+                        step: 0,
+                        precision: SsaGuardRangePrecision::Unknown,
+                        call_target,
+                        call_effect_source: None,
+                    }
                 }
                 _ => continue,
             };

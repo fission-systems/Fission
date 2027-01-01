@@ -5,8 +5,11 @@
 //! sees the NIR builder (`PreviewBuilder`), normalize or the printer. The builder
 //! in `fission-pcode` calls them (ADR 0035).
 //!
-//! - [`scalar_ssa`]: SSA construction (`build_scalar_ssa_with_dominators`) and its
-//!   validator.
+//! - [`scalar_ssa`]: SSA construction (`build_scalar_ssa_with_dominators`,
+//!   `build_scalar_ssa_with_call_effects`, `build_scalar_ssa_with_config`) and
+//!   its validators.
+//! - [`call_effects`]: explicit ISA-agnostic ABI and supervisor-call effect
+//!   specs (`derive_call_site_specs`, `is_storage_preserved_at_call`).
 //! - [`dynamic_guards`]: guards on pointer-indexed memory accesses, and direct
 //!   call-target resolution for lifted calls.
 //! - [`ssa_value_numbering`], [`ssa_value_facts`], [`ssa_recurrences`],
@@ -22,6 +25,7 @@
 // only their own tests reach them. `fission-pcode`'s crate-wide
 // `allow(dead_code)` hid that while these modules lived there (ADR 0035). The
 // test build still reports dead code in them.
+pub mod call_effects;
 pub mod call_target;
 pub mod dynamic_guards;
 #[cfg_attr(not(test), allow(dead_code))]
