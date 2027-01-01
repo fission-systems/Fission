@@ -135,3 +135,10 @@ machine ABI, without establishing C prototype compatibility.
 
 The [scalar helper follow-up](2027-01-02-compiler-scalar-division-helpers.md)
 also addresses the earlier second-round RV64I result for new objects.
+
+The same result-binding rule repairs the bare return at LoongArch64
+0x10103c0. The ten arguments were already present there. The gate moves
+from three divergences in three checks to inconclusive (0/64) on the
+unobserved stack slots, so its old divergence entry is removed. The
+original and O0 and O2 rebuilds each match 55x + 330 on all 64 inputs
+under the same independent emulator check.
