@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fission_cspec::RegisterNamer;
 use fission_midend_core::ir::{
-    MlilPreviewOptions, NirScalarSsa, PreviewTypeContext, SsaDynamicGuardKind,
+    MlilPreviewOptions, NirScalarSsa, PreviewTypeContext, SsaCallKind, SsaDynamicGuardKind,
     SsaGuardRangePrecision, SsaMemoryRegion, SsaOpSite, SsaStorageKey, SsaUseSite,
     SsaValueDefinition, SsaValueId,
 };
@@ -17,9 +17,13 @@ use fission_midend_ssa::dynamic_guards::PointerResolver;
 use fission_pcode_ir::space::{PcodeSpaceNumbering, is_register_space_id};
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
+use super::calls::{EffectiveCallArg, effective_call_args};
 use super::cfg_split::SplitTermTarget;
-use super::lower_op::{RecoveredTailCall, TailCallArg, const_u64, return_reaching_run};
-use super::storage::{ControlRegs, register_width_at, stack_arg_base};
+use super::lower_op::{
+    RecoveredTailCall, ReturnReaching, TailCallArg, const_u64, float_return_reaching_run,
+    return_reaching_run,
+};
+use super::storage::{ControlRegs, is_float_producing_op, register_width_at, stack_arg_base};
 use super::switch::ResolvedBranchInd;
 
 const MAX_STACK_WALK_DEPTH: usize = 16;
@@ -450,7 +454,13 @@ fn overlaps_any_offset(
     })
 }
 
-fn is_entry_spill_register(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpillKind {
+    Preserved,
+    Scratch,
+}
+
+fn classify_entry_spill_register(
     storage: SsaStorageKey,
     options: &MlilPreviewOptions,
     register_namer: &RegisterNamer,
@@ -458,17 +468,14 @@ fn is_entry_spill_register(
     int_param_offsets: &[u64],
     float_param_offsets: &[u64],
     in_private_frame: bool,
-) -> bool {
+) -> Option<SpillKind> {
     if !is_register_space_id(storage.space_id) {
-        return false;
+        return None;
     }
     if overlaps_any_offset(storage, int_param_offsets, options)
         || overlaps_any_offset(storage, float_param_offsets, options)
     {
-        return false;
-    }
-    if in_private_frame {
-        return true;
+        return None;
     }
     let vn = Varnode {
         space_id: storage.space_id,
@@ -477,13 +484,17 @@ fn is_entry_spill_register(
         is_constant: false,
         constant_val: 0,
     };
-    control.is_control_storage(storage, register_namer)
+    if control.is_control_storage(storage, register_namer)
         || register_namer.is_frame_pointer_varnode(&vn)
         || overlaps_any_offset(storage, &options.cspec_unaffected_offsets, options)
+    {
+        return Some(SpillKind::Preserved);
+    }
+    in_private_frame.then_some(SpillKind::Scratch)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn value_is_entry_spill_source(
+fn classify_entry_spill_source(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     options: &MlilPreviewOptions,
@@ -495,16 +506,14 @@ fn value_is_entry_spill_source(
     val_id: SsaValueId,
     depth: usize,
     visiting: &mut BTreeSet<SsaValueId>,
-) -> bool {
+) -> Option<SpillKind> {
     if depth >= MAX_STACK_WALK_DEPTH || !visiting.insert(val_id) {
-        return false;
+        return None;
     }
     let ok = (|| {
-        let Some(value) = ssa.value(val_id) else {
-            return false;
-        };
+        let value = ssa.value(val_id)?;
         match value.definition {
-            SsaValueDefinition::Input => is_entry_spill_register(
+            SsaValueDefinition::Input => classify_entry_spill_register(
                 value.storage,
                 options,
                 register_namer,
@@ -513,50 +522,107 @@ fn value_is_entry_spill_source(
                 float_param_offsets,
                 in_private_frame,
             ),
-            SsaValueDefinition::Phi { .. } => false,
+            SsaValueDefinition::Phi { .. } => None,
             SsaValueDefinition::Operation(def_site) => {
-                let Some(op) = pcode
+                let op = pcode
                     .blocks
-                    .get(def_site.block as usize)
-                    .and_then(|b| b.ops.get(def_site.op as usize))
-                else {
-                    return false;
-                };
+                    .get(def_site.block as usize)?
+                    .ops
+                    .get(def_site.op as usize)?;
                 if !matches!(
                     op.opcode,
                     PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt
                 ) {
-                    return false;
+                    return None;
                 }
                 let use_site = SsaUseSite {
                     block: def_site.block,
                     op: def_site.op,
                     input: 0,
                 };
-                let Some(pieces) = ssa.operation_inputs.get(&use_site) else {
-                    return false;
-                };
-                !pieces.is_empty()
-                    && pieces.iter().all(|p| {
-                        value_is_entry_spill_source(
-                            pcode,
-                            ssa,
-                            options,
-                            register_namer,
-                            control,
-                            int_param_offsets,
-                            float_param_offsets,
-                            in_private_frame,
-                            p.value,
-                            depth + 1,
-                            visiting,
-                        )
-                    })
+                let pieces = ssa.operation_inputs.get(&use_site)?;
+                if pieces.is_empty() {
+                    return None;
+                }
+                let mut all_preserved = true;
+                for piece in pieces {
+                    let kind = classify_entry_spill_source(
+                        pcode,
+                        ssa,
+                        options,
+                        register_namer,
+                        control,
+                        int_param_offsets,
+                        float_param_offsets,
+                        in_private_frame,
+                        piece.value,
+                        depth + 1,
+                        visiting,
+                    )?;
+                    if kind == SpillKind::Scratch {
+                        all_preserved = false;
+                    }
+                }
+                Some(if all_preserved {
+                    SpillKind::Preserved
+                } else {
+                    SpillKind::Scratch
+                })
             }
         }
     })();
     visiting.remove(&val_id);
     ok
+}
+
+fn value_is_float_def_chain(pcode: &PcodeFunction, ssa: &NirScalarSsa, root: SsaValueId) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(value) = ssa.value(id) else {
+            continue;
+        };
+        match value.definition {
+            SsaValueDefinition::Input => {}
+            SsaValueDefinition::Phi { block } => {
+                if let Some(phis) = ssa.phis.get(&block)
+                    && let Some(phi) = phis.iter().find(|p| p.output == id)
+                {
+                    for operand in &phi.operands {
+                        stack.push(operand.value);
+                    }
+                }
+            }
+            SsaValueDefinition::Operation(def_site) => {
+                let Some(op) = pcode
+                    .blocks
+                    .get(def_site.block as usize)
+                    .and_then(|b| b.ops.get(def_site.op as usize))
+                else {
+                    continue;
+                };
+                if is_float_producing_op(op.opcode) {
+                    return true;
+                }
+                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
+                    let use_site = SsaUseSite {
+                        block: def_site.block,
+                        op: def_site.op,
+                        input: 0,
+                    };
+                    if let Some(pieces) = ssa.operation_inputs.get(&use_site) {
+                        for p in pieces {
+                            stack.push(p.value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn ranges_overlap(a_off: i64, a_sz: u32, b_off: i64, b_sz: u32) -> bool {
@@ -600,7 +666,7 @@ pub(super) fn compute_live_slice(
     type_context: Option<&PreviewTypeContext>,
     register_namer: &RegisterNamer,
     control: &ControlRegs,
-    return_reaching: &BTreeMap<usize, Vec<(SsaStorageKey, SsaValueId)>>,
+    return_reaching: &BTreeMap<usize, ReturnReaching>,
 ) -> LiveSlice {
     let int_param_offsets: &[u64] = options
         .cspec_param_offsets
@@ -611,7 +677,7 @@ pub(super) fn compute_live_slice(
     let _word = options.pointer_size.max(1);
 
     let mut exact_stack_mem: BTreeMap<SsaOpSite, (i64, u32)> = BTreeMap::new();
-    let mut candidate_spills: Vec<(SsaOpSite, i64, u32)> = Vec::new();
+    let mut candidate_spills: Vec<(SsaOpSite, i64, u32, bool)> = Vec::new();
     let mut spill_sites: BTreeSet<SsaOpSite> = BTreeSet::new();
 
     for (block_idx, block) in pcode.blocks.iter().enumerate() {
@@ -664,8 +730,11 @@ pub(super) fn compute_live_slice(
                             let in_private_frame = off < private_frame_limit;
                             if let Some(pieces) = ssa.operation_inputs.get(&use_site)
                                 && !pieces.is_empty()
-                                && pieces.iter().all(|p| {
-                                    value_is_entry_spill_source(
+                            {
+                                let mut all_spill = true;
+                                let mut is_preserved = true;
+                                for p in pieces {
+                                    match classify_entry_spill_source(
                                         pcode,
                                         ssa,
                                         options,
@@ -677,11 +746,19 @@ pub(super) fn compute_live_slice(
                                         p.value,
                                         0,
                                         &mut BTreeSet::new(),
-                                    )
-                                })
-                            {
-                                candidate_spills.push((site, off, val_vn.size));
-                                spill_sites.insert(site);
+                                    ) {
+                                        Some(SpillKind::Preserved) => {}
+                                        Some(SpillKind::Scratch) => is_preserved = false,
+                                        None => {
+                                            all_spill = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if all_spill {
+                                    candidate_spills.push((site, off, val_vn.size, is_preserved));
+                                    spill_sites.insert(site);
+                                }
                             }
                         }
                     }
@@ -706,15 +783,49 @@ pub(super) fn compute_live_slice(
     let mut activated_spills = BTreeSet::new();
     let mut resolver = PointerResolver::new(pcode, ssa, options);
 
+    let is_scratch_covered_at_load =
+        |spill_site: SsaOpSite, load_site: SsaOpSite, off: i64, sz: u32| -> bool {
+            let end = i128::from(off) + i128::from(sz);
+            exact_stack_mem.iter().any(|(&st_site, &(st_off, st_sz))| {
+                if st_site.block != load_site.block
+                    || st_site.op >= load_site.op
+                    || (spill_site.block == load_site.block && st_site.op <= spill_site.op)
+                    || spill_sites.contains(&st_site)
+                {
+                    return false;
+                }
+                let is_store = pcode
+                    .blocks
+                    .get(st_site.block as usize)
+                    .and_then(|b| b.ops.get(st_site.op as usize))
+                    .is_some_and(|op| op.opcode == PcodeOpcode::Store);
+                is_store
+                    && i128::from(st_off) <= i128::from(off)
+                    && end <= i128::from(st_off) + i128::from(st_sz)
+            })
+        };
+
     let activate_spills_overlapping =
         |off: i64,
          sz: u32,
+         load_site: Option<SsaOpSite>,
          live_ops: &mut BTreeSet<SsaOpSite>,
          live_values: &mut BTreeSet<SsaValueId>,
          worklist: &mut Vec<SsaValueId>,
          activated: &mut BTreeSet<SsaOpSite>| {
-            for &(spill_site, s_off, s_sz) in &candidate_spills {
-                if !ranges_overlap(off, sz, s_off, s_sz) || !activated.insert(spill_site) {
+            for &(spill_site, s_off, s_sz, is_preserved) in &candidate_spills {
+                if !ranges_overlap(off, sz, s_off, s_sz) {
+                    continue;
+                }
+                if !is_preserved {
+                    let Some(ls) = load_site else {
+                        continue;
+                    };
+                    if is_scratch_covered_at_load(spill_site, ls, off, sz) {
+                        continue;
+                    }
+                }
+                if !activated.insert(spill_site) {
                     continue;
                 }
                 live_ops.insert(spill_site);
@@ -745,13 +856,25 @@ pub(super) fn compute_live_slice(
         }
 
         // 2. Return value root (must agree identically with `recover_return_expr`).
-        if matches!(term_targets.get(block_idx), Some(SplitTermTarget::Return))
-            && let Some(run) =
+        if matches!(term_targets.get(block_idx), Some(SplitTermTarget::Return)) {
+            if let Some(run) =
                 return_reaching_run(block_idx, ssa, return_reaching, options, register_namer)
-        {
-            for (_, val_id) in run {
-                if live_values.insert(val_id) {
-                    worklist.push(val_id);
+            {
+                for (_, val_id) in run {
+                    if live_values.insert(val_id) {
+                        worklist.push(val_id);
+                    }
+                }
+            } else if let Some(frun) =
+                float_return_reaching_run(block_idx, ssa, return_reaching, options)
+                && frun
+                    .iter()
+                    .any(|&(_, vid)| value_is_float_def_chain(pcode, ssa, vid))
+            {
+                for (_, val_id) in frun {
+                    if live_values.insert(val_id) {
+                        worklist.push(val_id);
+                    }
                 }
             }
         }
@@ -782,6 +905,7 @@ pub(super) fn compute_live_slice(
                             activate_spills_overlapping(
                                 off,
                                 escape_size,
+                                None,
                                 &mut live_ops,
                                 &mut live_values,
                                 &mut worklist,
@@ -791,6 +915,20 @@ pub(super) fn compute_live_slice(
                     }
                 }
             }
+        }
+
+        // 2d. Unresolved indirect branch target (`targets.is_empty()`).
+        if matches!(
+            term_targets.get(block_idx),
+            Some(SplitTermTarget::IndirectBranch { targets }) if targets.is_empty()
+        ) && !resolved_branch_inds.contains_key(&block_idx)
+            && let Some(op_idx) = block.ops.len().checked_sub(1)
+        {
+            let last_site = SsaOpSite {
+                block: block_idx as u32,
+                op: op_idx as u32,
+            };
+            push_use_inputs(ssa, last_site, 0, &mut live_values, &mut worklist);
         }
 
         for (op_idx, op) in block.ops.iter().enumerate() {
@@ -810,17 +948,18 @@ pub(super) fn compute_live_slice(
                             .map(|(_, name)| name)
                     })
                     .flatten();
-                let arg_limit = resolved_ind_name
-                    .as_deref()
-                    .and_then(|name| {
-                        type_context?
-                            .call_prototype_summaries
-                            .get(name)?
-                            .locked_exact_arity
-                    })
-                    .unwrap_or(usize::MAX);
                 if let Some(effect) = effect {
-                    for pieces in effect.argument_inputs.iter().take(arg_limit) {
+                    for arg in effective_call_args(
+                        ssa,
+                        effect,
+                        resolved_ind_name.as_deref(),
+                        options,
+                        type_context,
+                        register_namer,
+                    ) {
+                        let EffectiveCallArg::Pieces(pieces) = arg else {
+                            continue;
+                        };
                         for piece in pieces {
                             if live_values.insert(piece.value) {
                                 worklist.push(piece.value);
@@ -836,6 +975,7 @@ pub(super) fn compute_live_slice(
                                 activate_spills_overlapping(
                                     off,
                                     escape_size,
+                                    None,
                                     &mut live_ops,
                                     &mut live_values,
                                     &mut worklist,
@@ -866,6 +1006,45 @@ pub(super) fn compute_live_slice(
                     live_ops.insert(site);
                     for in_idx in 1..op.inputs.len() {
                         push_use_inputs(ssa, site, in_idx, &mut live_values, &mut worklist);
+                    }
+                    if let Some(effect) = ssa.call_effects.get(&site)
+                        && matches!(effect.kind, SsaCallKind::Supervisor { .. })
+                    {
+                        for arg in effective_call_args(
+                            ssa,
+                            effect,
+                            None,
+                            options,
+                            type_context,
+                            register_namer,
+                        ) {
+                            let EffectiveCallArg::Pieces(pieces) = arg else {
+                                continue;
+                            };
+                            for piece in pieces {
+                                if live_values.insert(piece.value) {
+                                    worklist.push(piece.value);
+                                }
+                                if let Some(range) = resolver.value(piece.value)
+                                    && range.exact
+                                    && range.region == SsaMemoryRegion::Stack
+                                    && let Ok(off) = i64::try_from(range.maximum)
+                                    && off != 0
+                                {
+                                    escaped_stack_offsets.insert(off);
+                                    let escape_size = escape_size_for(off);
+                                    activate_spills_overlapping(
+                                        off,
+                                        escape_size,
+                                        None,
+                                        &mut live_ops,
+                                        &mut live_values,
+                                        &mut worklist,
+                                        &mut activated_spills,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 continue;
@@ -914,6 +1093,7 @@ pub(super) fn compute_live_slice(
                                 activate_spills_overlapping(
                                     off,
                                     escape_size,
+                                    None,
                                     &mut live_ops,
                                     &mut live_values,
                                     &mut worklist,
@@ -970,6 +1150,7 @@ pub(super) fn compute_live_slice(
                         activate_spills_overlapping(
                             off,
                             sz,
+                            Some(def_site),
                             &mut live_ops,
                             &mut live_values,
                             &mut worklist,
@@ -996,11 +1177,16 @@ pub(super) fn compute_live_slice(
                     activate_spills_overlapping(
                         off,
                         escape_size,
+                        None,
                         &mut live_ops,
                         &mut live_values,
                         &mut worklist,
                         &mut activated_spills,
                     );
+                } else if op.opcode == PcodeOpcode::CallOther {
+                    for in_idx in 1..op.inputs.len() {
+                        push_use_inputs(ssa, def_site, in_idx, &mut live_values, &mut worklist);
+                    }
                 } else if !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
                     for in_idx in 0..op.inputs.len() {
                         push_use_inputs(ssa, def_site, in_idx, &mut live_values, &mut worklist);

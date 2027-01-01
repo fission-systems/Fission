@@ -971,6 +971,99 @@ fn preserves_full_reachability(
     visited.into_iter().all(|v| v)
 }
 
+fn resolve_entry_target(
+    chain: &LoadChain,
+    table_base: u64,
+    bin: &LoadedBinary,
+    options: &MlilPreviewOptions,
+    ptr_size: u32,
+    entry_idx: u64,
+    stride: u64,
+    targets: &[usize],
+    lookup_block: &impl Fn(u64) -> Option<usize>,
+) -> Option<usize> {
+    let entry_addr = table_base.wrapping_add(entry_idx.wrapping_mul(stride));
+    let bytes = bin.view_bytes_exact(entry_addr, chain.entry_size as usize)?;
+    let raw_u = decode_entry(bytes, chain.entry_size, options.is_big_endian)?;
+    let raw_s = sign_extend_bytes(raw_u, chain.entry_size);
+    let scale_i64 = i64::try_from(chain.entry_scale).ok()?;
+
+    let mut candidates = Vec::with_capacity(3);
+    if let Some(rel_base) = chain.relative_base {
+        let primary = if chain.sign_extend_entry {
+            raw_s
+        } else {
+            raw_u as i64
+        };
+        candidates.push(mask_to_bytes(
+            rel_base.wrapping_add(primary.wrapping_mul(scale_i64) as u64),
+            ptr_size,
+        ));
+        if chain.entry_size < ptr_size {
+            let alt = if chain.sign_extend_entry {
+                raw_u as i64
+            } else {
+                raw_s
+            };
+            candidates.push(mask_to_bytes(
+                rel_base.wrapping_add(alt.wrapping_mul(scale_i64) as u64),
+                ptr_size,
+            ));
+        }
+    } else {
+        candidates.push(mask_to_bytes(raw_u, ptr_size));
+        candidates.push(mask_to_bytes(
+            table_base.wrapping_add(raw_s.wrapping_mul(scale_i64) as u64),
+            ptr_size,
+        ));
+        candidates.push(mask_to_bytes(bin.image_base.wrapping_add(raw_u), ptr_size));
+    }
+
+    candidates
+        .into_iter()
+        .find_map(|addr| lookup_block(addr).filter(|d| targets.contains(d)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_successor_bounded_cases(
+    split: &SplitCfg,
+    ssa: &NirScalarSsa,
+    chain: &LoadChain,
+    ptr: &TablePointer,
+    bin: &LoadedBinary,
+    options: &MlilPreviewOptions,
+    register_namer: &RegisterNamer,
+    control: &ControlRegs,
+    block_idx: usize,
+    targets: &[usize],
+    lookup_block: &impl Fn(u64) -> Option<usize>,
+) -> Option<(SsaValueId, Vec<(usize, i64)>)> {
+    let idx_canon = canonical_selector(&split.pcode, ssa, ptr.index_val);
+    let (selector_value, bias) =
+        detect_index_bias(&split.pcode, ssa, idx_canon, register_namer, control)
+            .unwrap_or((idx_canon, 0));
+    let ptr_size = options.pointer_size.max(1);
+    let mut entries = Vec::new();
+    for i in 0..=MAX_SWITCH_CASES {
+        let Some(dst) = resolve_entry_target(
+            chain,
+            ptr.table_base,
+            bin,
+            options,
+            ptr_size,
+            i,
+            ptr.stride,
+            targets,
+            lookup_block,
+        ) else {
+            break;
+        };
+        let case_val = i64::try_from(i).ok()?.checked_add(bias)?;
+        entries.push((dst, case_val));
+    }
+    (entries.len() >= 2).then_some((selector_value, entries))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn try_recover_switch(
     split: &SplitCfg,
@@ -994,62 +1087,52 @@ fn try_recover_switch(
         register_namer,
         control,
     )?;
-    let (selector_value, max_case, bias) = find_guard_bound(
+    let ptr_size = options.pointer_size.max(1);
+    let (selector_value, raw_entries) = if let Some((sel, max_case, bias)) = find_guard_bound(
         split,
         ssa,
         block_idx,
         ptr.index_val,
         register_namer,
         control,
-    )?;
-    let ptr_size = options.pointer_size.max(1);
+    ) {
+        let mut entries = Vec::with_capacity((max_case + 1) as usize);
+        for i in 0..=max_case {
+            let dst = resolve_entry_target(
+                &chain,
+                ptr.table_base,
+                bin,
+                options,
+                ptr_size,
+                i,
+                ptr.stride,
+                targets,
+                lookup_block,
+            )?;
+            let case_val = i64::try_from(i).ok()?.checked_add(bias)?;
+            entries.push((dst, case_val));
+        }
+        (sel, entries)
+    } else {
+        recover_successor_bounded_cases(
+            split,
+            ssa,
+            &chain,
+            &ptr,
+            bin,
+            options,
+            register_namer,
+            control,
+            block_idx,
+            targets,
+            lookup_block,
+        )?
+    };
+
     let mut target_to_values: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
     let mut target_order: Vec<usize> = Vec::new();
     let mut all_targets: Vec<usize> = Vec::new();
-
-    for i in 0..=max_case {
-        let entry_addr = ptr.table_base.wrapping_add(i.wrapping_mul(ptr.stride));
-        let bytes = bin.view_bytes_exact(entry_addr, chain.entry_size as usize)?;
-        let raw_u = decode_entry(bytes, chain.entry_size, options.is_big_endian)?;
-        let raw_s = sign_extend_bytes(raw_u, chain.entry_size);
-        let scale_i64 = i64::try_from(chain.entry_scale).ok()?;
-
-        let mut candidates = Vec::with_capacity(3);
-        if let Some(rel_base) = chain.relative_base {
-            let primary = if chain.sign_extend_entry {
-                raw_s
-            } else {
-                raw_u as i64
-            };
-            candidates.push(mask_to_bytes(
-                rel_base.wrapping_add(primary.wrapping_mul(scale_i64) as u64),
-                ptr_size,
-            ));
-            if chain.entry_size < ptr_size {
-                let alt = if chain.sign_extend_entry {
-                    raw_u as i64
-                } else {
-                    raw_s
-                };
-                candidates.push(mask_to_bytes(
-                    rel_base.wrapping_add(alt.wrapping_mul(scale_i64) as u64),
-                    ptr_size,
-                ));
-            }
-        } else {
-            candidates.push(mask_to_bytes(raw_u, ptr_size));
-            candidates.push(mask_to_bytes(
-                ptr.table_base
-                    .wrapping_add(raw_s.wrapping_mul(scale_i64) as u64),
-                ptr_size,
-            ));
-            candidates.push(mask_to_bytes(bin.image_base.wrapping_add(raw_u), ptr_size));
-        }
-
-        let dst = candidates
-            .into_iter()
-            .find_map(|addr| lookup_block(addr).filter(|d| targets.contains(d)))?;
-        let case_val = i64::try_from(i).ok()?.checked_add(bias)?;
+    for (dst, case_val) in raw_entries {
         let entry = target_to_values.entry(dst).or_insert_with(|| {
             target_order.push(dst);
             all_targets.push(dst);
