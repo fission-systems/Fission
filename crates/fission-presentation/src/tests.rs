@@ -97,7 +97,7 @@ fn return_folds_keep_a_store_to_a_global() {
     ];
     let globals: HashSet<String> = ["g".to_string()].into_iter().collect();
     let mut collapsed = body.clone();
-    collapse_trivial_assign_returns(&mut collapsed, &globals);
+    collapse_trivial_assign_returns(&mut collapsed, &globals, &HashMap::new());
     assert_eq!(collapsed, body, "collapse_trivial_assign_returns");
     let mut joined = body.clone();
     fold_redundant_select_return_join(&mut joined, &globals);
@@ -105,7 +105,11 @@ fn return_folds_keep_a_store_to_a_global() {
     // Control: for a local the same pair folds.
     let none = HashSet::new();
     let mut local_fold = body.clone();
-    assert!(collapse_trivial_assign_returns(&mut local_fold, &none));
+    assert!(collapse_trivial_assign_returns(
+        &mut local_fold,
+        &none,
+        &HashMap::new()
+    ));
     let mut local_join = body;
     assert!(fold_redundant_select_return_join(&mut local_join, &none));
 }
@@ -995,7 +999,7 @@ fn trivial_assign_return_and_seed_if_do_not_fold_across_labels() {
         HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
     ];
     assert!(
-        !collapse_trivial_assign_returns(&mut ret_stmts, &HashSet::new()),
+        !collapse_trivial_assign_returns(&mut ret_stmts, &HashSet::new(), &HashMap::new()),
         "return x must not fold across Label(L_ret): {ret_stmts:?}"
     );
     assert!(
@@ -2058,7 +2062,14 @@ fn inlining_from_the_target_alone_is_inlining_after_counting_the_rest() {
                 &globals,
                 &mut refused,
             );
-            let change = inline_single_use_in_stmts(&mut found, &formal, &defs, &uses, &globals);
+            let change = inline_single_use_in_stmts(
+                &mut found,
+                &formal,
+                &defs,
+                &uses,
+                &globals,
+                &HashMap::new(),
+            );
             assert_eq!(found, expected, "case {case}");
             assert_eq!(change, expected_change, "case {case}");
             assert_eq!(change, found != body, "case {case}");
@@ -2665,4 +2676,214 @@ fn presentation_report_records_firewall_rollback_and_sorted_violation_codes() {
     assert!(report.metrics.candidate.is_some());
     assert!(report.metrics.effect_candidate.is_some());
     assert_eq!(func, original);
+}
+
+#[test]
+fn inline_single_use_preserves_narrow_local_cast_and_skips_redundant_cast() {
+    let u32_ty = int_ty(32, false);
+    let u64_ty = int_ty(64, false);
+    let sub_u64 = HirExpr::Binary {
+        op: HirBinaryOp::Sub,
+        lhs: Box::new(HirExpr::Var("n".into())),
+        rhs: Box::new(HirExpr::Const(1, u64_ty.clone())),
+        ty: u64_ty.clone(),
+    };
+    let mut narrow_func = HirFunction {
+        name: "narrow_inline".into(),
+        params: vec![NirBinding {
+            name: "n".into(),
+            ty: u64_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![NirBinding {
+            name: "x".into(),
+            ty: u32_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }],
+        body: vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("x".into()),
+                rhs: sub_u64.clone(),
+            },
+            HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: u64_ty.clone(),
+                    expr: Box::new(HirExpr::Var("x".into())),
+                }),
+                Default::default(),
+            ),
+        ],
+        return_type: u64_ty.clone(),
+        ..Default::default()
+    };
+
+    assert!(inline_single_use_pure_assigns(
+        &mut narrow_func,
+        &HashSet::new()
+    ));
+    assert_eq!(
+        narrow_func.body,
+        vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: u64_ty.clone(),
+                expr: Box::new(HirExpr::Cast {
+                    ty: u32_ty.clone(),
+                    expr: Box::new(sub_u64),
+                }),
+            }),
+            Default::default(),
+        )]
+    );
+
+    // Same scalar type on RHS must not insert a redundant cast.
+    let sub_u32 = HirExpr::Binary {
+        op: HirBinaryOp::Sub,
+        lhs: Box::new(HirExpr::Var("n".into())),
+        rhs: Box::new(HirExpr::Const(1, u32_ty.clone())),
+        ty: u32_ty.clone(),
+    };
+    let mut same_ty_func = HirFunction {
+        name: "same_ty_inline".into(),
+        params: vec![NirBinding {
+            name: "n".into(),
+            ty: u32_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![NirBinding {
+            name: "x".into(),
+            ty: u32_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }],
+        body: vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("x".into()),
+                rhs: sub_u32.clone(),
+            },
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
+        ],
+        return_type: u32_ty,
+        ..Default::default()
+    };
+
+    assert!(inline_single_use_pure_assigns(
+        &mut same_ty_func,
+        &HashSet::new()
+    ));
+    assert_eq!(
+        same_ty_func.body,
+        vec![HirStmt::Return(Some(sub_u32), Default::default())]
+    );
+}
+
+#[test]
+fn collapse_trivial_assign_return_preserves_narrow_local_type() {
+    let u32_ty = int_ty(32, false);
+    let u64_ty = int_ty(64, false);
+    let sub_u64 = HirExpr::Binary {
+        op: HirBinaryOp::Sub,
+        lhs: Box::new(HirExpr::Var("n".into())),
+        rhs: Box::new(HirExpr::Const(1, u64_ty.clone())),
+        ty: u64_ty.clone(),
+    };
+    let mut func = HirFunction {
+        name: "narrow_collapse".into(),
+        params: vec![NirBinding {
+            name: "n".into(),
+            ty: u64_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![NirBinding {
+            name: "x".into(),
+            ty: u32_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }],
+        body: vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("x".into()),
+                rhs: sub_u64.clone(),
+            },
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
+        ],
+        return_type: u64_ty,
+        ..Default::default()
+    };
+    let binding_types = build_binding_types(&func.params, &func.locals);
+    assert!(collapse_trivial_assign_returns(
+        &mut func.body,
+        &HashSet::new(),
+        &binding_types
+    ));
+    assert_eq!(
+        func.body,
+        vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: u32_ty,
+                expr: Box::new(sub_u64),
+            }),
+            Default::default(),
+        )]
+    );
+}
+
+#[test]
+fn propagate_pure_var_aliases_keeps_narrowing_copy() {
+    let u32_ty = int_ty(32, false);
+    let u64_ty = int_ty(64, false);
+    let mut func = HirFunction {
+        name: "narrow_alias".into(),
+        params: vec![NirBinding {
+            name: "param_1".into(),
+            ty: u64_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![NirBinding {
+            name: "x".into(),
+            ty: u32_ty,
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }],
+        body: vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("x".into()),
+                rhs: HirExpr::Var("param_1".into()),
+            },
+            HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: u64_ty.clone(),
+                    expr: Box::new(HirExpr::Var("x".into())),
+                }),
+                Default::default(),
+            ),
+        ],
+        return_type: u64_ty,
+        ..Default::default()
+    };
+    assert!(!propagate_pure_var_aliases(&mut func, &HashSet::new()));
+    assert!(matches!(
+        &func.body[0],
+        HirStmt::Assign {
+            lhs: HirLValue::Var(lhs),
+            rhs: HirExpr::Var(rhs),
+            ..
+        } if lhs == "x" && rhs == "param_1"
+    ));
 }

@@ -2,6 +2,61 @@
 
 use super::*;
 
+pub(super) fn build_binding_types<'a>(
+    params: &'a [fission_midend_core::ir::NirBinding],
+    locals: &'a [fission_midend_core::ir::NirBinding],
+) -> HashMap<&'a str, &'a NirType> {
+    let mut out = HashMap::new();
+    for binding in params.iter().chain(locals.iter()) {
+        out.insert(binding.name.as_str(), &binding.ty);
+    }
+    out
+}
+
+pub(super) fn is_scalar_int_or_bool(ty: &NirType) -> bool {
+    matches!(ty, NirType::Int { bits: 1..=64, .. } | NirType::Bool)
+}
+
+fn expr_declared_scalar_type<'a>(
+    expr: &'a HirExpr,
+    binding_types: &HashMap<&str, &'a NirType>,
+) -> Option<&'a NirType> {
+    match expr {
+        HirExpr::Var(name) => binding_types.get(name.as_str()).copied(),
+        HirExpr::Const(_, ty)
+        | HirExpr::Cast { ty, .. }
+        | HirExpr::Unary { ty, .. }
+        | HirExpr::Binary { ty, .. }
+        | HirExpr::Select { ty, .. }
+        | HirExpr::Call { ty, .. }
+        | HirExpr::Load { ty, .. }
+        | HirExpr::FieldAccess { ty, .. } => Some(ty),
+        HirExpr::Index { elem_ty, .. } => Some(elem_ty),
+        HirExpr::AddressOfGlobal(_)
+        | HirExpr::AddressOfLocal(_)
+        | HirExpr::PtrOffset { .. }
+        | HirExpr::AggregateCopy { .. } => None,
+    }
+}
+
+fn preserve_local_type(
+    rhs: HirExpr,
+    local_ty: Option<&NirType>,
+    binding_types: &HashMap<&str, &NirType>,
+) -> HirExpr {
+    if let Some(ty) = local_ty
+        && is_scalar_int_or_bool(ty)
+        && expr_declared_scalar_type(&rhs, binding_types) != Some(ty)
+    {
+        HirExpr::Cast {
+            ty: ty.clone(),
+            expr: Box::new(rhs),
+        }
+    } else {
+        rhs
+    }
+}
+
 /// Collapse `x = rhs; return x` → `return rhs` (labels between are skipped).
 /// Allows call/select RHS: single evaluation is preserved.
 /// `x = e; return x;` -> `return e;`. Not for a global: assigning one is a
@@ -10,6 +65,7 @@ use super::*;
 pub(super) fn collapse_trivial_assign_returns(
     stmts: &mut Vec<HirStmt>,
     globals: &HashSet<String>,
+    binding_types: &HashMap<&str, &NirType>,
 ) -> bool {
     let mut changed = false;
     let mut i = 0;
@@ -35,7 +91,12 @@ pub(super) fn collapse_trivial_assign_returns(
         if j < stmts.len() {
             if let HirStmt::Return(Some(HirExpr::Var(ret)), _) = &stmts[j] {
                 if ret == &name {
-                    stmts[j] = HirStmt::Return(Some(rhs), stmts[j].origin());
+                    let typed_rhs = preserve_local_type(
+                        rhs,
+                        binding_types.get(name.as_str()).copied(),
+                        binding_types,
+                    );
+                    stmts[j] = HirStmt::Return(Some(typed_rhs), stmts[j].origin());
                     stmts.remove(i);
                     changed = true;
                     continue;
@@ -47,36 +108,37 @@ pub(super) fn collapse_trivial_assign_returns(
     for stmt in stmts.iter_mut() {
         match stmt {
             HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-                changed |= collapse_trivial_assign_returns(body, globals);
+                changed |= collapse_trivial_assign_returns(body, globals, binding_types);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= collapse_trivial_assign_returns(then_body, globals);
-                changed |= collapse_trivial_assign_returns(else_body, globals);
+                changed |= collapse_trivial_assign_returns(then_body, globals, binding_types);
+                changed |= collapse_trivial_assign_returns(else_body, globals, binding_types);
             }
             HirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init_stmt) = init {
                     if let HirStmt::Block(b) = init_stmt.as_mut() {
-                        changed |= collapse_trivial_assign_returns(b, globals);
+                        changed |= collapse_trivial_assign_returns(b, globals, binding_types);
                     }
                 }
                 if let Some(upd) = update {
                     if let HirStmt::Block(b) = upd.as_mut() {
-                        changed |= collapse_trivial_assign_returns(b, globals);
+                        changed |= collapse_trivial_assign_returns(b, globals, binding_types);
                     }
                 }
-                changed |= collapse_trivial_assign_returns(body, globals);
+                changed |= collapse_trivial_assign_returns(body, globals, binding_types);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= collapse_trivial_assign_returns(&mut case.body, globals);
+                    changed |=
+                        collapse_trivial_assign_returns(&mut case.body, globals, binding_types);
                 }
-                changed |= collapse_trivial_assign_returns(default, globals);
+                changed |= collapse_trivial_assign_returns(default, globals, binding_types);
             }
             _ => {}
         }
@@ -105,7 +167,15 @@ pub(super) fn inline_single_use_pure_assigns(
             count_all_uses_in_expr(initializer, &mut use_counts);
         }
     }
-    inline_single_use_in_stmts(&mut func.body, &formal, &def_counts, &use_counts, globals)
+    let binding_types = build_binding_types(&func.params, &func.locals);
+    inline_single_use_in_stmts(
+        &mut func.body,
+        &formal,
+        &def_counts,
+        &use_counts,
+        globals,
+        &binding_types,
+    )
 }
 
 pub(super) fn inline_single_use_in_stmts(
@@ -114,6 +184,7 @@ pub(super) fn inline_single_use_in_stmts(
     def_counts: &HashMap<String, usize>,
     use_counts: &HashMap<String, usize>,
     globals: &HashSet<String>,
+    binding_types: &HashMap<&str, &NirType>,
 ) -> bool {
     let mut changed = false;
     let mut i = 0;
@@ -173,7 +244,12 @@ pub(super) fn inline_single_use_in_stmts(
                     i += 1;
                     continue;
                 }
-                replace_var_in_stmt(&mut stmts[target], &name, &rhs);
+                let typed_rhs = preserve_local_type(
+                    rhs,
+                    binding_types.get(name.as_str()).copied(),
+                    binding_types,
+                );
+                replace_var_in_stmt(&mut stmts[target], &name, &typed_rhs);
                 stmts.remove(i);
                 changed = true;
                 continue;
@@ -185,36 +261,72 @@ pub(super) fn inline_single_use_in_stmts(
     for stmt in stmts.iter_mut() {
         match stmt {
             HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-                changed |=
-                    inline_single_use_in_stmts(body, formal, def_counts, use_counts, globals);
+                changed |= inline_single_use_in_stmts(
+                    body,
+                    formal,
+                    def_counts,
+                    use_counts,
+                    globals,
+                    binding_types,
+                );
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |=
-                    inline_single_use_in_stmts(then_body, formal, def_counts, use_counts, globals);
-                changed |=
-                    inline_single_use_in_stmts(else_body, formal, def_counts, use_counts, globals);
+                changed |= inline_single_use_in_stmts(
+                    then_body,
+                    formal,
+                    def_counts,
+                    use_counts,
+                    globals,
+                    binding_types,
+                );
+                changed |= inline_single_use_in_stmts(
+                    else_body,
+                    formal,
+                    def_counts,
+                    use_counts,
+                    globals,
+                    binding_types,
+                );
             }
             HirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init_stmt) = init {
                     if let HirStmt::Block(b) = init_stmt.as_mut() {
-                        changed |=
-                            inline_single_use_in_stmts(b, formal, def_counts, use_counts, globals);
+                        changed |= inline_single_use_in_stmts(
+                            b,
+                            formal,
+                            def_counts,
+                            use_counts,
+                            globals,
+                            binding_types,
+                        );
                     }
                 }
                 if let Some(upd) = update {
                     if let HirStmt::Block(b) = upd.as_mut() {
-                        changed |=
-                            inline_single_use_in_stmts(b, formal, def_counts, use_counts, globals);
+                        changed |= inline_single_use_in_stmts(
+                            b,
+                            formal,
+                            def_counts,
+                            use_counts,
+                            globals,
+                            binding_types,
+                        );
                     }
                 }
-                changed |=
-                    inline_single_use_in_stmts(body, formal, def_counts, use_counts, globals);
+                changed |= inline_single_use_in_stmts(
+                    body,
+                    formal,
+                    def_counts,
+                    use_counts,
+                    globals,
+                    binding_types,
+                );
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
@@ -224,10 +336,17 @@ pub(super) fn inline_single_use_in_stmts(
                         def_counts,
                         use_counts,
                         globals,
+                        binding_types,
                     );
                 }
-                changed |=
-                    inline_single_use_in_stmts(default, formal, def_counts, use_counts, globals);
+                changed |= inline_single_use_in_stmts(
+                    default,
+                    formal,
+                    def_counts,
+                    use_counts,
+                    globals,
+                    binding_types,
+                );
             }
             _ => {}
         }

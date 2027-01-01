@@ -34,6 +34,7 @@ pub(super) fn propagate_pure_var_aliases(
         .collect();
 
     // Collect x → y for single-def pure var copies. Resolve short chains.
+    let binding_types = build_binding_types(&func.params, &func.locals);
     let mut copy_map: HashMap<String, String> = HashMap::new();
     let mut used_before: HashSet<String> = HashSet::new();
     collect_pure_var_copies(
@@ -41,6 +42,7 @@ pub(super) fn propagate_pure_var_aliases(
         &stable_formal,
         &def_counts,
         globals,
+        &binding_types,
         &mut used_before,
         &mut copy_map,
     );
@@ -235,6 +237,7 @@ fn collect_pure_var_copies(
     formal: &HashSet<&str>,
     def_counts: &HashMap<String, usize>,
     globals: &HashSet<String>,
+    binding_types: &HashMap<&str, &NirType>,
     used_before: &mut HashSet<String>,
     out: &mut HashMap<String, String>,
 ) -> bool {
@@ -251,7 +254,13 @@ fn collect_pure_var_copies(
                 && !globals.contains(name.as_str())
                 && !used_before.contains(name.as_str())
                 && (formal.contains(source.as_str()) || out.contains_key(source.as_str()))
-                && def_counts.get(name.as_str()).copied().unwrap_or(0) == 1 =>
+                && def_counts.get(name.as_str()).copied().unwrap_or(0) == 1
+                && match binding_types.get(name.as_str()).copied() {
+                    Some(ty) if is_scalar_int_or_bool(ty) => {
+                        binding_types.get(source.as_str()).copied() == Some(ty)
+                    }
+                    _ => true,
+                } =>
             {
                 // Source must be a stable formal (or a single-def chain rooted
                 // at a stable formal): non-formal sources (eax/rax/temps) may
@@ -274,7 +283,15 @@ fn collect_pure_var_copies(
                 used_before.insert(last_named_param.clone());
             }
             HirStmt::Block(body) => {
-                if !collect_pure_var_copies(body, formal, def_counts, globals, used_before, out) {
+                if !collect_pure_var_copies(
+                    body,
+                    formal,
+                    def_counts,
+                    globals,
+                    binding_types,
+                    used_before,
+                    out,
+                ) {
                     return false;
                 }
             }
