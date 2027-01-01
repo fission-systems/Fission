@@ -32,6 +32,7 @@ use std::time::Instant;
 mod abi;
 mod abstract_location;
 mod builder;
+pub(crate) mod builder_v2;
 mod cfg;
 mod pure_userops;
 pub use fission_cspec as cspec;

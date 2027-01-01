@@ -62,6 +62,14 @@ The decompiler also loops across P2–P9: `render_nir_from_pcode_with_decomp_con
 re-renders up to 3 times when learned hints change, and a failed render is
 re-decoded once in strict mode (`pipeline/rust_sleigh/pipeline.rs`).
 
+Under the opt-in `FISSION_BUILDER=v2` switch (ADR 0046, NB-04), `orchestrate.rs`
+runs the decoupled SSA-native pipeline instead of `PreviewBuilder`:
+`builder_v2::build_flat_prehir` (P3–P4, using `build_scalar_ssa_with_config`
+with `derive_call_site_specs`) → `validate_flat_prehir` →
+`structure_flat_prehir_by_fcs_detailed` (P7, reading `&FlatPreHirFunction`
+directly with no `StructuringHost`) → the same P6/P5/P8/P9 stages below.
+Default mode (unset or `!= v2`) leaves the `PreviewBuilder` path unchanged.
+
 ## Phases
 
 ### P0 — configuration and knowledge
@@ -113,6 +121,10 @@ re-decoded once in strict mode (`pipeline/rust_sleigh/pipeline.rs`).
   reported boundary: when it fails, or when irreducible edges exist, SSA emission
   is declined and the builder takes its non-SSA path. `ParallelCopySchedule` is
   checked only under `debug_assertions` or `VerifyEach`.
+- Under `FISSION_BUILDER=v2` (ADR 0046), `builder_v2::build_flat_prehir` consumes
+  `build_scalar_ssa_with_config` directly (with explicit `CallSiteSpec` effects
+  from `derive_call_site_specs` and multi-entry landing-pad roots) and emits
+  a `FlatPreHirFunction` checked by `validate_flat_prehir`.
 - PreHIR def-use (`DefUseMap` in `fission-midend-normalize/src/analysis/defuse.rs`)
   belongs to P6, not here.
 
@@ -155,7 +167,9 @@ re-decoded once in strict mode (`pipeline/rust_sleigh/pipeline.rs`).
   `OrphanGotoRepairPass` (`crates/fission-pcode/src/midend/pass/structuring.rs`).
   Under the research switch `FISSION_FCS=only` the round is `EarlyReturnPass`
   and `FcsOnlyPass`: FCS is the only structurer, and a body it declines prints
-  its gotos (`add_structuring_passes`).
+  its gotos (`add_structuring_passes`). Under `FISSION_BUILDER=v2` (ADR 0046),
+  `orchestrate.rs` bypasses `PassManager` and `StructuringHost` entirely by
+  calling `structure_flat_prehir_by_fcs_detailed` on `&FlatPreHirFunction`.
   `MAX_STRUCTURING_PASSES` = 6 caps the count (CI: `scripts/check/max_structuring_passes.sh`).
 - **Invariant checks:** `STRUCTURING_CFG` on entry; `STRUCTURING_OUTPUT` (or
   `STRUCTURING_CFG` when no structured body exists) on exit; under `VerifyEach`
@@ -340,5 +354,11 @@ crates/fission-midend-core/src/ir/build_stats.rs build_duration_ms
 crates/fission-midend-core/src/ir/build_stats.rs pass_metrics
 crates/fission-midend-normalize/src/analysis/defuse.rs DefUseMap
 crates/fission-pcode-ir/src/pcode/optimizer/passes/def_use.rs DefUseTracker
+crates/fission-midend-prehir/src/ir/flat.rs FlatPreHirFunction
+crates/fission-midend-prehir/src/ir/flat_verify.rs validate_flat_prehir
+crates/fission-midend-structuring/src/fcs/flat_adapter.rs structure_flat_prehir_by_fcs_detailed
+crates/fission-midend-ssa/src/call_effects.rs derive_call_site_specs
+crates/fission-midend-ssa/src/scalar_ssa.rs build_scalar_ssa_with_config
+crates/fission-pcode/src/midend/builder_v2/mod.rs build_flat_prehir
 ```
 <!-- phase-spec-anchors:end -->

@@ -95,6 +95,26 @@ check_absent \
   "$PCODE/midend/builder"
 
 check_absent \
+  "builder_v2 must not import legacy builder" \
+  'PreviewBuilder|crate::midend::builder|super::builder' \
+  "$PCODE/midend/builder_v2"
+
+check_absent \
+  "builder_v2 must not import structuring or legacy drivers" \
+  'crate::midend::structuring|super::structuring|StructuringHost|host_impl|CollapseDriver|fission_midend_structuring' \
+  "$PCODE/midend/builder_v2"
+
+check_absent \
+  "builder_v2 must not touch REGISTER_ORIGINS thread-local" \
+  'REGISTER_ORIGINS' \
+  "$PCODE/midend/builder_v2"
+
+check_absent \
+  "builder_v2 must not call apply_hir_presentation" \
+  'apply_hir_presentation|fission_presentation' \
+  "$PCODE/midend/builder_v2"
+
+check_absent \
   "normalize must not call apply_hir_presentation" \
   'apply_hir_presentation|fission_presentation' \
   "$NORMALIZE"
