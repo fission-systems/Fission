@@ -99,3 +99,39 @@ promoting guesses to proof. Check project translation units at O0 and O2.
   verification diverges on 3 of 7 checked runs for calc and 3 of 12 for
   signed_shift (64 planned each). AArch64 checks 64/64 each. Multi-result
   call bindings remain open. No overall equivalence claim.
+
+## Follow-up on stack arguments and the final call result
+
+At 2b18b124a the verify gate finds two newly checkable divergences.
+In the multi_arch_calls O2 fixtures, RV32 0x11188 and RV64 0x100120c
+both drop the last two of ten arguments and emit a bare return. Both
+diverge on the first three of 64 planned runs. An independent O1 RV64I
+relay at 0x500030 returning the sum of ten arguments spaced by two
+reproduces both omissions.
+
+The call-store fallback reads only literal offsets, even when the
+instruction copies its literal into a temporary before adding the stack
+pointer. Resolve the displacement at the add and keep the ABI slot,
+saved-register and contiguous-prefix checks. A caller with a declared
+integer return can forward the live primary call binding through a
+control-only return even when no explicit instruction writes that
+register. Require the binding to reach the return without a clobber.
+Check repeated temporaries, a void control, both gate fixtures, the O1
+relay, the builder suite and both frozen samples.
+
+After the fix all three wrappers pass ten arguments and return the
+callee's value. Ground-truth is inconclusive on each (0/64 checked).
+The call observer captures eight registers and cannot compare the stack
+slots. No verifier or baseline changes were made.
+
+As an independent check, compile each rendered wrapper with Clang C11
+at O0 and O2, linking the original callee source separately, without
+relaxation. Run the original ELF and both rebuilt versions in Fission's
+emulator for x from -32 through 31. Compare the low 32 bits to
+55x + 330 for each weighted-sum fixture and 10x + 90 for the relay.
+All nine binaries match on all 64 inputs each. Clang warns about the
+inferred unprototyped calls on RV64. These comparisons exercise the
+machine ABI, without establishing C prototype compatibility.
+
+The [scalar helper follow-up](2027-01-02-compiler-scalar-division-helpers.md)
+also addresses the earlier second-round RV64I result for new objects.

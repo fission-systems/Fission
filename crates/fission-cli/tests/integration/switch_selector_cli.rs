@@ -51,12 +51,12 @@ fn a_relative_table_switches_on_the_index_with_slot_numbers() {
         .find_map(|line| line.trim().strip_prefix("switch ("))
         .and_then(|rest| rest.strip_suffix(") {"))
         .unwrap_or_else(|| panic!("no switch recovered:\n{code}"));
+    // The returning ELF entry reads its argument from the ABI, so the
+    // index must derive from the formal and never an unassigned local.
+    assert!(code.contains("dispatch(int a1)"), "{code}");
+    assert!(unassigned_locals(&code).is_empty(), "{code}");
     assert!(
-        unassigned_locals(&code).len() == 1
-            && code.contains(&format!(
-                "{selector} = {} - 43;",
-                unassigned_locals(&code)[0]
-            )),
+        code.contains(&format!("{selector} = a1 - 43;")),
         "the selector must be the index `c - 43`:\n{code}"
     );
     // Slot 1 is ',' (22), slot 5 is '0' (66).

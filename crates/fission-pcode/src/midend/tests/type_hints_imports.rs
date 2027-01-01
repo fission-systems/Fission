@@ -7021,3 +7021,74 @@ fn masked_dynamic_call_does_not_pass_its_own_carrier() {
         );
     }
 }
+
+#[test]
+fn masked_call_forwards_stack_slots_and_only_declared_integer_result() {
+    let abi = CallingConvention::RiscV64;
+    let options = preview_options_for(abi);
+    let mut context = exact_import_context(0x3000, "worker", 10);
+    let mut ops = Vec::new();
+    let mut emit = |address, opcode, output, inputs| {
+        ops.push(PcodeOp {
+            seq_num: ops.len() as u32,
+            address,
+            opcode,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        });
+    };
+    for (i, offset) in int_params_for(abi).into_iter().enumerate().skip(1) {
+        emit(
+            0x1000 + i as u64 * 4,
+            PcodeOpcode::Copy,
+            Some(reg(offset, 8)),
+            vec![cst(i as i64, 8)],
+        );
+    }
+    for (address, delta, value) in [(0x1020, 0, 81), (0x1024, 8, 92)] {
+        emit(
+            address,
+            PcodeOpcode::Copy,
+            Some(uniq(0x10, 8)),
+            vec![cst(delta, 8)],
+        );
+        emit(
+            address,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x20, 8)),
+            vec![uniq(0x10, 8), reg(0x2010, 8)],
+        );
+        emit(
+            address,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), uniq(0x20, 8), cst(value, 8)],
+        );
+    }
+    emit(
+        0x1028,
+        PcodeOpcode::IntAnd,
+        Some(uniq(0x40, 8)),
+        vec![cst(0x3001, 8), cst(-2, 8)],
+    );
+    emit(0x1028, PcodeOpcode::CallInd, None, vec![uniq(0x40, 8)]);
+    emit(0x102c, PcodeOpcode::Return, None, vec![reg(0x2008, 8)]);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops,
+        }],
+    };
+    for ty in ["int", "void"] {
+        context.function_hints = Some(PreviewFunctionHints {
+            return_type_name: Some(ty.to_string()),
+            ..Default::default()
+        });
+        let (code, _) = render_with_stats(&func, "caller", 0x1000, &options, Some(&context));
+        assert!(call_line(&code, "worker").ends_with(", 81, 92);"), "{code}");
+        assert_eq!(code.contains("return "), ty == "int", "{code}");
+    }
+}

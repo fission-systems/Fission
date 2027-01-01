@@ -932,6 +932,18 @@ impl<'a> PreviewBuilder<'a> {
                 .lower_wrapped_varnode(input, &mut HashSet::default())
                 .map(Some);
         }
+        if self.uses_primary_return_registers()
+            && !self.function_has_primary_return_def()
+            && let Some(result) = self.forwarded_integer_result(
+                block,
+                LoweringSite {
+                    block_idx: idx,
+                    op_idx: term_idx,
+                },
+            )
+        {
+            return Ok(Some(result));
+        }
         // Last resort: control-target RET with no pred map still recovers the
         // live ABI return register when the function wrote it -- but only if
         // that write wasn't already consumed by an intervening side effect
@@ -1008,6 +1020,33 @@ impl<'a> PreviewBuilder<'a> {
             .last()
             .map(|input| self.lower_wrapped_varnode(input, &mut HashSet::default()))
             .transpose()
+    }
+
+    // A call implicitly defines the ABI result. A wrapper passing its
+    // first argument through unchanged may have no explicit register
+    // write at all. Only forward the binding of the last call itself.
+    fn forwarded_integer_result(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        site: LoweringSite,
+    ) -> Option<PreHirExpr> {
+        let ty = self
+            .type_context?
+            .function_hints
+            .as_ref()?
+            .return_type_name
+            .as_deref()?;
+        crate::midend::builder::type_hints::surface_integer_return_type(ty)?;
+        let last = self.last_call_barrier(block, site.op_idx)?;
+        let ret = self
+            .register_namer()
+            .primary_return_registers()
+            .into_iter()
+            .next()?;
+        let (binding, name) =
+            self.with_lowering_site(site, |this| this.live_call_result_for_return_register(&ret))?;
+        (binding.block_idx == site.block_idx && binding.op_idx == last)
+            .then_some(PreHirExpr::Var(name))
     }
 
     pub(super) fn live_primary_return_register_expr(

@@ -19,18 +19,32 @@ fn resolve_add_op_stack_address(
     builder: &PreviewBuilder<'_>,
     add: &PcodeOp,
 ) -> Option<(StackBase, i64)> {
-    if add.inputs.len() < 2 {
+    // A lift can copy the displacement into a temporary reused by
+    // successive stores. Only follow its reaching, same-instruction copy.
+    let displacement = |vn: &Varnode| {
+        signed_const_displacement(vn).or_else(|| {
+            if !is_unique_space_id(vn.space_id) {
+                return None;
+            }
+            let (_, def) = builder.lookup_def_site(vn)?;
+            let src = def.inputs.first()?;
+            if def.address != add.address || def.opcode != PcodeOpcode::Copy || src.size != vn.size
+            {
+                return None;
+            }
+            signed_const_displacement(src)
+        })
+    };
+    let [lhs, rhs, ..] = add.inputs.as_slice() else {
         return None;
-    }
-    if let Some((base, offset)) = builder.resolve_stack_address(&add.inputs[0]) {
-        return signed_const_displacement(&add.inputs[1])
-            .and_then(|delta| offset.checked_add(delta).map(|sum| (base, sum)));
-    }
-    if let Some((base, offset)) = builder.resolve_stack_address(&add.inputs[1]) {
-        return signed_const_displacement(&add.inputs[0])
-            .and_then(|delta| offset.checked_add(delta).map(|sum| (base, sum)));
-    }
-    None
+    };
+    [(lhs, rhs), (rhs, lhs)]
+        .into_iter()
+        .find_map(|(ptr, delta)| {
+            let delta = displacement(delta)?;
+            let (base, offset) = builder.resolve_stack_address(ptr)?;
+            Some((base, offset.checked_add(delta)?))
+        })
 }
 
 impl<'a> PreviewBuilder<'a> {
