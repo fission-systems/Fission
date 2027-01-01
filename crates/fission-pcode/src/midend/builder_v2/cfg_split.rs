@@ -182,7 +182,11 @@ pub(super) fn split_and_normalize_cfg(
         for (piece_idx, pair) in bounds.windows(2).enumerate() {
             let (start, end) = (pair[0], pair[1]);
             let ops = block.ops[start..end].to_vec();
-            let start_address = ops.first().map_or(block.start_address, |op| op.address);
+            let start_address = if piece_idx == 0 {
+                block.start_address
+            } else {
+                ops.first().map_or(block.start_address, |op| op.address)
+            };
             let sub_idx = sub_blocks.len();
             for op in &ops {
                 sub_by_seq.entry(op.seq_num).or_insert(sub_idx);

@@ -243,6 +243,21 @@ impl ControlRegs {
     }
 }
 
+/// Stack offset separating caller-passed stack arguments (`>= base`) from the
+/// function's private stack frame (`< base`).
+pub(super) fn stack_arg_base(options: &MlilPreviewOptions) -> i64 {
+    let word = options.pointer_size.max(1);
+    options.cspec_stack_arg_base.unwrap_or_else(|| {
+        options.cspec_extrapop.unwrap_or_else(|| {
+            if options.calling_convention.call_pushes_return_address() {
+                i64::from(word)
+            } else {
+                0
+            }
+        })
+    })
+}
+
 /// Owned storage, binding, parameter, and stack-slot tables for one function.
 pub(super) struct V2Tables {
     pub storages: Vec<FlatStorageEntry>,
@@ -257,6 +272,7 @@ pub(super) struct V2Tables {
 }
 
 impl V2Tables {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn build(
         pcode: &PcodeFunction,
         ssa: &NirScalarSsa,
@@ -265,6 +281,7 @@ impl V2Tables {
         type_context: Option<&PreviewTypeContext>,
         register_namer: &RegisterNamer,
         control: &ControlRegs,
+        min_reg_param_arity: usize,
     ) -> Self {
         let mut tables = Self {
             storages: Vec::new(),
@@ -318,6 +335,14 @@ impl V2Tables {
             if hint_count > 0 && hint_count <= int_param_offsets.len() {
                 let hint_max = hint_count - 1;
                 max_param_slot = Some(max_param_slot.map_or(hint_max, |m| m.max(hint_max)));
+            }
+        }
+        // Keep formal bindings for pass-through tail-call argument slots.
+        if min_reg_param_arity > 0 {
+            let capped = min_reg_param_arity.min(int_param_offsets.len());
+            if capped > 0 {
+                let tail_max = capped - 1;
+                max_param_slot = Some(max_param_slot.map_or(tail_max, |m| m.max(tail_max)));
             }
         }
 
@@ -475,15 +500,7 @@ impl V2Tables {
         }
 
         // Discover exact stack slots solely from live stack ops and escaped addresses.
-        let stack_arg_base = options.cspec_stack_arg_base.unwrap_or_else(|| {
-            options.cspec_extrapop.unwrap_or_else(|| {
-                if options.calling_convention.call_pushes_return_address() {
-                    i64::from(word)
-                } else {
-                    0
-                }
-            })
-        });
+        let stack_arg_base = stack_arg_base(options);
         let mut stack_param_slots = BTreeSet::<(i64, u32)>::new();
         let mut stack_local_slots = BTreeSet::<(i64, u32)>::new();
 
@@ -661,5 +678,13 @@ impl V2Tables {
 
     pub(super) fn stack_slot_by_offset(&self, offset: i64) -> Option<BindingId> {
         self.stack_offset_lookup.get(&offset).map(|&(_, id)| id)
+    }
+
+    pub(super) fn param_binding_for_slot(&self, slot_idx: usize) -> Option<BindingId> {
+        self.param_ids.iter().copied().find(|&bid| {
+            self.bindings
+                .get(bid.0 as usize)
+                .is_some_and(|b| b.origin == Some(NirBindingOrigin::ParamIndex(slot_idx)))
+        })
     }
 }
