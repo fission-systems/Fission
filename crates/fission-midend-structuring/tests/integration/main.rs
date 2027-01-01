@@ -10,6 +10,8 @@
 //!   `docs/proposals/2026-12-19-fcs-p0a-formal-spec.md`);
 //! - `fcs_dispatch`: `switch`es of the FCS host adapter, run against the
 //!   comparisons and tables they stand for;
+//! - `fcs_flat`: direct `&FlatPreHirFunction` FCS adapter (ADR 0046, NB-02),
+//!   with zero `StructuringHost` dependency;
 //! - `fcs_host`: the FCS host adapter over a mock `StructuringHost`
 //!   (admission, decline, emission, and an interpreter-based trace check);
 //! - `fcs_large`: FCS on graphs with more blocks, or a `switch` with more arms,
@@ -28,6 +30,7 @@
 mod collapse_graph_property;
 mod fcs;
 mod fcs_dispatch;
+mod fcs_flat;
 mod fcs_host;
 mod fcs_large;
 mod fcs_loops;

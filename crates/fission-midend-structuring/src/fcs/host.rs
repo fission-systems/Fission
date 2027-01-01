@@ -294,7 +294,7 @@ fn loop_stmt(test: &LoopTest<HostTerm>, body: Vec<PreHirStmt>) -> PreHirStmt {
 /// Statements of the abstract program, as `PreHirStmt`s. `label` names a node.
 ///
 /// `None` when a `goto` goes to a node that has no name.
-fn to_pre_hir(
+pub(super) fn to_pre_hir(
     label: &dyn Fn(usize) -> Option<String>,
     stmts: &[Stmt<HostBody, HostTerm>],
 ) -> Option<Vec<PreHirStmt>> {
@@ -410,7 +410,7 @@ fn view_of<H: StructuringHost>(
 
 /// The plan of the view, which [`check_view`] accepted: each node that is no
 /// block is a leaf with one way in.
-fn certificate(view: &View, plan: HostPlan) -> Vec<Rc<Region>> {
+pub(super) fn certificate(view: &View, plan: HostPlan) -> Vec<Rc<Region>> {
     let named = view.blocks.len();
     match plan {
         HostPlan::AllGotos => all_gotos(&view.cfg, named),
