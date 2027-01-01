@@ -191,6 +191,15 @@ impl Machine {
                 }
             }
             PreHirExpr::Binary { op, lhs, rhs, .. } => {
+                match op {
+                    PreHirBinaryOp::LogicalAnd => {
+                        return i64::from(self.eval_expr(lhs) != 0 && self.eval_expr(rhs) != 0);
+                    }
+                    PreHirBinaryOp::LogicalOr => {
+                        return i64::from(self.eval_expr(lhs) != 0 || self.eval_expr(rhs) != 0);
+                    }
+                    _ => {}
+                }
                 let a = self.eval_expr(lhs);
                 let b = self.eval_expr(rhs);
                 match op {
@@ -206,8 +215,6 @@ impl Machine {
                     PreHirBinaryOp::SLe => i64::from((a as i32) <= (b as i32)),
                     PreHirBinaryOp::SGt => i64::from((a as i32) > (b as i32)),
                     PreHirBinaryOp::SGe => i64::from((a as i32) >= (b as i32)),
-                    PreHirBinaryOp::LogicalAnd => i64::from(a != 0 && b != 0),
-                    PreHirBinaryOp::LogicalOr => i64::from(a != 0 || b != 0),
                     other => panic!("unsupported op in test evaluator: {other:?}"),
                 }
             }
@@ -1096,5 +1103,112 @@ fn invalid_flat_input_is_declined_and_metadata_is_preserved() {
     assert_eq!(
         func.metadata.string_literal_addresses.get("s0"),
         Some(&Some(0x5000))
+    );
+}
+
+#[test]
+fn short_circuit_side_effects_and_leave_call_guard_match_flat_eval() {
+    // if (a && side_fx(b)) return 10; else return 20;
+    let func = make_flat(
+        "sc_side_fx",
+        vec![
+            blk(
+                0,
+                vec![],
+                FlatTerm::Branch {
+                    cond: cmp(PreHirBinaryOp::Ne, var("a"), c_i32(0)),
+                    origin: StmtOrigin::NONE,
+                    then_target: BlockId(1),
+                    else_target: BlockId(3),
+                },
+            ),
+            blk(
+                1,
+                vec![],
+                FlatTerm::Branch {
+                    cond: cmp(
+                        PreHirBinaryOp::Ne,
+                        call_expr("side_fx", vec![var("b")]),
+                        c_i32(0),
+                    ),
+                    origin: StmtOrigin::NONE,
+                    then_target: BlockId(2),
+                    else_target: BlockId(3),
+                },
+            ),
+            blk(
+                2,
+                vec![],
+                FlatTerm::Return {
+                    value: Some(c_i32(10)),
+                    origin: StmtOrigin::NONE,
+                },
+            ),
+            blk(
+                3,
+                vec![],
+                FlatTerm::Return {
+                    value: Some(c_i32(20)),
+                    origin: StmtOrigin::NONE,
+                },
+            ),
+        ],
+        vec![binding(0, "a", i32_ty(), 0), binding(1, "b", i32_ty(), 1)],
+        vec![BindingId(0), BindingId(1)],
+    );
+    assert_emitted_matches(
+        &func,
+        HostPlan::OnePass,
+        &[vec![("a", 0), ("b", 5)], vec![("a", 1), ("b", 5)]],
+    );
+    let emitted = structure_flat_prehir_by_fcs(&func, &FlatFcsConfig::default()).expect("emitted");
+    assert!(
+        format!("{:?}", emitted.body).contains("LogicalAnd"),
+        "{:?}",
+        emitted.body
+    );
+
+    // Tail call (FlatTerm::Leave) must never be copied even with empty body.
+    let tail = make_flat(
+        "tail_leave_once",
+        vec![
+            blk(
+                0,
+                vec![],
+                FlatTerm::Branch {
+                    cond: cmp(PreHirBinaryOp::Ne, var("a"), c_i32(0)),
+                    origin: StmtOrigin::NONE,
+                    then_target: BlockId(1),
+                    else_target: BlockId(2),
+                },
+            ),
+            blk(
+                1,
+                vec![call_stmt("left", vec![])],
+                FlatTerm::Jump { target: BlockId(3) },
+            ),
+            blk(
+                2,
+                vec![call_stmt("right", vec![])],
+                FlatTerm::Jump { target: BlockId(3) },
+            ),
+            blk(
+                3,
+                vec![],
+                FlatTerm::Leave {
+                    stmt: PreHirStmt::Return(Some(call_expr("tail_fn", vec![])), StmtOrigin::NONE),
+                },
+            ),
+        ],
+        vec![binding(0, "a", i32_ty(), 0)],
+        vec![BindingId(0)],
+    );
+    assert_emitted_matches(&tail, HostPlan::OnePass, &[vec![("a", 0)], vec![("a", 1)]]);
+    let tail_out = structure_flat_prehir_by_fcs(&tail, &FlatFcsConfig::default()).expect("emitted");
+    assert_eq!(
+        format!("{:?}", tail_out.body)
+            .matches("\"tail_fn\"")
+            .count(),
+        1
     );
 }

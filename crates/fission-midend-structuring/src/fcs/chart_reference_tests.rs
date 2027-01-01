@@ -296,9 +296,10 @@ fn random_region(rng: &mut Rng, depth: usize) -> Region {
         src: [block, 1, 12][rng.below(3)],
         slot: [0, 1, 2, 3, 12, 23][rng.below(6)],
     };
-    let jump = |rng: &mut Rng| match rng.below(4) {
+    let jump = |rng: &mut Rng| match rng.below(5) {
         0 => Exit::Break(edge(rng)),
         1 => Exit::Continue(edge(rng)),
+        2 => Exit::Leave(edge(rng)),
         _ => Exit::Goto(edge(rng)),
     };
     let arm = |rng: &mut Rng| match rng.below(4) {
@@ -343,10 +344,11 @@ fn random_form(rng: &mut Rng) -> LoopForm {
 }
 
 fn random_after(rng: &mut Rng) -> After {
-    match rng.below(6) {
+    match rng.below(7) {
         0 => After::Flow,
         1 => After::Break,
         2 => After::Continue,
+        3 => After::Leave([1, 12, 2][rng.below(3)]),
         // Some of these numbers begin others.
         _ => After::Goto([1, 12, 2][rng.below(3)]),
     }
@@ -358,12 +360,17 @@ fn vary(rng: &mut Rng, region: &Region) -> Region {
         Arm::Nested(r) => Arm::Nested(Rc::new(vary(rng, r))),
         // The same edge, taken in another way.
         Arm::Transfer(
-            Exit::Fallthrough(e) | Exit::Goto(e) | Exit::Break(e) | Exit::Continue(e),
-        ) => match rng.below(5) {
+            Exit::Fallthrough(e)
+            | Exit::Goto(e)
+            | Exit::Break(e)
+            | Exit::Continue(e)
+            | Exit::Leave(e),
+        ) => match rng.below(6) {
             0 => Arm::Transfer(Exit::Fallthrough(*e)),
             1 => Arm::Transfer(Exit::Goto(*e)),
             2 => Arm::Transfer(Exit::Break(*e)),
             3 => Arm::Transfer(Exit::Continue(*e)),
+            4 => Arm::Transfer(Exit::Leave(*e)),
             _ => Arm::Nested(Rc::new(random_region(rng, 0))),
         },
     };

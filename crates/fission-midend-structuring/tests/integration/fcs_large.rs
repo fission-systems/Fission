@@ -225,6 +225,7 @@ fn deciding(tests: Vec<(HostTerm, Term)>, returns: usize) -> (Cfg, HostTables) {
         terms,
         cases: vec![None; n],
         empty: (0..n).map(|b| b >= count).collect(),
+        can_leave: (0..n).map(|b| b >= count).collect(),
     };
     (Cfg::new(ways).expect("admitted"), tables)
 }

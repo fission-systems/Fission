@@ -30,6 +30,10 @@ pub fn tables(cfg: &Cfg) -> Tables<usize, usize> {
 /// body stands it is a [`Stmt::Body`] like any other, so that a run records the
 /// block.
 pub fn tables_with_empty(cfg: &Cfg, empty: &[usize]) -> Tables<usize, usize> {
+    tables_with_leave(cfg, empty, &[])
+}
+
+pub fn tables_with_leave(cfg: &Cfg, empty: &[usize], can_leave: &[usize]) -> Tables<usize, usize> {
     let cases = |b| match cfg.term(b) {
         Term::Switch(targets) => {
             let values: Vec<(i64, usize)> = (0..).zip(targets.iter().copied()).collect();
@@ -43,6 +47,9 @@ pub fn tables_with_empty(cfg: &Cfg, empty: &[usize]) -> Tables<usize, usize> {
         terms: (0..cfg.n()).map(Some).collect(),
         cases: (0..cfg.n()).map(cases).collect(),
         empty: (0..cfg.n()).map(|b| empty.contains(&b)).collect(),
+        can_leave: (0..cfg.n())
+            .map(|b| can_leave.contains(&b) && empty.contains(&b) && cfg.term(b) == Term::Ret)
+            .collect(),
     }
 }
 
@@ -142,7 +149,12 @@ impl Machine<'_> {
             Stmt::Goto(l) => Left::Goto(*l),
             Stmt::Break => Left::Break,
             Stmt::Continue => Left::Continue,
-            Stmt::Return(_) => Left::Over,
+            Stmt::Return(r) => {
+                if self.trace.last() != Some(r) && self.trace.len() < STEPS {
+                    self.trace.push(*r);
+                }
+                Left::Over
+            }
             Stmt::If {
                 cond,
                 negated,

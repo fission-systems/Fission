@@ -51,6 +51,8 @@ pub struct Nodes<'a> {
     pub named: usize,
     /// `Tables::empty`: which bodies print nothing.
     pub empty: &'a [bool],
+    /// `Tables::can_leave`: which empty pure `Ret` blocks may be copied by `Leave`.
+    pub can_leave: &'a [bool],
 }
 
 /// One certificate for `cfg`, any graph whose one entry is block 0.
@@ -81,12 +83,18 @@ fn laid_out(cfg: &Cfg, nodes: Nodes<'_>, max_depth: usize) -> Vec<Rc<Region>> {
     );
     let graph = Graph::new(cfg, nodes.named, max_depth);
     let loops = Loops::new(&graph);
-    let shape = Shape::new(&graph, &loops);
+    let shape = Shape::new(&graph, &loops, nodes.can_leave);
+    let mut entered_directly = vec![false; cfg.n()];
+    for &entry in cfg.entries() {
+        entered_directly[entry] = true;
+    }
     let mut planner = Planner {
         graph: &graph,
         loops: &loops,
         shape: &shape,
         empty: nodes.empty,
+        can_leave: nodes.can_leave,
+        entered_directly,
         is_unmade: vec![false; cfg.n()],
         open: Vec::new(),
     };
@@ -310,12 +318,12 @@ struct Shape {
 }
 
 impl Shape {
-    fn new(graph: &Graph, loops: &Loops) -> Shape {
+    fn new(graph: &Graph, loops: &Loops, can_leave: &[bool]) -> Shape {
         let n = graph.cfg.n();
         let mut joins = vec![Vec::new(); n];
         let mut behind = vec![Vec::new(); n];
         let mut size = vec![1; n];
-        let mut order = JoinOrder::new(graph, loops);
+        let mut order = JoinOrder::new(graph, loops, can_leave);
         // A block stands before what it dominates.
         for &d in graph.rpo.iter().rev() {
             let children = graph.children[d].iter().copied();
@@ -361,6 +369,7 @@ struct JoinOrder<'a> {
     graph: &'a Graph<'a>,
     loops: &'a Loops,
     around: Around<'a>,
+    can_leave: &'a [bool],
     /// By head.
     breaks: Vec<Breaks>,
     /// The finished blocks under the block or loop that took them in: the root
@@ -387,7 +396,7 @@ struct JoinOrder<'a> {
 }
 
 impl<'a> JoinOrder<'a> {
-    fn new(graph: &'a Graph<'a>, loops: &'a Loops) -> JoinOrder<'a> {
+    fn new(graph: &'a Graph<'a>, loops: &'a Loops, can_leave: &'a [bool]) -> JoinOrder<'a> {
         let n = graph.cfg.n();
         let around = Around::new(graph, loops);
         let mut breaks = vec![Breaks::default(); n];
@@ -405,6 +414,7 @@ impl<'a> JoinOrder<'a> {
             graph,
             loops,
             around,
+            can_leave,
             breaks,
             within: Roots((0..n).collect()),
             ending: Roots((0..2 * n).collect()),
@@ -463,10 +473,17 @@ impl<'a> JoinOrder<'a> {
         let rank = &self.graph.rank;
         // Whether something leaves the join at the end.
         let goes_on = |tail: &[usize], j: usize| tail[self.loops.item(j)] > 0;
-        // Those that nothing leaves at the end, and the others.
-        let mut ready = [BTreeSet::new(), BTreeSet::new()];
+        let bucket = |tail: &[usize], j: usize| {
+            if self.can_leave[j] {
+                2
+            } else {
+                usize::from(goes_on(tail, j))
+            }
+        };
+        // Non-leaveable joins that nothing leaves at the end, other non-leaveable joins, then leaveable returns.
+        let mut ready = [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
         for &j in joins.iter().filter(|&&j| self.waits[j] == 0) {
-            ready[usize::from(goes_on(&self.tail, j))].insert((rank[j], j));
+            ready[bucket(&self.tail, j)].insert((rank[j], j));
         }
         let mut sorted = Vec::with_capacity(joins.len());
         while sorted.len() < joins.len() {
@@ -476,7 +493,7 @@ impl<'a> JoinOrder<'a> {
             let free = fallen.iter().copied().filter(|&j| self.waits[j] == 0);
             let most = free.max_by_key(|&j| {
                 let ends = !goes_on(&self.tail, j);
-                (self.falling[j], ends, Reverse(rank[j]))
+                (!self.can_leave[j], self.falling[j], ends, Reverse(rank[j]))
             });
             for &j in &fallen {
                 self.falling[j] = 0;
@@ -485,12 +502,12 @@ impl<'a> JoinOrder<'a> {
             let Some(j) = most.or_else(any) else {
                 unreachable!("forward edges make no cycle, so some join waits for none");
             };
-            ready[usize::from(goes_on(&self.tail, j))].remove(&(rank[j], j));
+            ready[bucket(&self.tail, j)].remove(&(rank[j], j));
             sorted.push(j);
             for to in std::mem::take(&mut self.leads_to[j]) {
                 self.waits[to] -= 1;
                 if self.waits[to] == 0 {
-                    ready[usize::from(goes_on(&self.tail, to))].insert((rank[to], to));
+                    ready[bucket(&self.tail, to)].insert((rank[to], to));
                 }
             }
             fallen = std::mem::take(&mut self.falls_into[j]);
@@ -672,6 +689,7 @@ enum Way {
     Fallthrough,
     Continue,
     Break,
+    Leave,
     Goto,
 }
 
@@ -687,6 +705,9 @@ struct Planner<'a> {
     loops: &'a Loops,
     shape: &'a Shape,
     empty: &'a [bool],
+    can_leave: &'a [bool],
+    /// Whether a block is entered directly (entry, nested arm, or fallthrough).
+    entered_directly: Vec<bool>,
     /// The heads whose loops are too deep to be written as one.
     is_unmade: Vec<bool>,
     /// The loops around, the innermost last.
@@ -719,6 +740,13 @@ impl Planner<'_> {
                     }
                 }
                 Item::Whole(d) | Item::Head(d) => {
+                    if matches!(item, Item::Whole(_))
+                        && !self.loops.is_head[d]
+                        && self.can_leave[d]
+                        && !self.entered_directly[d]
+                    {
+                        continue;
+                    }
                     let nests = self.nested(d, place);
                     let items = self.behind(d, &nests);
                     let next = items.first().copied().or(next);
@@ -759,6 +787,7 @@ impl Planner<'_> {
                 Way::Fallthrough => After::Flow,
                 Way::Continue => After::Continue,
                 Way::Break => After::Break,
+                Way::Leave => After::Leave(to),
                 Way::Goto => After::Goto(to),
             },
         };
@@ -768,19 +797,23 @@ impl Planner<'_> {
 
     /// How control gets from `place` to `to`.
     fn way(&mut self, to: usize, place: Place) -> Way {
-        let to = Some(to);
-        if to == place.next {
+        let to_opt = Some(to);
+        if to_opt == place.next {
+            self.entered_directly[to] = true;
             return Way::Fallthrough;
         }
-        let Some(jumps) = self.open.last_mut() else {
-            return Way::Goto;
-        };
-        if to == place.again {
-            jumps.continues += 1;
-            Way::Continue
-        } else if to == place.broken {
-            jumps.breaks += 1;
-            Way::Break
+        if let Some(jumps) = self.open.last_mut() {
+            if to_opt == place.again {
+                jumps.continues += 1;
+                return Way::Continue;
+            }
+            if to_opt == place.broken {
+                jumps.breaks += 1;
+                return Way::Break;
+            }
+        }
+        if self.can_leave[to] {
+            Way::Leave
         } else {
             Way::Goto
         }
@@ -879,7 +912,9 @@ impl Planner<'_> {
             return Arm::Transfer(self.exit((d, slot), nests, place));
         }
         let depth = place.depth + 1;
-        let start = Item::Whole(nests.targets[slot]);
+        let target = nests.targets[slot];
+        self.entered_directly[target] = true;
+        let start = Item::Whole(target);
         Arm::Nested(in_a_row(self.list(start, Place { depth, ..place })))
     }
 
@@ -892,6 +927,7 @@ impl Planner<'_> {
             Way::Fallthrough => Exit::Fallthrough(edge),
             Way::Continue => Exit::Continue(edge),
             Way::Break => Exit::Break(edge),
+            Way::Leave => Exit::Leave(edge),
             Way::Goto => Exit::Goto(edge),
         }
     }

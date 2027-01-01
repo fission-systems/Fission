@@ -936,7 +936,11 @@ fn one_changed(rng: &mut Rng, cfg: &Cfg, cert: &Region) -> Region {
     }
     let chosen = cfg.all_edges()[rng.below(cfg.all_edges().len())];
     with_exits(cert, &|exit| {
-        let (Exit::Fallthrough(e) | Exit::Goto(e) | Exit::Break(e) | Exit::Continue(e)) = exit;
+        let (Exit::Fallthrough(e)
+        | Exit::Goto(e)
+        | Exit::Break(e)
+        | Exit::Continue(e)
+        | Exit::Leave(e)) = exit;
         match (e == chosen, kind) {
             (false, _) => exit,
             (_, 0) => Exit::Fallthrough(e),

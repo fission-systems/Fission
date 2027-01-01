@@ -76,6 +76,7 @@ enum Tail {
     /// The two that belong to the innermost loop.
     Break,
     Continue,
+    Leave(usize),
     Ret,
     If {
         negated: bool,
@@ -172,38 +173,6 @@ fn scan_targets(cfg: &Cfg, r: &Region, set: &mut [bool]) -> Result<(), CheckErro
     }
 }
 
-fn expand_basic(
-    cfg: &Cfg,
-    block: usize,
-    exit: &Exit,
-    label: bool,
-) -> Result<Vec<Item>, CheckError> {
-    let Term::Br(_) = cfg.term(block) else {
-        return err(Clause::Malformed, format!("block {block} is not a Br"));
-    };
-    let e0 = Edge {
-        src: block,
-        slot: 0,
-    };
-    let term = match exit {
-        Exit::Fallthrough(e) if *e == e0 => Tail::Fall,
-        Exit::Goto(e) if *e == e0 => Tail::Goto(cfg.edge_target(*e).unwrap()),
-        Exit::Break(e) if *e == e0 => Tail::Break,
-        Exit::Continue(e) if *e == e0 => Tail::Continue,
-        _ => {
-            return err(
-                Clause::Edge,
-                format!("exit of block {block} names {exit:?}"),
-            );
-        }
-    };
-    Ok(vec![Item {
-        b: block,
-        label,
-        term,
-    }])
-}
-
 fn expand_return(cfg: &Cfg, b: usize, label: bool) -> Result<Vec<Item>, CheckError> {
     let Term::Ret = cfg.term(b) else {
         return err(Clause::Malformed, format!("block {b} is not a Ret"));
@@ -223,9 +192,66 @@ struct Expander<'a> {
     targeted: Vec<Cell<bool>>,
     /// The blocks whose bodies print nothing.
     empty: &'a [bool],
+    /// The empty pure `Ret` blocks that `Leave` may copy.
+    can_leave: &'a [bool],
 }
 
 impl Expander<'_> {
+    fn check_leave_target(&self, to: usize) -> Result<usize, CheckError> {
+        if to >= self.cfg.n() || self.cfg.term(to) != Term::Ret {
+            return err(Clause::Edge, format!("leave target {to} is not a Ret"));
+        }
+        if !self.empty[to] {
+            return err(
+                Clause::Own,
+                format!("leaving to non-empty block {to} would lose its statements"),
+            );
+        }
+        if !self.can_leave[to] {
+            return err(
+                Clause::Own,
+                format!("return of block {to} may not be copied"),
+            );
+        }
+        Ok(to)
+    }
+
+    fn expand_basic(
+        &self,
+        block: usize,
+        exit: &Exit,
+        label: bool,
+    ) -> Result<Vec<Item>, CheckError> {
+        let Term::Br(_) = self.cfg.term(block) else {
+            return err(Clause::Malformed, format!("block {block} is not a Br"));
+        };
+        let e0 = Edge {
+            src: block,
+            slot: 0,
+        };
+        let term = match exit {
+            Exit::Fallthrough(e) if *e == e0 => Tail::Fall,
+            Exit::Goto(e) if *e == e0 => Tail::Goto(self.cfg.edge_target(*e).unwrap()),
+            Exit::Break(e) if *e == e0 => Tail::Break,
+            Exit::Continue(e) if *e == e0 => Tail::Continue,
+            Exit::Leave(e) if *e == e0 => {
+                let to = self.cfg.edge_target(*e).unwrap();
+                Tail::Leave(self.check_leave_target(to)?)
+            }
+            _ => {
+                return err(
+                    Clause::Edge,
+                    format!("exit of block {block} names {exit:?}"),
+                );
+            }
+        };
+        Ok(vec![Item {
+            b: block,
+            label,
+            term,
+        }])
+    }
+
     /// One arm: `None` is the omitted (fallthrough) arm.
     fn arm(&self, block: usize, a: &Arm, slot: u32) -> Result<Option<Vec<Item>>, CheckError> {
         let edge = Edge { src: block, slot };
@@ -244,13 +270,18 @@ impl Expander<'_> {
                 format!("fallthrough names {e:?}, arm is {edge:?}"),
             ),
             Arm::Transfer(Exit::Fallthrough(_)) => Ok(None),
-            Arm::Transfer(Exit::Goto(e) | Exit::Break(e) | Exit::Continue(e)) if *e != edge => {
+            Arm::Transfer(Exit::Goto(e) | Exit::Break(e) | Exit::Continue(e) | Exit::Leave(e))
+                if *e != edge =>
+            {
                 err(Clause::Pol, format!("jump names {e:?}, arm is {edge:?}"))
             }
             // The jump becomes a one-statement list: a pseudo item.
             Arm::Transfer(Exit::Goto(_)) => Ok(Some(vec![Item::jump(Tail::Goto(want))])),
             Arm::Transfer(Exit::Break(_)) => Ok(Some(vec![Item::jump(Tail::Break)])),
             Arm::Transfer(Exit::Continue(_)) => Ok(Some(vec![Item::jump(Tail::Continue)])),
+            Arm::Transfer(Exit::Leave(_)) => Ok(Some(vec![Item::jump(Tail::Leave(
+                self.check_leave_target(want)?,
+            ))])),
         }
     }
 
@@ -294,6 +325,7 @@ impl Expander<'_> {
             After::Goto(to) => Some(Item::jump(Tail::Goto(to))),
             After::Break => Some(Item::jump(Tail::Break)),
             After::Continue => Some(Item::jump(Tail::Continue)),
+            After::Leave(to) => Some(Item::jump(Tail::Leave(self.check_leave_target(to)?))),
         });
         Ok(items)
     }
@@ -350,7 +382,7 @@ impl Expander<'_> {
     fn region(&self, r: &Region) -> Result<Vec<Item>, CheckError> {
         let label = |b: usize| self.take_label(b);
         match r {
-            Region::Basic { block, exit } => expand_basic(self.cfg, *block, exit, label(*block)),
+            Region::Basic { block, exit } => self.expand_basic(*block, exit, label(*block)),
             Region::Return(b) => expand_return(self.cfg, *b, label(*b)),
             Region::Conditional { block, t, f } => self.cond(*block, (t, f), label(*block)),
             Region::Switch { block, arms } => self.switch(*block, arms, label(*block)),
@@ -617,12 +649,16 @@ fn compare_item<B: PartialEq, T: PartialEq>(
         return compare_loop((item, *form, body), tables, cur);
     }
     if item.b == JUMP_ITEM {
-        return cur.expect_jump(&item.term);
+        return match item.term {
+            Tail::Leave(to) => compare_return(to, tables, cur),
+            _ => cur.expect_jump(&item.term),
+        };
     }
     compare_head(item, tables, cur)?;
     match &item.term {
         Tail::Fall => Ok(()),
         Tail::Goto(_) | Tail::Break | Tail::Continue => cur.expect_jump(&item.term),
+        Tail::Leave(to) => compare_return(*to, tables, cur),
         Tail::Ret => compare_return(item.b, tables, cur),
         Tail::If {
             negated,
@@ -677,7 +713,7 @@ impl Around {
     /// Where a statement that only jumps goes.
     fn jumped(&self, term: &Tail) -> Option<usize> {
         match term {
-            Tail::Goto(l) => Some(*l),
+            Tail::Goto(l) | Tail::Leave(l) => Some(*l),
             Tail::Break => self.broken,
             Tail::Continue => self.next_round,
             _ => None,
@@ -740,7 +776,7 @@ fn flow(list: &[Item], around: Around, out: &mut Vec<Realized>) {
         let nested = around.ending_in(rest);
         match &item.term {
             Tail::Fall => out.push(Realized::plain(item.b, rest, true)),
-            jump @ (Tail::Goto(_) | Tail::Break | Tail::Continue) => {
+            jump @ (Tail::Goto(_) | Tail::Break | Tail::Continue | Tail::Leave(_)) => {
                 out.push(Realized::plain(item.b, around.jumped(jump), false))
             }
             Tail::Ret => {}
@@ -786,7 +822,9 @@ fn nested_lists(term: &Tail) -> Vec<&[Item]> {
         Tail::If { then_, else_, .. } => vec![then_, else_],
         Tail::Switch(arms) => arms.iter().map(|(_, arm)| arm.as_slice()).collect(),
         Tail::Loop { body, .. } => vec![body],
-        Tail::Fall | Tail::Goto(_) | Tail::Break | Tail::Continue | Tail::Ret => Vec::new(),
+        Tail::Fall | Tail::Goto(_) | Tail::Break | Tail::Continue | Tail::Leave(_) | Tail::Ret => {
+            Vec::new()
+        }
     }
 }
 
@@ -904,14 +942,32 @@ fn check_loop_heads(items: &[Item]) -> Result<(), CheckError> {
     Ok(())
 }
 
-/// C-own: every block appears exactly once.
-fn check_each_block_once(cfg: &Cfg, items: &[Item]) -> Result<(), CheckError> {
+/// C-own: every block appears at most once, and a block may be absent only if
+/// it is a non-entry empty pure `Ret` block (whose every incoming edge is a `Leave`).
+fn check_each_block_once<B, T>(
+    cfg: &Cfg,
+    tables: &Tables<B, T>,
+    items: &[Item],
+) -> Result<(), CheckError> {
     let mut seen = Vec::new();
     count(items, &mut seen);
     seen.sort_unstable();
-    let want: Vec<usize> = (0..cfg.n()).collect();
-    if seen != want {
-        return err(Clause::Own, format!("blocks emitted: {seen:?}"));
+    let mut present = vec![false; cfg.n()];
+    for &b in &seen {
+        if b >= cfg.n() || std::mem::replace(&mut present[b], true) {
+            return err(Clause::Own, format!("blocks emitted: {seen:?}"));
+        }
+    }
+    for (b, &is_present) in present.iter().enumerate() {
+        if !is_present {
+            let may_omit = !cfg.entries().contains(&b)
+                && cfg.term(b) == Term::Ret
+                && tables.empty[b]
+                && tables.can_leave[b];
+            if !may_omit {
+                return err(Clause::Own, format!("block {b} is missing"));
+            }
+        }
     }
     Ok(())
 }
@@ -962,8 +1018,9 @@ pub fn check<B: PartialEq, T: PartialEq>(
         tables.terms.len(),
         tables.cases.len(),
         tables.empty.len(),
+        tables.can_leave.len(),
     ];
-    if sizes != [cfg.n(); 4] {
+    if sizes != [cfg.n(); 5] {
         return err(Clause::Prov, "the body table does not cover every block");
     }
     if cert.len() != cfg.entries().len() {
@@ -983,6 +1040,7 @@ pub fn check<B: PartialEq, T: PartialEq>(
         cfg,
         targeted: targeted.into_iter().map(Cell::new).collect(),
         empty: &tables.empty,
+        can_leave: &tables.can_leave,
     };
     let mut starts = Vec::with_capacity(cert.len());
     let mut realized = Vec::new();
@@ -995,7 +1053,7 @@ pub fn check<B: PartialEq, T: PartialEq>(
     }
     // C-own / C-prov / C-pol / C-eval: the text is the expansion.
     compare(&items, tables, emitted)?;
-    check_each_block_once(cfg, &items)?;
+    check_each_block_once(cfg, tables, &items)?;
     check_loop_heads(&items)?;
     check_entry_block(cfg, &starts)?;
     check_realized_edges(cfg, &realized)?;

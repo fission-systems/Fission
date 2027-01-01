@@ -47,6 +47,7 @@ pub mod oracle;
 pub mod planner;
 pub mod rules;
 pub mod seed;
+mod short_circuit;
 mod survivors;
 pub mod view;
 
