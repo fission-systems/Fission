@@ -2182,6 +2182,13 @@ numbers suggest:</p>
 <p>The decompiler also loops across P2–P9: <code>render_nir_from_pcode_with_decomp_context_and_isolation</code>
 re-renders up to 3 times when learned hints change, and a failed render is
 re-decoded once in strict mode (<code>pipeline/rust_sleigh/pipeline.rs</code>).</p>
+<p>Under the opt-in <code>FISSION_BUILDER=v2</code> switch (ADR 0046, NB-04), <code>orchestrate.rs</code>
+runs the decoupled SSA-native pipeline instead of <code>PreviewBuilder</code>:
+<code>builder_v2::build_flat_prehir</code> (P3–P4, using <code>build_scalar_ssa_with_config</code>
+with <code>derive_call_site_specs</code>) → <code>validate_flat_prehir</code> →
+<code>structure_flat_prehir_by_fcs_detailed</code> (P7, reading <code>&amp;FlatPreHirFunction</code>
+directly with no <code>StructuringHost</code>) → the same P6/P5/P8/P9 stages below.
+Default mode (unset or <code>!= v2</code>) leaves the <code>PreviewBuilder</code> path unchanged.</p>
 <h2 id="phases">Phases<a class="headerlink" href="#phases" title="Permanent link">&para;</a></h2>
 <h3 id="p0-configuration-and-knowledge">P0 — configuration and knowledge<a class="headerlink" href="#p0-configuration-and-knowledge" title="Permanent link">&para;</a></h3>
 <ul>
@@ -2232,6 +2239,10 @@ re-decoded once in strict mode (<code>pipeline/rust_sleigh/pipeline.rs</code>).<
   reported boundary: when it fails, or when irreducible edges exist, SSA emission
   is declined and the builder takes its non-SSA path. <code>ParallelCopySchedule</code> is
   checked only under <code>debug_assertions</code> or <code>VerifyEach</code>.</li>
+<li>Under <code>FISSION_BUILDER=v2</code> (ADR 0046), <code>builder_v2::build_flat_prehir</code> consumes
+  <code>build_scalar_ssa_with_config</code> directly (with explicit <code>CallSiteSpec</code> effects
+  from <code>derive_call_site_specs</code> and multi-entry landing-pad roots) and emits
+  a <code>FlatPreHirFunction</code> checked by <code>validate_flat_prehir</code>.</li>
 <li>PreHIR def-use (<code>DefUseMap</code> in <code>fission-midend-normalize/src/analysis/defuse.rs</code>)
   belongs to P6, not here.</li>
 </ul>
@@ -2274,7 +2285,9 @@ re-decoded once in strict mode (<code>pipeline/rust_sleigh/pipeline.rs</code>).<
   <code>OrphanGotoRepairPass</code> (<code>crates/fission-pcode/src/midend/pass/structuring.rs</code>).
   Under the research switch <code>FISSION_FCS=only</code> the round is <code>EarlyReturnPass</code>
   and <code>FcsOnlyPass</code>: FCS is the only structurer, and a body it declines prints
-  its gotos (<code>add_structuring_passes</code>).
+  its gotos (<code>add_structuring_passes</code>). Under <code>FISSION_BUILDER=v2</code> (ADR 0046),
+  <code>orchestrate.rs</code> bypasses <code>PassManager</code> and <code>StructuringHost</code> entirely by
+  calling <code>structure_flat_prehir_by_fcs_detailed</code> on <code>&amp;FlatPreHirFunction</code>.
   <code>MAX_STRUCTURING_PASSES</code> = 6 caps the count (CI: <code>scripts/check/max_structuring_passes.sh</code>).</li>
 <li><strong>Invariant checks:</strong> <code>STRUCTURING_CFG</code> on entry; <code>STRUCTURING_OUTPUT</code> (or
   <code>STRUCTURING_CFG</code> when no structured body exists) on exit; under <code>VerifyEach</code>
@@ -2562,6 +2575,12 @@ move that leaves this file stale fails the check.</p>
 </span><span id="__span-0-51"><a id="__codelineno-0-51" name="__codelineno-0-51" href="#__codelineno-0-51"></a>crates/fission-midend-core/src/ir/build_stats.rs pass_metrics
 </span><span id="__span-0-52"><a id="__codelineno-0-52" name="__codelineno-0-52" href="#__codelineno-0-52"></a>crates/fission-midend-normalize/src/analysis/defuse.rs DefUseMap
 </span><span id="__span-0-53"><a id="__codelineno-0-53" name="__codelineno-0-53" href="#__codelineno-0-53"></a>crates/fission-pcode-ir/src/pcode/optimizer/passes/def_use.rs DefUseTracker
+</span><span id="__span-0-54"><a id="__codelineno-0-54" name="__codelineno-0-54" href="#__codelineno-0-54"></a>crates/fission-midend-prehir/src/ir/flat.rs FlatPreHirFunction
+</span><span id="__span-0-55"><a id="__codelineno-0-55" name="__codelineno-0-55" href="#__codelineno-0-55"></a>crates/fission-midend-prehir/src/ir/flat_verify.rs validate_flat_prehir
+</span><span id="__span-0-56"><a id="__codelineno-0-56" name="__codelineno-0-56" href="#__codelineno-0-56"></a>crates/fission-midend-structuring/src/fcs/flat_adapter.rs structure_flat_prehir_by_fcs_detailed
+</span><span id="__span-0-57"><a id="__codelineno-0-57" name="__codelineno-0-57" href="#__codelineno-0-57"></a>crates/fission-midend-ssa/src/call_effects.rs derive_call_site_specs
+</span><span id="__span-0-58"><a id="__codelineno-0-58" name="__codelineno-0-58" href="#__codelineno-0-58"></a>crates/fission-midend-ssa/src/scalar_ssa.rs build_scalar_ssa_with_config
+</span><span id="__span-0-59"><a id="__codelineno-0-59" name="__codelineno-0-59" href="#__codelineno-0-59"></a>crates/fission-pcode/src/midend/builder_v2/mod.rs build_flat_prehir
 </span></code></pre></div>
 <!-- phase-spec-anchors:end -->
 
