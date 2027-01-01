@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use fission_jit::context::{MAX_JIT_REGS, MAX_JIT_UNIQUES};
 use fission_jit::{JitContext, JitEngine, JitEngineError, JitExitReason, JitIoBus};
-use fission_pcode_ir::ir::{PcodeOp, Varnode};
+use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 use crate::pcode::eval::Evaluator;
 use crate::pcode::state::MachineState;
@@ -266,6 +266,243 @@ impl JitIoBus for SystemBusJitIo<'_> {
     }
 }
 
+#[inline]
+fn is_direct_ram_vn(vn: &Varnode, ram_space: u64) -> bool {
+    !vn.is_constant && vn.space_id == ram_space && matches!(vn.size, 1 | 2 | 4 | 8)
+}
+
+#[inline]
+fn is_code_target_operand(opcode: PcodeOpcode, idx: usize) -> bool {
+    idx == 0
+        && matches!(
+            opcode,
+            PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Call
+        )
+}
+
+#[inline]
+fn note_varnode_for_direct_ram(
+    vn: &Varnode,
+    is_target: bool,
+    unique_space: u64,
+    ram_space: u64,
+    max_unique_end: &mut u64,
+    needs_rewrite: &mut bool,
+) {
+    if !vn.is_constant && vn.space_id == unique_space {
+        *max_unique_end = (*max_unique_end).max(vn.offset.saturating_add(u64::from(vn.size)));
+    }
+    *needs_rewrite |= !is_target && is_direct_ram_vn(vn, ram_space);
+}
+
+fn scan_direct_ram_base_temp(unique_space: u64, ram_space: u64, ops: &[PcodeOp]) -> Option<u64> {
+    let mut needs_rewrite = false;
+    let mut max_unique_end = 0u64;
+    for op in ops {
+        for (i, inp) in op.inputs.iter().enumerate() {
+            note_varnode_for_direct_ram(
+                inp,
+                is_code_target_operand(op.opcode, i),
+                unique_space,
+                ram_space,
+                &mut max_unique_end,
+                &mut needs_rewrite,
+            );
+        }
+        if let Some(out) = op.output.as_ref() {
+            note_varnode_for_direct_ram(
+                out,
+                false,
+                unique_space,
+                ram_space,
+                &mut max_unique_end,
+                &mut needs_rewrite,
+            );
+        }
+    }
+    needs_rewrite.then(|| (max_unique_end.saturating_add(7)) & !7u64)
+}
+
+fn try_lower_direct_ram_copy(op: &PcodeOp, ram_space: u64, ram_const: &Varnode) -> Option<PcodeOp> {
+    if op.opcode != PcodeOpcode::Copy {
+        return None;
+    }
+    let (out, inp) = (op.output.as_ref()?, op.inputs.first()?);
+    let inp_ram = is_direct_ram_vn(inp, ram_space);
+    let out_ram = is_direct_ram_vn(out, ram_space);
+    if inp_ram && !out_ram {
+        return Some(PcodeOp {
+            opcode: PcodeOpcode::Load,
+            inputs: vec![ram_const.clone(), Varnode::constant(inp.offset as i64, 8)],
+            output: Some(out.clone()),
+            address: op.address,
+            seq_num: op.seq_num,
+            asm_mnemonic: op.asm_mnemonic.clone(),
+        });
+    }
+    if !inp_ram && out_ram {
+        return Some(PcodeOp {
+            opcode: PcodeOpcode::Store,
+            inputs: vec![
+                ram_const.clone(),
+                Varnode::constant(out.offset as i64, 8),
+                inp.clone(),
+            ],
+            output: None,
+            address: op.address,
+            seq_num: op.seq_num,
+            asm_mnemonic: op.asm_mnemonic.clone(),
+        });
+    }
+    None
+}
+
+fn alloc_temp_unique(unique_space: u64, cursor: &mut u64, size: u32) -> Varnode {
+    let off = *cursor;
+    *cursor = cursor.saturating_add(8);
+    Varnode {
+        space_id: unique_space,
+        offset: off,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_direct_ram_input(
+    op: &PcodeOp,
+    idx: usize,
+    inp: &Varnode,
+    unique_space: u64,
+    ram_space: u64,
+    ram_const: &Varnode,
+    cursor: &mut u64,
+    out_ops: &mut Vec<PcodeOp>,
+) -> Varnode {
+    if is_code_target_operand(op.opcode, idx) || !is_direct_ram_vn(inp, ram_space) {
+        return inp.clone();
+    }
+    let tmp = alloc_temp_unique(unique_space, cursor, inp.size);
+    out_ops.push(PcodeOp {
+        opcode: PcodeOpcode::Load,
+        inputs: vec![ram_const.clone(), Varnode::constant(inp.offset as i64, 8)],
+        output: Some(tmp.clone()),
+        address: op.address,
+        seq_num: op.seq_num,
+        asm_mnemonic: None,
+    });
+    tmp
+}
+
+fn rewrite_direct_ram_output(
+    op: &PcodeOp,
+    unique_space: u64,
+    ram_space: u64,
+    ram_const: &Varnode,
+    cursor: &mut u64,
+) -> (Option<Varnode>, Option<PcodeOp>) {
+    let Some(out) = op.output.as_ref() else {
+        return (None, None);
+    };
+    if !is_direct_ram_vn(out, ram_space) {
+        return (Some(out.clone()), None);
+    }
+    let tmp = alloc_temp_unique(unique_space, cursor, out.size);
+    let st = PcodeOp {
+        opcode: PcodeOpcode::Store,
+        inputs: vec![
+            ram_const.clone(),
+            Varnode::constant(out.offset as i64, 8),
+            tmp.clone(),
+        ],
+        output: None,
+        address: op.address,
+        seq_num: op.seq_num,
+        asm_mnemonic: None,
+    };
+    (Some(tmp), Some(st))
+}
+
+fn lower_direct_ram_op(
+    op: &PcodeOp,
+    unique_space: u64,
+    ram_space: u64,
+    ram_const: &Varnode,
+    base_temp: u64,
+    out_ops: &mut Vec<PcodeOp>,
+) {
+    if let Some(fast) = try_lower_direct_ram_copy(op, ram_space, ram_const) {
+        out_ops.push(fast);
+        return;
+    }
+
+    // Synthetic temps are dead once this single PcodeOp completes, so reuse
+    // the same 1..=4 slots per op and stay well inside MAX_JIT_UNIQUES.
+    let mut cursor = base_temp;
+    let new_inputs = op
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(i, inp)| {
+            rewrite_direct_ram_input(
+                op,
+                i,
+                inp,
+                unique_space,
+                ram_space,
+                ram_const,
+                &mut cursor,
+                out_ops,
+            )
+        })
+        .collect();
+    let (new_output, trailing_store) =
+        rewrite_direct_ram_output(op, unique_space, ram_space, ram_const, &mut cursor);
+
+    out_ops.push(PcodeOp {
+        opcode: op.opcode,
+        inputs: new_inputs,
+        output: new_output,
+        address: op.address,
+        seq_num: op.seq_num,
+        asm_mnemonic: op.asm_mnemonic.clone(),
+    });
+    if let Some(st) = trailing_store {
+        out_ops.push(st);
+    }
+}
+
+/// Rewrite direct `ram_space` operand varnodes (e.g. SLEIGH RIP-relative and
+/// absolute memory operands like `mov rax, [rip+disp]` or `and rax, [addr]`)
+/// into explicit `Load`/`Store` ops using compacted `unique` temporaries so
+/// both `fission-jit` backends lower them through SoftTLB / MMIO / `#PF` paths.
+///
+/// Code-target operands (`inputs[0]` of `Branch`/`CBranch`/`Call`) and widths
+/// outside `1 | 2 | 4 | 8` are left untouched.
+pub fn lower_direct_ram_varnodes(
+    unique_space: u64,
+    ram_space: u64,
+    ops: &[PcodeOp],
+) -> Vec<PcodeOp> {
+    let Some(base_temp) = scan_direct_ram_base_temp(unique_space, ram_space, ops) else {
+        return ops.to_vec();
+    };
+    let ram_const = Varnode::constant(ram_space as i64, 8);
+    let mut out_ops = Vec::with_capacity(ops.len() + 8);
+    for op in ops {
+        lower_direct_ram_op(
+            op,
+            unique_space,
+            ram_space,
+            &ram_const,
+            base_temp,
+            &mut out_ops,
+        );
+    }
+    out_ops
+}
+
 /// Compact sparse SLEIGH `unique` offsets (e.g. `0x10800`) into `0, 8, 16, ...`
 /// so real lifted blocks fit inside `JitContext::uniques[0..MAX_JIT_UNIQUES]`.
 /// Returns `(remapped_ops, compact_slot -> original_offset)`.
@@ -319,6 +556,7 @@ pub struct JitSession {
     hit_counts: HashMap<u64, u32>,
     reg_space: u64,
     unique_space: u64,
+    ram_space: u64,
     unique_maps: HashMap<u64, Vec<u64>>,
     /// Cached `(fallthrough_pc, insn_count)` per compiled TB so hot loops skip SLEIGH re-lifting.
     tb_meta: HashMap<u64, (u64, u64)>,
@@ -356,6 +594,7 @@ impl JitSession {
             hit_counts: HashMap::new(),
             reg_space,
             unique_space,
+            ram_space,
             unique_maps: HashMap::new(),
             tb_meta: HashMap::new(),
             code_bounds: None,
@@ -420,7 +659,8 @@ impl JitSession {
         cycle_budget: i64,
     ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
         if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+            let normalized = lower_direct_ram_varnodes(self.unique_space, self.ram_space, ops);
+            let (remapped, reverse) = remap_unique_slots(self.unique_space, &normalized);
             let cost = cycle_cost.max(1);
             self.engine
                 .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
@@ -657,7 +897,8 @@ impl JitSession {
         if self.engine.has_block(entry_pc) {
             return Ok(true);
         }
-        let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+        let normalized = lower_direct_ram_varnodes(self.unique_space, self.ram_space, ops);
+        let (remapped, reverse) = remap_unique_slots(self.unique_space, &normalized);
         let cost = cycle_cost.max(1);
         if self
             .engine
@@ -937,7 +1178,8 @@ impl JitSession {
         cycle_budget: i64,
     ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
         if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+            let normalized = lower_direct_ram_varnodes(self.unique_space, self.ram_space, ops);
+            let (remapped, reverse) = remap_unique_slots(self.unique_space, &normalized);
             let cost = remapped.len().max(1) as i32;
             self.engine
                 .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
@@ -1435,5 +1677,88 @@ mod tests {
         assert_eq!(cycles, 2);
         assert_eq!(state.read_space_u64(reg_sp, 0, 8).unwrap(), 42);
         assert!(!session.fallback_pcs.contains(&0x1000));
+    }
+
+    #[test]
+    fn direct_ram_varnodes_lower_to_load_and_store_and_run_natively() {
+        if !JitEngine::is_supported_host() {
+            return;
+        }
+        let mut state = MachineState::new();
+        let reg_sp = state.register_space();
+        let ram_sp = state.ram_space();
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 8192).unwrap();
+        bus.write_phys_u64(0x1000, 0x0F0F_00FF);
+        bus.write_phys_u64(0x1008, 100);
+        state
+            .write_space(reg_sp, 0, &0xFFFF_00F0u64.to_le_bytes())
+            .unwrap();
+
+        let ram_vn = |off: u64, size: u32| Varnode {
+            space_id: ram_sp,
+            offset: off,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let reg_vn = |off: u64, size: u32| Varnode {
+            space_id: reg_sp,
+            offset: off,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+
+        // Simulates SLEIGH RIP-relative:
+        //   r0 = r0 & [0x1000]
+        //   [0x1008] = [0x1008] + 23
+        //   r1 = [0x1008]
+        //   branch 0x2000 (code label must NOT be rewritten!)
+        let ops = vec![
+            PcodeOp {
+                opcode: PcodeOpcode::IntAnd,
+                inputs: vec![reg_vn(0, 8), ram_vn(0x1000, 8)],
+                output: Some(reg_vn(0, 8)),
+                address: 0x100,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::IntAdd,
+                inputs: vec![ram_vn(0x1008, 8), Varnode::constant(23, 8)],
+                output: Some(ram_vn(0x1008, 8)),
+                address: 0x107,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Copy,
+                inputs: vec![ram_vn(0x1008, 8)],
+                output: Some(reg_vn(8, 8)),
+                address: 0x10F,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Branch,
+                inputs: vec![ram_vn(0x2000, 8)],
+                output: None,
+                address: 0x116,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+        ];
+
+        let mut session = JitSession::from_machine_state(&state, 128 * 1024, 1).unwrap();
+        let (reason, next_pc, _, _) = session
+            .execute_block_with_bus_and_cost(&mut state, &mut bus, 0x100, &ops, 0x120, 4, 64)
+            .unwrap();
+        assert_eq!(reason, JitExitReason::Branch);
+        assert_eq!(next_pc, 0x2000);
+        assert_eq!(state.read_space_u64(reg_sp, 0, 8).unwrap(), 0x0F0F_00F0);
+        assert_eq!(state.read_space_u64(reg_sp, 8, 8).unwrap(), 123);
+        assert_eq!(bus.read_phys_u64(0x1008), 123);
+        assert!(session.engine.has_block(0x100));
     }
 }
