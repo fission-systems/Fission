@@ -1074,8 +1074,9 @@ fn aarch64_fmadd_and_fmsub_fpprocessnans3_do_not_collapse_to_default_nan() {
         )
         .unwrap_or_else(|e| panic!("{name} should render: {e}"));
         eprintln!("{name}:\n{code}");
+        let combined = if negate_mul { " - " } else { " + " };
         assert!(
-            code.contains('*') && code.contains('+'),
+            code.contains('*') && code.contains(combined),
             "expected {name} arithmetic expression preserved, got:\n{code}"
         );
         assert!(
@@ -1183,6 +1184,99 @@ fn split_relative_branch_leaving_instruction_lands_on_next_instruction_in_same_b
             split.blocks
         );
     }
+}
+
+/// An instruction in a delay slot is lifted between the two halves of the transfer it
+/// follows (SuperH `rts` with `fneg fr0` in its slot: load the target, negate, return).
+/// Its end label is the second half, which has the transfer's address; that address also
+/// names the first half, where the branch would run the instruction again.
+#[test]
+fn split_relative_branch_in_a_delay_slot_lands_on_the_transfer() {
+    const RTS: u64 = 0x1002;
+    const SLOT: u64 = 0x1004;
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                // An instruction before it with the same shape, so that a block starts at
+                // the first half of the transfer.
+                split_test_op(
+                    0,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    vec![cst(3, 4), reg(0x206, 1)],
+                ),
+                split_test_op(1, 0x1000, PcodeOpcode::Copy, vec![cst(1, 8)]),
+                split_test_op(2, 0x1000, PcodeOpcode::Branch, vec![cst(2, 4)]),
+                split_test_op(3, 0x1000, PcodeOpcode::Copy, vec![cst(2, 8)]),
+                split_test_op(4, RTS, PcodeOpcode::Copy, vec![reg(0x10, 8)]),
+                split_test_op(
+                    5,
+                    SLOT,
+                    PcodeOpcode::CBranch,
+                    vec![cst(3, 4), reg(0x206, 1)],
+                ),
+                split_test_op(6, SLOT, PcodeOpcode::Copy, vec![cst(1, 8)]),
+                split_test_op(7, SLOT, PcodeOpcode::Branch, vec![cst(2, 4)]),
+                split_test_op(8, SLOT, PcodeOpcode::Copy, vec![cst(2, 8)]),
+                split_test_op(9, RTS, PcodeOpcode::Return, vec![cst(0, 8)]),
+            ],
+        }],
+    };
+    let split = crate::midend::cfg::split_complex_instruction_local_cfg(&func)
+        .expect("two arms in one instruction must split");
+    assert_eq!(
+        split_branch_targets(&split),
+        vec![(0, Some(3)), (2, Some(4)), (5, Some(8)), (7, Some(9))],
+        "{:#?}",
+        split.blocks
+    );
+}
+
+/// An instruction with two arms and an early `goto inst_next` (Cortex-M `msr primask`, which does
+/// nothing when unprivileged): the early exit ends a block too, or the arms run after it.
+#[test]
+fn split_ends_a_block_at_a_jump_to_the_next_instruction() {
+    const A: u64 = 0x8000;
+    const B: u64 = 0x8004;
+    let next = Varnode {
+        // Legacy numbering: space 0 is an address, not temporary space 3.
+        space_id: 0,
+        offset: B,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ops = vec![
+        split_test_op(0, A, PcodeOpcode::CBranch, vec![next, reg(0x206, 1)]),
+        split_test_op(1, A, PcodeOpcode::CBranch, vec![cst(3, 4), reg(0x207, 1)]),
+        split_test_op(2, A, PcodeOpcode::Copy, vec![cst(1, 8)]),
+        split_test_op(3, A, PcodeOpcode::Branch, vec![cst(2, 4)]),
+        split_test_op(4, A, PcodeOpcode::Copy, vec![cst(2, 8)]),
+        split_test_op(5, B, PcodeOpcode::Copy, vec![cst(3, 8)]),
+        split_test_op(6, B, PcodeOpcode::Return, vec![cst(0, 8)]),
+    ];
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: A,
+            successors: vec![],
+            ops,
+        }],
+    };
+
+    let split = crate::midend::cfg::split_complex_instruction_local_cfg(&func)
+        .expect("an unconditional forward branch must split");
+    assert_eq!(
+        split_branch_targets(&split),
+        vec![(0, Some(5)), (1, Some(4)), (3, Some(5))],
+        "{:#?}",
+        split.blocks
+    );
+    let starts: Vec<u32> = split.blocks.iter().map(|b| b.ops[0].seq_num).collect();
+    assert_eq!(starts, vec![0, 1, 2, 4, 5]);
 }
 
 /// When the label lies past the end of the block, the target is the op with that seq,

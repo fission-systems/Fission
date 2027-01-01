@@ -1,5 +1,6 @@
 use crate::core::Emulator;
 use crate::pcode::state::MachineState;
+use crate::softfloat::{Format, remainder};
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
 
@@ -238,6 +239,8 @@ pub enum ProcessorUserop {
     ExclusiveAccessMark,
     /// The `stxr`/`strex` side: did the monitor survive?
     ExclusiveMonitorPass,
+    StoreExclusivePass,
+    ClearExclusive,
     /// The status the exclusive store reports.
     ExclusiveMonitorStatus,
     /// Ordering against observers that do not exist here.
@@ -309,6 +312,8 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         "rdtsc" => Rdtsc,
         "DC_ZVA" => DataCacheZero,
         "DC_CVAU" | "DC_CIVAC" | "DC_CVAC" | "DC_CVAP" | "IC_IVAU" => CacheInvalidateLine,
+        // SuperH `icbi`.
+        "InvalidateCacheBlock" => CacheInvalidateLine,
         "IC_IALLU" | "IC_IALLUIS" => CacheInvalidateAll,
         "coproc_movefrom_User_RW_Thread_and_Process_ID"
         | "coproc_movefrom_User_R_Thread_and_Process_ID"
@@ -318,7 +323,9 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         | "coproc_moveto_Privileged_only_Thread_and_Process_ID" => WriteThreadPointer,
 
         "ExclusiveAccess" => ExclusiveAccessMark,
-        "ExclusiveMonitorPass" | "hasExclusiveAccess" => ExclusiveMonitorPass,
+        "ExclusiveMonitorPass" => ExclusiveMonitorPass,
+        "hasExclusiveAccess" => StoreExclusivePass,
+        "ClearExclusiveLocal" => ClearExclusive,
         "ExclusiveMonitorsStatus" => ExclusiveMonitorStatus,
 
         "DataMemoryBarrier"
@@ -330,7 +337,13 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         | "LOCK"
         | "UNLOCK"
         | "XACQUIRE"
-        | "XRELEASE" => Barrier,
+        | "XRELEASE"
+        // SuperH `ocbi`/`ocbp`/`ocbwb`/`synco`: there is no data cache and no
+        // other observer.
+        | "CacheBlockInvalidate"
+        | "CacheBlockPurge"
+        | "CacheBlockWriteBack"
+        | "SynchronizeDataOperation" => Barrier,
 
         "HintPreloadData"
         | "HintPreloadDataForWrite"
@@ -347,7 +360,8 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
         "getMainStackPointerLimit" => GetMainStackLimit,
         "setMainStackPointerLimit" => SetMainStackLimit,
         "getProcessStackPointerLimit" => GetProcessStackLimit,
-        "setProcessStackPointerLimit" => SetProcessStackLimit,
+        // The second name is the one the ARMv8-M spec declares.
+        "setProcessStackPointerLimit" | "setProcStackPointerLimit" => SetProcessStackLimit,
         "getBasePriority" => GetBasePriority,
         "setBasePriority" => SetBasePriority,
         "enableIRQinterrupts" => EnableIrq,
@@ -377,18 +391,149 @@ pub fn classify_processor_userop(name: &str) -> Option<ProcessorUserop> {
 /// stays unanswered (an error under `UnansweredUseropPolicy::Fail`) until its
 /// own semantics are modeled.
 ///
+/// - HuC6280 `setClockLow`/`setClockHigh`/`st0`-`st2`: no machine state the
+///   program can observe here.
 /// - EVM `stop`: `STOP` lifts to `stop(); return [0:4];`. The userop is a
 ///   marker with no operands and no output; the termination is the `return`
 ///   that follows it, so there is nothing for the userop itself to do.
+/// - JVM and Dalvik `fremOp`/`dremOp`: `frem`/`drem` and `rem-float`/
+///   `rem-double`, the remainder of the truncating quotient with the sign of
+///   the dividend (JVMS 6.5 frem; JLS 15.17.3), which is C's `fmod`. A NaN
+///   result is Java's canonical one.
+/// - Memory ordering, prefetch and cache maintenance compiled code uses
+///   ([`orders_or_hints`]).
+/// - FT32 `bit_insert` and `flip` compute a value ([`ft32_bit_insert`],
+///   [`ft32_flip`]). They stay user operations because the p-code of a `flip`
+///   is five mask-and-shift steps that nothing reads back as one operation.
 fn answer_architecture_scoped_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -> bool {
     if emu.arch.name.starts_with("21264:") && answer_alpha_userop(emu, name, inputs) {
         return true;
+    }
+    if orders_or_hints(emu.arch.name, name) {
+        emu.callother_result = 0;
+        return true;
+    }
+    if emu.arch.name.starts_with("ft32:") {
+        if let ("bit_insert" | "flip", &[value, operand]) = (name, inputs) {
+            let answer = if name == "flip" {
+                ft32_flip
+            } else {
+                ft32_bit_insert
+            };
+            emu.callother_result = u64::from(answer(value as u32, operand as u32));
+            return true;
+        }
     }
     if name == "stop" && emu.arch.name.starts_with("EVM:") {
         emu.callother_result = 0;
         return true;
     }
+    // CSL/CSH change only the clock speed, which is not modelled. ST0/1/2 write
+    // the video display controller, a device the emulator does not have.
+    if emu.arch.name.starts_with("HuC6280:")
+        && matches!(name, "setClockLow" | "setClockHigh" | "st0" | "st1" | "st2")
+    {
+        emu.callother_result = 0;
+        return true;
+    }
+    if (emu.arch.name.starts_with("JVM:") || emu.arch.name.starts_with("Dalvik:"))
+        && let [dividend, divisor, ..] = *inputs
+    {
+        match name {
+            "fremOp" => {
+                let rest = remainder(Format::Single, dividend.into(), divisor.into());
+                emu.callother_result = rest.map_or(0x7fc0_0000, |bits| bits as u64);
+                return true;
+            }
+            "dremOp" => {
+                let rest = remainder(Format::Double, dividend.into(), divisor.into());
+                emu.callother_result = rest.map_or(0x7ff8_0000_0000_0000, |bits| bits as u64);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    if emu.arch.name.starts_with("SM83:") {
+        match name {
+            // A load or store that may reach a switchable RAM bank. Memory
+            // here is flat, so the value passes through (the identity its
+            // specification documents).
+            "bank_ram" => {
+                emu.callother_result = inputs.first().copied().unwrap_or(0);
+                return true;
+            }
+            // A cartridge mapper register. An image that fits the 32 KiB ROM
+            // window has no other bank to switch in, so the write has no
+            // effect; a larger one needs a mapper model and stays unanswered.
+            "mbc_write"
+                if emu
+                    .binary
+                    .sections
+                    .iter()
+                    .all(|s| s.virtual_address + s.virtual_size <= 0x8000) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
     false
+}
+
+/// Whether `name` is, on the language `arch`, an operation that orders memory
+/// accesses, hints at them, or writes back or drops a cache line. One processor
+/// running in program order has nothing to order, there is no cache to see, and
+/// a write to code drops its translation by itself.
+fn orders_or_hints(arch: &str, name: &str) -> bool {
+    match arch.split(':').next() {
+        Some("x86") => matches!(name, "clflush" | "clflushopt" | "clwb"),
+        Some("AARCH64") => matches!(name, "Hint_Prefetch" | "Yield"),
+        Some("MIPS") => matches!(name, "SYNC" | "synch" | "prefetch"),
+        Some("PowerPC") => matches!(
+            name,
+            "sync"
+                | "instructionSynchronize"
+                | "enforceInOrderExecutionIO"
+                | "dataCacheBlockTouch"
+                | "dataCacheBlockTouchForStore"
+                | "dataCacheBlockStore"
+                | "dataCacheBlockFlush"
+                | "instructionCacheBlockInvalidate"
+        ),
+        Some("RISCV") => matches!(name, "fence" | "fence.i"),
+        _ => false,
+    }
+}
+
+/// FT32 `bins`: the bits of `operand` above bit 9 go into `value` at the
+/// position in bits 0-4, at the width in bits 5-8 (0 means 16).
+fn ft32_bit_insert(value: u32, operand: u32) -> u32 {
+    let width = match (operand >> 5) & 0xf {
+        0 => 16,
+        width => width,
+    };
+    let position = operand & 0x1f;
+    let mask = ((1 << width) - 1) << position;
+    (value & !mask) | (((operand >> 10) << position) & mask)
+}
+
+/// FT32 `flip`: bit `n` of `operand` swaps the adjacent groups of `2^n` bits
+/// of `value`, so 31 reverses the bits and 24 the bytes.
+fn ft32_flip(value: u32, operand: u32) -> u32 {
+    const LOW_GROUPS: [u32; 5] = [
+        0x5555_5555,
+        0x3333_3333,
+        0x0f0f_0f0f,
+        0x00ff_00ff,
+        0x0000_ffff,
+    ];
+    let mut flipped = value;
+    for (n, low) in LOW_GROUPS.into_iter().enumerate() {
+        if operand & (1 << n) != 0 {
+            flipped = ((flipped & low) << (1 << n)) | ((flipped >> (1 << n)) & low);
+        }
+    }
+    flipped
 }
 
 /// The Alpha userops (`alpha.sinc`), per the Alpha Architecture Handbook.
@@ -511,7 +656,14 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
         ReadThreadPointer => emu.callother_result = emu.fs_base,
         WriteThreadPointer => emu.fs_base = arg(0),
 
-        ExclusiveAccessMark => {}
+        // The monitor is the A32/T32 one. AArch64's userops above keep
+        // succeeding: its load-exclusives say nothing to open a monitor with.
+        ExclusiveAccessMark => emu.cortex_m.exclusive_open = true,
+        StoreExclusivePass => {
+            emu.callother_result = u64::from(emu.cortex_m.exclusive_open);
+            emu.cortex_m.exclusive_open = false;
+        }
+        ClearExclusive => emu.cortex_m.exclusive_open = false,
         ExclusiveMonitorPass => emu.callother_result = 1,
         ExclusiveMonitorStatus => emu.callother_result = 0,
 

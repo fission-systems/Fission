@@ -6,11 +6,11 @@
 //!
 //! Strictly bypassed whenever shadow/concolic mode or observers are active.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fission_jit::context::{MAX_JIT_REGS, MAX_JIT_UNIQUES};
 use fission_jit::{JitContext, JitEngine, JitEngineError, JitExitReason, JitIoBus};
-use fission_pcode_ir::ir::{PcodeOp, Varnode};
+use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 use crate::pcode::eval::Evaluator;
 use crate::pcode::state::MachineState;
@@ -49,6 +49,8 @@ pub struct PagedJitState<'a> {
 pub struct SystemBusJitIo<'a> {
     pub bus: &'a mut SystemBus,
     code_bounds: Option<(u64, u64)>,
+    code_pages: Option<&'a HashSet<u64>>,
+    pending_range: Option<(u64, u64)>,
     pub smc_detected: bool,
     pub paging: Option<PagedJitState<'a>>,
     pub undo_log: Option<&'a mut Vec<(u64, [u8; 8], u8)>>,
@@ -60,6 +62,8 @@ impl<'a> SystemBusJitIo<'a> {
         Self {
             bus,
             code_bounds: None,
+            code_pages: None,
+            pending_range: None,
             smc_detected: false,
             paging: None,
             undo_log: None,
@@ -71,6 +75,8 @@ impl<'a> SystemBusJitIo<'a> {
         Self {
             bus,
             code_bounds,
+            code_pages: None,
+            pending_range: None,
             smc_detected: false,
             paging: None,
             undo_log: None,
@@ -86,6 +92,8 @@ impl<'a> SystemBusJitIo<'a> {
         Self {
             bus,
             code_bounds,
+            code_pages: None,
+            pending_range: None,
             smc_detected: false,
             paging: None,
             undo_log: Some(undo_log),
@@ -101,6 +109,8 @@ impl<'a> SystemBusJitIo<'a> {
         Self {
             bus,
             code_bounds,
+            code_pages: None,
+            pending_range: None,
             smc_detected: false,
             paging: Some(paging),
             undo_log: None,
@@ -108,13 +118,61 @@ impl<'a> SystemBusJitIo<'a> {
         }
     }
 
+    /// Attach an exact 4 KiB code-page filter (plus an optional range for the
+    /// block being installed right now) so data writes inside a wide `[lo, hi)`
+    /// bounding box do not trigger false SMC flushes.
+    pub fn with_code_pages(
+        mut self,
+        pages: &'a HashSet<u64>,
+        pending_range: Option<(u64, u64)>,
+    ) -> Self {
+        self.code_pages = Some(pages);
+        self.pending_range = pending_range;
+        self
+    }
+
+    #[inline]
+    fn overlaps_code_page(
+        bounds: Option<(u64, u64)>,
+        pages: Option<&HashSet<u64>>,
+        pending: Option<(u64, u64)>,
+        phys_addr: u64,
+        size: u8,
+    ) -> bool {
+        if size == 0 {
+            return false;
+        }
+        let end = phys_addr.saturating_add(u64::from(size));
+        if let Some((plo, phi)) = pending
+            && phys_addr < phi
+            && end > plo
+        {
+            return true;
+        }
+        let Some((lo, hi)) = bounds else {
+            return false;
+        };
+        if phys_addr >= hi || end <= lo {
+            return false;
+        }
+        let Some(page_set) = pages else {
+            return true;
+        };
+        let first_page = phys_addr >> 12;
+        let last_page = end.saturating_sub(1) >> 12;
+        (first_page..=last_page).any(|p| page_set.contains(&p))
+    }
+
     #[inline]
     fn check_smc(&mut self, phys_addr: u64, size: u8) {
-        if let Some((lo, hi)) = self.code_bounds {
-            let end = phys_addr.saturating_add(u64::from(size));
-            if phys_addr < hi && end > lo {
-                self.smc_detected = true;
-            }
+        if Self::overlaps_code_page(
+            self.code_bounds,
+            self.code_pages,
+            self.pending_range,
+            phys_addr,
+            size,
+        ) {
+            self.smc_detected = true;
         }
     }
 }
@@ -237,12 +295,11 @@ impl JitIoBus for SystemBusJitIo<'_> {
         let bytes = value.to_le_bytes();
         let mut smc = false;
         let bounds = self.code_bounds;
+        let pages = self.code_pages;
+        let pending = self.pending_range;
         for &(pa, chunk, src_off) in &plan[..plan_len] {
-            if let Some((lo, hi)) = bounds {
-                let end = pa.saturating_add(u64::from(chunk));
-                if pa < hi && end > lo {
-                    smc = true;
-                }
+            if Self::overlaps_code_page(bounds, pages, pending, pa, chunk) {
+                smc = true;
             }
             if self.bus.is_ram_range(pa, u64::from(chunk)) {
                 let mut old = [0u8; 8];
@@ -264,6 +321,243 @@ impl JitIoBus for SystemBusJitIo<'_> {
             self.smc_detected = true;
         }
     }
+}
+
+#[inline]
+fn is_direct_ram_vn(vn: &Varnode, ram_space: u64) -> bool {
+    !vn.is_constant && vn.space_id == ram_space && matches!(vn.size, 1 | 2 | 4 | 8)
+}
+
+#[inline]
+fn is_code_target_operand(opcode: PcodeOpcode, idx: usize) -> bool {
+    idx == 0
+        && matches!(
+            opcode,
+            PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Call
+        )
+}
+
+#[inline]
+fn note_varnode_for_direct_ram(
+    vn: &Varnode,
+    is_target: bool,
+    unique_space: u64,
+    ram_space: u64,
+    max_unique_end: &mut u64,
+    needs_rewrite: &mut bool,
+) {
+    if !vn.is_constant && vn.space_id == unique_space {
+        *max_unique_end = (*max_unique_end).max(vn.offset.saturating_add(u64::from(vn.size)));
+    }
+    *needs_rewrite |= !is_target && is_direct_ram_vn(vn, ram_space);
+}
+
+fn scan_direct_ram_base_temp(unique_space: u64, ram_space: u64, ops: &[PcodeOp]) -> Option<u64> {
+    let mut needs_rewrite = false;
+    let mut max_unique_end = 0u64;
+    for op in ops {
+        for (i, inp) in op.inputs.iter().enumerate() {
+            note_varnode_for_direct_ram(
+                inp,
+                is_code_target_operand(op.opcode, i),
+                unique_space,
+                ram_space,
+                &mut max_unique_end,
+                &mut needs_rewrite,
+            );
+        }
+        if let Some(out) = op.output.as_ref() {
+            note_varnode_for_direct_ram(
+                out,
+                false,
+                unique_space,
+                ram_space,
+                &mut max_unique_end,
+                &mut needs_rewrite,
+            );
+        }
+    }
+    needs_rewrite.then(|| (max_unique_end.saturating_add(7)) & !7u64)
+}
+
+fn try_lower_direct_ram_copy(op: &PcodeOp, ram_space: u64, ram_const: &Varnode) -> Option<PcodeOp> {
+    if op.opcode != PcodeOpcode::Copy {
+        return None;
+    }
+    let (out, inp) = (op.output.as_ref()?, op.inputs.first()?);
+    let inp_ram = is_direct_ram_vn(inp, ram_space);
+    let out_ram = is_direct_ram_vn(out, ram_space);
+    if inp_ram && !out_ram {
+        return Some(PcodeOp {
+            opcode: PcodeOpcode::Load,
+            inputs: vec![ram_const.clone(), Varnode::constant(inp.offset as i64, 8)],
+            output: Some(out.clone()),
+            address: op.address,
+            seq_num: op.seq_num,
+            asm_mnemonic: op.asm_mnemonic.clone(),
+        });
+    }
+    if !inp_ram && out_ram {
+        return Some(PcodeOp {
+            opcode: PcodeOpcode::Store,
+            inputs: vec![
+                ram_const.clone(),
+                Varnode::constant(out.offset as i64, 8),
+                inp.clone(),
+            ],
+            output: None,
+            address: op.address,
+            seq_num: op.seq_num,
+            asm_mnemonic: op.asm_mnemonic.clone(),
+        });
+    }
+    None
+}
+
+fn alloc_temp_unique(unique_space: u64, cursor: &mut u64, size: u32) -> Varnode {
+    let off = *cursor;
+    *cursor = cursor.saturating_add(8);
+    Varnode {
+        space_id: unique_space,
+        offset: off,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_direct_ram_input(
+    op: &PcodeOp,
+    idx: usize,
+    inp: &Varnode,
+    unique_space: u64,
+    ram_space: u64,
+    ram_const: &Varnode,
+    cursor: &mut u64,
+    out_ops: &mut Vec<PcodeOp>,
+) -> Varnode {
+    if is_code_target_operand(op.opcode, idx) || !is_direct_ram_vn(inp, ram_space) {
+        return inp.clone();
+    }
+    let tmp = alloc_temp_unique(unique_space, cursor, inp.size);
+    out_ops.push(PcodeOp {
+        opcode: PcodeOpcode::Load,
+        inputs: vec![ram_const.clone(), Varnode::constant(inp.offset as i64, 8)],
+        output: Some(tmp.clone()),
+        address: op.address,
+        seq_num: op.seq_num,
+        asm_mnemonic: None,
+    });
+    tmp
+}
+
+fn rewrite_direct_ram_output(
+    op: &PcodeOp,
+    unique_space: u64,
+    ram_space: u64,
+    ram_const: &Varnode,
+    cursor: &mut u64,
+) -> (Option<Varnode>, Option<PcodeOp>) {
+    let Some(out) = op.output.as_ref() else {
+        return (None, None);
+    };
+    if !is_direct_ram_vn(out, ram_space) {
+        return (Some(out.clone()), None);
+    }
+    let tmp = alloc_temp_unique(unique_space, cursor, out.size);
+    let st = PcodeOp {
+        opcode: PcodeOpcode::Store,
+        inputs: vec![
+            ram_const.clone(),
+            Varnode::constant(out.offset as i64, 8),
+            tmp.clone(),
+        ],
+        output: None,
+        address: op.address,
+        seq_num: op.seq_num,
+        asm_mnemonic: None,
+    };
+    (Some(tmp), Some(st))
+}
+
+fn lower_direct_ram_op(
+    op: &PcodeOp,
+    unique_space: u64,
+    ram_space: u64,
+    ram_const: &Varnode,
+    base_temp: u64,
+    out_ops: &mut Vec<PcodeOp>,
+) {
+    if let Some(fast) = try_lower_direct_ram_copy(op, ram_space, ram_const) {
+        out_ops.push(fast);
+        return;
+    }
+
+    // Synthetic temps are dead once this single PcodeOp completes, so reuse
+    // the same 1..=4 slots per op and stay well inside MAX_JIT_UNIQUES.
+    let mut cursor = base_temp;
+    let new_inputs = op
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(i, inp)| {
+            rewrite_direct_ram_input(
+                op,
+                i,
+                inp,
+                unique_space,
+                ram_space,
+                ram_const,
+                &mut cursor,
+                out_ops,
+            )
+        })
+        .collect();
+    let (new_output, trailing_store) =
+        rewrite_direct_ram_output(op, unique_space, ram_space, ram_const, &mut cursor);
+
+    out_ops.push(PcodeOp {
+        opcode: op.opcode,
+        inputs: new_inputs,
+        output: new_output,
+        address: op.address,
+        seq_num: op.seq_num,
+        asm_mnemonic: op.asm_mnemonic.clone(),
+    });
+    if let Some(st) = trailing_store {
+        out_ops.push(st);
+    }
+}
+
+/// Rewrite direct `ram_space` operand varnodes (e.g. SLEIGH RIP-relative and
+/// absolute memory operands like `mov rax, [rip+disp]` or `and rax, [addr]`)
+/// into explicit `Load`/`Store` ops using compacted `unique` temporaries so
+/// both `fission-jit` backends lower them through SoftTLB / MMIO / `#PF` paths.
+///
+/// Code-target operands (`inputs[0]` of `Branch`/`CBranch`/`Call`) and widths
+/// outside `1 | 2 | 4 | 8` are left untouched.
+pub fn lower_direct_ram_varnodes(
+    unique_space: u64,
+    ram_space: u64,
+    ops: &[PcodeOp],
+) -> Vec<PcodeOp> {
+    let Some(base_temp) = scan_direct_ram_base_temp(unique_space, ram_space, ops) else {
+        return ops.to_vec();
+    };
+    let ram_const = Varnode::constant(ram_space as i64, 8);
+    let mut out_ops = Vec::with_capacity(ops.len() + 8);
+    for op in ops {
+        lower_direct_ram_op(
+            op,
+            unique_space,
+            ram_space,
+            &ram_const,
+            base_temp,
+            &mut out_ops,
+        );
+    }
+    out_ops
 }
 
 /// Compact sparse SLEIGH `unique` offsets (e.g. `0x10800`) into `0, 8, 16, ...`
@@ -319,13 +613,18 @@ pub struct JitSession {
     hit_counts: HashMap<u64, u32>,
     reg_space: u64,
     unique_space: u64,
+    ram_space: u64,
     unique_maps: HashMap<u64, Vec<u64>>,
     /// Cached `(fallthrough_pc, insn_count)` per compiled TB so hot loops skip SLEIGH re-lifting.
     tb_meta: HashMap<u64, (u64, u64)>,
     /// Bounding guest physical/virtual range `[lo, hi)` of installed TBs for O(1) SMC checks.
     code_bounds: Option<(u64, u64)>,
+    /// Exact 4 KiB pages covered by `code_bounds` (eliminates false flushes on data writes).
+    code_pages: HashSet<u64>,
     /// Bounding guest physical range `[lo, hi)` of installed paged TBs (catches aliased SMC).
     phys_code_bounds: Option<(u64, u64)>,
+    /// Exact 4 KiB physical pages covered by `phys_code_bounds`.
+    phys_code_pages: HashSet<u64>,
     /// Reusable per-burst undo buffer for rolling back RAM writes on a mid-TB `#PF`.
     undo_log: Vec<(u64, [u8; 8], u8)>,
     /// Entry PCs known to hit JIT `Fallback` (skipped until `flush_all()`).
@@ -356,10 +655,13 @@ impl JitSession {
             hit_counts: HashMap::new(),
             reg_space,
             unique_space,
+            ram_space,
             unique_maps: HashMap::new(),
             tb_meta: HashMap::new(),
             code_bounds: None,
+            code_pages: HashSet::new(),
             phys_code_bounds: None,
+            phys_code_pages: HashSet::new(),
             undo_log: Vec::new(),
             fallback_pcs: std::collections::HashSet::new(),
             fallback_exits: 0,
@@ -431,7 +733,8 @@ impl JitSession {
         cycle_budget: i64,
     ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
         if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+            let normalized = lower_direct_ram_varnodes(self.unique_space, self.ram_space, ops);
+            let (remapped, reverse) = remap_unique_slots(self.unique_space, &normalized);
             let cost = cycle_cost.max(1);
             self.engine
                 .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
@@ -541,6 +844,16 @@ impl JitSession {
         Ok(next_pc)
     }
 
+    fn insert_pages(pages: &mut HashSet<u64>, lo: u64, hi: u64) {
+        if hi > lo {
+            let first = lo >> 12;
+            let last = hi.saturating_sub(1) >> 12;
+            for p in first..=last {
+                pages.insert(p);
+            }
+        }
+    }
+
     /// Record `(fallthrough_pc, insn_count)` for an installed translation block.
     pub fn record_tb_meta(&mut self, entry_pc: u64, fallthrough_pc: u64, insn_count: u64) {
         self.tb_meta.insert(entry_pc, (fallthrough_pc, insn_count));
@@ -549,6 +862,7 @@ impl JitSession {
                 Some((lo, hi)) => (lo.min(entry_pc), hi.max(fallthrough_pc)),
                 None => (entry_pc, fallthrough_pc),
             });
+            Self::insert_pages(&mut self.code_pages, entry_pc, fallthrough_pc);
         }
     }
 
@@ -559,6 +873,7 @@ impl JitSession {
                 Some((lo, hi)) => (lo.min(phys_lo), hi.max(phys_hi)),
                 None => (phys_lo, phys_hi),
             });
+            Self::insert_pages(&mut self.phys_code_pages, phys_lo, phys_hi);
         }
     }
 
@@ -602,7 +917,8 @@ impl JitSession {
             mmio_written: false,
             undo_log: &mut self.undo_log,
         };
-        let mut io = SystemBusJitIo::with_paging(bus, self.phys_code_bounds, paging);
+        let mut io = SystemBusJitIo::with_paging(bus, self.phys_code_bounds, paging)
+            .with_code_pages(&self.phys_code_pages, None);
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
@@ -632,7 +948,7 @@ impl JitSession {
                 self.undo_log.clear();
             }
             self.fallback_exits += 1;
-            self.fallback_pcs.insert(entry_pc);
+            self.fallback_pcs.insert(ctx.exit_pc);
             return Ok(PagedJitOutcome::Fallback);
         }
         self.undo_log.clear();
@@ -658,6 +974,42 @@ impl JitSession {
         })
     }
 
+    fn ensure_complete_block(
+        &mut self,
+        entry_pc: u64,
+        ops: &[PcodeOp],
+        fallthrough_pc: u64,
+        cycle_cost: i32,
+    ) -> Result<bool, JitEngineError> {
+        if self.engine.has_block(entry_pc) {
+            return Ok(true);
+        }
+        let normalized = lower_direct_ram_varnodes(self.unique_space, self.ram_space, ops);
+        let (remapped, reverse) = remap_unique_slots(self.unique_space, &normalized);
+        let cost = cycle_cost.max(1);
+        if self
+            .engine
+            .compile_and_install_complete(entry_pc, &remapped, fallthrough_pc, cost)?
+            .is_none()
+        {
+            self.fallback_exits += 1;
+            self.fallback_pcs.insert(entry_pc);
+            return Ok(false);
+        }
+        self.unique_maps.insert(entry_pc, reverse);
+        Ok(true)
+    }
+
+    fn handle_fallback_exit(&mut self, bus: &mut SystemBus, mmio_written: bool, exit_pc: u64) {
+        if !mmio_written {
+            Self::rollback_undo_log(bus, &mut self.undo_log);
+        } else {
+            self.undo_log.clear();
+        }
+        self.fallback_exits += 1;
+        self.fallback_pcs.insert(exit_pc);
+    }
+
     /// Compile and execute one TB against a **paged** (`CR0.PG=1`) guest via
     /// `X86Mmu` -> `SystemBus` with physical SMC detection and exact `#PF`
     /// RAM rollback.
@@ -676,22 +1028,13 @@ impl JitSession {
         cycle_cost: i32,
         cycle_budget: i64,
     ) -> Result<PagedJitOutcome, JitEngineError> {
-        if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
-            let cost = cycle_cost.max(1);
-            self.engine
-                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
-            self.unique_maps.insert(entry_pc, reverse);
+        if !self.ensure_complete_block(entry_pc, ops, fallthrough_pc, cycle_cost)? {
+            return Ok(PagedJitOutcome::Fallback);
         }
         let mut ctx = JitContext::new();
         ctx.remaining_cycles = cycle_budget;
         self.sync_regs_to_ctx(state, &mut ctx);
         self.undo_log.clear();
-        let bounds = match (self.phys_code_bounds, phys_range) {
-            (Some((lo, hi)), Some((plo, phi))) if phi > plo => Some((lo.min(plo), hi.max(phi))),
-            (None, Some((plo, phi))) if phi > plo => Some((plo, phi)),
-            (existing, _) => existing,
-        };
         let paging = PagedJitState {
             cpu,
             mmu,
@@ -700,7 +1043,11 @@ impl JitSession {
             mmio_written: false,
             undo_log: &mut self.undo_log,
         };
-        let mut io = SystemBusJitIo::with_paging(bus, bounds, paging);
+        let mut io = SystemBusJitIo::with_paging(bus, self.phys_code_bounds, paging)
+            .with_code_pages(
+                &self.phys_code_pages,
+                phys_range.filter(|&(lo, hi)| hi > lo),
+            );
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
@@ -726,13 +1073,7 @@ impl JitSession {
         if reason == JitExitReason::Fallback {
             // Never commit partial registers or RAM writes before single-step
             // interpreter replay — doing so double-executes the block prefix.
-            if !mmio_written {
-                Self::rollback_undo_log(bus, &mut self.undo_log);
-            } else {
-                self.undo_log.clear();
-            }
-            self.fallback_exits += 1;
-            self.fallback_pcs.insert(entry_pc);
+            self.handle_fallback_exit(bus, mmio_written, ctx.exit_pc);
             return Ok(PagedJitOutcome::Fallback);
         }
         self.undo_log.clear();
@@ -783,7 +1124,8 @@ impl JitSession {
         self.sync_regs_to_ctx(state, &mut ctx);
         self.undo_log.clear();
         let mut io =
-            SystemBusJitIo::with_code_bounds_and_undo(bus, self.code_bounds, &mut self.undo_log);
+            SystemBusJitIo::with_code_bounds_and_undo(bus, self.code_bounds, &mut self.undo_log)
+                .with_code_pages(&self.code_pages, None);
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
@@ -796,7 +1138,7 @@ impl JitSession {
                 self.undo_log.clear();
             }
             self.fallback_exits += 1;
-            self.fallback_pcs.insert(entry_pc);
+            self.fallback_pcs.insert(ctx.exit_pc);
             return Ok(None);
         }
         self.undo_log.clear();
@@ -832,23 +1174,17 @@ impl JitSession {
         cycle_cost: i32,
         cycle_budget: i64,
     ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
-        if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
-            let cost = cycle_cost.max(1);
-            self.engine
-                .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
-            self.unique_maps.insert(entry_pc, reverse);
+        if !self.ensure_complete_block(entry_pc, ops, fallthrough_pc, cycle_cost)? {
+            return Ok((JitExitReason::Fallback, entry_pc, 0, 0));
         }
         let mut ctx = JitContext::new();
         ctx.remaining_cycles = cycle_budget;
         self.sync_regs_to_ctx(state, &mut ctx);
-        let bounds = match (self.code_bounds, fallthrough_pc > entry_pc) {
-            (Some((lo, hi)), true) => Some((lo.min(entry_pc), hi.max(fallthrough_pc))),
-            (None, true) => Some((entry_pc, fallthrough_pc)),
-            (existing, false) => existing,
-        };
         self.undo_log.clear();
-        let mut io = SystemBusJitIo::with_code_bounds_and_undo(bus, bounds, &mut self.undo_log);
+        let pending = (fallthrough_pc > entry_pc).then_some((entry_pc, fallthrough_pc));
+        let mut io =
+            SystemBusJitIo::with_code_bounds_and_undo(bus, self.code_bounds, &mut self.undo_log)
+                .with_code_pages(&self.code_pages, pending);
         let reason = self
             .engine
             .run_block_with_ram_and_io(entry_pc, &mut ctx, &mut [], &mut io)?;
@@ -856,14 +1192,8 @@ impl JitSession {
         let mmio_written = io.mmio_written;
         if reason == JitExitReason::Fallback {
             // Never commit partial registers or RAM writes before interpreter replay.
-            if !mmio_written {
-                Self::rollback_undo_log(bus, &mut self.undo_log);
-            } else {
-                self.undo_log.clear();
-            }
-            self.fallback_exits += 1;
-            self.fallback_pcs.insert(entry_pc);
-            return Ok((reason, entry_pc, ctx.exit_op_index, 0));
+            self.handle_fallback_exit(bus, mmio_written, ctx.exit_pc);
+            return Ok((reason, ctx.exit_pc, ctx.exit_op_index, 0));
         }
         self.undo_log.clear();
         self.sync_ctx_to_regs(&ctx, state);
@@ -933,7 +1263,8 @@ impl JitSession {
         cycle_budget: i64,
     ) -> Result<(JitExitReason, u64, u32, u64), JitEngineError> {
         if !self.engine.has_block(entry_pc) {
-            let (remapped, reverse) = remap_unique_slots(self.unique_space, ops);
+            let normalized = lower_direct_ram_varnodes(self.unique_space, self.ram_space, ops);
+            let (remapped, reverse) = remap_unique_slots(self.unique_space, &normalized);
             let cost = remapped.len().max(1) as i32;
             self.engine
                 .compile_and_install(entry_pc, &remapped, fallthrough_pc, cost)?;
@@ -974,7 +1305,9 @@ impl JitSession {
         self.unique_maps.clear();
         self.tb_meta.clear();
         self.code_bounds = None;
+        self.code_pages.clear();
         self.phys_code_bounds = None;
+        self.phys_code_pages.clear();
         self.undo_log.clear();
         self.fallback_pcs.clear();
         self.engine.flush_all()?;
@@ -1355,5 +1688,220 @@ mod tests {
                 .unwrap(),
             src.regs[MAX_JIT_REGS - 1]
         );
+    }
+
+    #[test]
+    fn unsupported_target_block_does_not_poison_healthy_caller() {
+        if !JitEngine::is_supported_host() {
+            return;
+        }
+        let mut state = MachineState::new();
+        let reg_sp = state.register_space();
+        let ram_sp = state.ram_space();
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 4096).unwrap();
+        let mut session = JitSession::from_machine_state(&state, 128 * 1024, 1).unwrap();
+
+        let bad_target = vec![PcodeOp {
+            opcode: PcodeOpcode::Copy,
+            inputs: vec![Varnode {
+                space_id: reg_sp,
+                offset: 0,
+                size: 16,
+                is_constant: false,
+                constant_val: 0,
+            }],
+            output: Some(Varnode {
+                space_id: reg_sp,
+                offset: 16,
+                size: 16,
+                is_constant: false,
+                constant_val: 0,
+            }),
+            address: 0x2000,
+            seq_num: 0,
+            asm_mnemonic: None,
+        }];
+        let (bad_reason, _, _, _) = session
+            .execute_block_with_bus_and_cost(
+                &mut state,
+                &mut bus,
+                0x2000,
+                &bad_target,
+                0x2008,
+                1,
+                64,
+            )
+            .unwrap();
+        assert_eq!(bad_reason, JitExitReason::Fallback);
+        assert!(!session.engine.has_block(0x2000));
+        assert!(session.fallback_pcs.contains(&0x2000));
+
+        let caller = vec![
+            PcodeOp {
+                opcode: PcodeOpcode::IntAdd,
+                inputs: vec![
+                    Varnode {
+                        space_id: reg_sp,
+                        offset: 0,
+                        size: 8,
+                        is_constant: false,
+                        constant_val: 0,
+                    },
+                    Varnode::constant(5, 8),
+                ],
+                output: Some(Varnode {
+                    space_id: reg_sp,
+                    offset: 0,
+                    size: 8,
+                    is_constant: false,
+                    constant_val: 0,
+                }),
+                address: 0x1000,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Branch,
+                inputs: vec![Varnode {
+                    space_id: ram_sp,
+                    offset: 0x2000,
+                    size: 8,
+                    is_constant: false,
+                    constant_val: 0,
+                }],
+                output: None,
+                address: 0x1004,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+        ];
+        state.write_space(reg_sp, 0, &37u64.to_le_bytes()).unwrap();
+        let (reason, next_pc, _, cycles) = session
+            .execute_block_with_bus_and_cost(&mut state, &mut bus, 0x1000, &caller, 0x1008, 2, 64)
+            .unwrap();
+        assert_eq!(reason, JitExitReason::Branch);
+        assert_eq!(next_pc, 0x2000);
+        assert_eq!(cycles, 2);
+        assert_eq!(state.read_space_u64(reg_sp, 0, 8).unwrap(), 42);
+        assert!(!session.fallback_pcs.contains(&0x1000));
+    }
+
+    #[test]
+    fn direct_ram_varnodes_lower_to_load_and_store_and_run_natively() {
+        if !JitEngine::is_supported_host() {
+            return;
+        }
+        let mut state = MachineState::new();
+        let reg_sp = state.register_space();
+        let ram_sp = state.ram_space();
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 8192).unwrap();
+        bus.write_phys_u64(0x1000, 0x0F0F_00FF);
+        bus.write_phys_u64(0x1008, 100);
+        state
+            .write_space(reg_sp, 0, &0xFFFF_00F0u64.to_le_bytes())
+            .unwrap();
+
+        let ram_vn = |off: u64, size: u32| Varnode {
+            space_id: ram_sp,
+            offset: off,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let reg_vn = |off: u64, size: u32| Varnode {
+            space_id: reg_sp,
+            offset: off,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+
+        // Simulates SLEIGH RIP-relative:
+        //   r0 = r0 & [0x1000]
+        //   [0x1008] = [0x1008] + 23
+        //   r1 = [0x1008]
+        //   branch 0x2000 (code label must NOT be rewritten!)
+        let ops = vec![
+            PcodeOp {
+                opcode: PcodeOpcode::IntAnd,
+                inputs: vec![reg_vn(0, 8), ram_vn(0x1000, 8)],
+                output: Some(reg_vn(0, 8)),
+                address: 0x100,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::IntAdd,
+                inputs: vec![ram_vn(0x1008, 8), Varnode::constant(23, 8)],
+                output: Some(ram_vn(0x1008, 8)),
+                address: 0x107,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Copy,
+                inputs: vec![ram_vn(0x1008, 8)],
+                output: Some(reg_vn(8, 8)),
+                address: 0x10F,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Branch,
+                inputs: vec![ram_vn(0x2000, 8)],
+                output: None,
+                address: 0x116,
+                seq_num: 0,
+                asm_mnemonic: None,
+            },
+        ];
+
+        let mut session = JitSession::from_machine_state(&state, 128 * 1024, 1).unwrap();
+        let (reason, next_pc, _, _) = session
+            .execute_block_with_bus_and_cost(&mut state, &mut bus, 0x100, &ops, 0x120, 4, 64)
+            .unwrap();
+        assert_eq!(reason, JitExitReason::Branch);
+        assert_eq!(next_pc, 0x2000);
+        assert_eq!(state.read_space_u64(reg_sp, 0, 8).unwrap(), 0x0F0F_00F0);
+        assert_eq!(state.read_space_u64(reg_sp, 8, 8).unwrap(), 123);
+        assert_eq!(bus.read_phys_u64(0x1008), 123);
+        assert!(session.engine.has_block(0x100));
+    }
+
+    #[test]
+    fn code_page_smc_filter_ignores_data_writes_inside_wide_bounding_box() {
+        let mut bus = SystemBus::new();
+        bus.map_ram(0, 0x10_000).unwrap();
+        let mut pages = HashSet::new();
+        // Code lives on page 0x1 (0x1000..0x2000) and page 0x8 (0x8000..0x9000).
+        pages.insert(0x1);
+        pages.insert(0x8);
+        let mut undo_log = Vec::new();
+        let mut io = SystemBusJitIo::with_code_bounds_and_undo(
+            &mut bus,
+            Some((0x1000, 0x9000)),
+            &mut undo_log,
+        )
+        .with_code_pages(&pages, Some((0xA000, 0xA020)));
+
+        // Writing data on page 0x4 (inside [0x1000, 0x9000)) must NOT trigger SMC.
+        io.mmio_write(0x4000, 8, 0xDEAD_BEEF);
+        assert!(!io.smc_detected);
+
+        // Writing into a compiled code page MUST trigger SMC.
+        io.mmio_write(0x8010, 4, 0x9090_9090);
+        assert!(io.smc_detected);
+
+        // Writing into the pending (not-yet-recorded) block range MUST trigger SMC.
+        io.smc_detected = false;
+        io.mmio_write(0xA004, 1, 0xCC);
+        assert!(io.smc_detected);
+
+        // Cross-page write ending inside a compiled code page MUST trigger SMC.
+        io.smc_detected = false;
+        io.mmio_write(0x0FFE, 4, 0x1234_5678);
+        assert!(io.smc_detected);
     }
 }

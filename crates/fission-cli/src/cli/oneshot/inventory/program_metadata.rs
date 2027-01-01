@@ -31,6 +31,11 @@ pub(crate) fn emit_program_metadata(cli: &OneShotArgs, binary: &LoadedBinary) ->
         value["rejected_rows"] = serde_json::to_value(&outcome.rejected_rows)
             .context("serialize rejected program metadata rows")?;
     }
+    if cli.reconstruction {
+        let ledger = fission_static::analysis::reconstruction::reconstruction_ledger(binary)?;
+        value["reconstruction"] =
+            serde_json::to_value(ledger).context("serialize reconstruction evidence")?;
+    }
     let json = serde_json::to_string_pretty(&value)
         .context("serialize canonical program metadata snapshot")?;
     if let Some(path) = &cli.output {

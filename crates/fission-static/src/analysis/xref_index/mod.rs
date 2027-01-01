@@ -16,6 +16,7 @@ pub use model::{
     XrefSourceCategory, XrefSourceLayer, XrefTarget,
 };
 pub use pcode::push_pcode_layer;
+pub(super) use pcode::push_pcode_layer_with_coverage;
 mod jump_table;
 #[cfg(test)]
 mod shared_decode_tests;

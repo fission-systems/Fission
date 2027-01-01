@@ -57,8 +57,9 @@ use call_arity::{
 };
 use call_target_surface::{
     apply_api_surface_type_transitively, apply_binding_surface_renames, build_call_target_rewrites,
-    is_generic_binding_name, register_name_candidate, resolve_call_target_symbol,
-    resolve_call_target_symbol_with_wrapper, rewrite_call_targets_stmts,
+    is_generic_binding_name, is_of_another_float_width, register_name_candidate,
+    resolve_call_target_symbol, resolve_call_target_symbol_with_wrapper,
+    rewrite_call_targets_stmts,
 };
 use direct_callee_pointer::{
     apply_direct_callee_pointer_transitively, cast_direct_callee_pointer_arguments,
@@ -82,6 +83,17 @@ use fission_signatures::{
     pointer_surface_type_name_is_specific, printf_style_format_string_arg_index,
     scanf_style_format_string_arg_index, type_name_is_informative,
 };
+
+/// The variable an argument names, through casts.
+#[derive(Debug)]
+struct ArgVar {
+    name: String,
+    /// One of the casts converts it to a floating-point number.
+    converted: bool,
+}
+
+/// Receiver of the result, callee, and the variable each argument names.
+type CallSite = (Option<String>, String, Vec<Option<ArgVar>>);
 
 /// Attempt to tighten a binding's type using a new candidate.
 /// Follows the same monotone strengthening logic as `use_type_infer`:
@@ -245,8 +257,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
         pointer_bits,
     );
 
-    // Collect call sites: (receiver_name_opt, callee_name, arg_var_names)
-    let mut callsites: Vec<(Option<String>, String, Vec<Option<String>>)> = Vec::new();
+    let mut callsites: Vec<CallSite> = Vec::new();
     collect_callsites_stmts(&func.body, &mut callsites);
     changed |= apply_variadic_printf_format_string_arg_types(func, &callsites);
     changed |= apply_site_sensitive_translated_format_types(func);
@@ -283,7 +294,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
                     refined_here |= tightened;
                 }
                 for (i, arg_var_opt) in arg_vars.iter().enumerate() {
-                    let Some(arg_var) = arg_var_opt else {
+                    let Some(ArgVar { name: arg_var, .. }) = arg_var_opt else {
                         continue;
                     };
                     let Some(param_ty) = summary.prototype.param_lattices.get(i) else {
@@ -386,7 +397,11 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
 
         // Resolve each parameter type and update argument bindings.
         for (i, arg_var_opt) in arg_vars.iter().enumerate() {
-            let Some(arg_var) = arg_var_opt else {
+            let Some(ArgVar {
+                name: arg_var,
+                converted,
+            }) = arg_var_opt
+            else {
                 continue;
             };
             let Some(param) = sig.params.get(i) else {
@@ -465,7 +480,13 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
                     );
                 }
             }
-            if surface_informative {
+            // `x` of `__isnan(x)` or `f((long double)x)` is a number of its own
+            // width: the test takes any, and the cast converts it. A word that
+            // is passed as it is can be the first of a `double` on the stack.
+            let own_width = (*converted || callee == "__isnan")
+                && binding_type(&func.locals, &func.params, arg_var)
+                    .is_some_and(|ty| is_of_another_float_width(ty, &param.type_name));
+            if surface_informative && !own_width {
                 let surface_tightened = apply_api_surface_type_transitively(
                     func,
                     &copy_sources,
@@ -548,11 +569,18 @@ fn binding_by_name_mut<'a>(
 /// not become a pointer declaration on that local binding. Addressed globals
 /// remain available here for string-literal format inference; they do not
 /// resolve to local or parameter bindings during type propagation.
-fn arg_var_name(expr: &PreHirExpr) -> Option<String> {
+fn arg_var(expr: &PreHirExpr) -> Option<ArgVar> {
     match expr {
-        PreHirExpr::Var(name) | PreHirExpr::AddressOfGlobal(name) => Some(name.clone()),
+        PreHirExpr::Var(name) | PreHirExpr::AddressOfGlobal(name) => Some(ArgVar {
+            name: name.clone(),
+            converted: false,
+        }),
         PreHirExpr::AddressOfLocal(_) => None,
-        PreHirExpr::Cast { expr: inner, .. } => arg_var_name(inner),
+        PreHirExpr::Cast { ty, expr: inner } => {
+            let mut inner = arg_var(inner)?;
+            inner.converted |= matches!(ty, NirType::Float { .. });
+            Some(inner)
+        }
         _ => None,
     }
 }
@@ -1022,19 +1050,13 @@ fn apply_api_pointer_return_types_in_expr(
     }
 }
 
-fn collect_callsites_stmts(
-    stmts: &[PreHirStmt],
-    out: &mut Vec<(Option<String>, String, Vec<Option<String>>)>,
-) {
+fn collect_callsites_stmts(stmts: &[PreHirStmt], out: &mut Vec<CallSite>) {
     for stmt in stmts {
         collect_callsites_stmt(stmt, out);
     }
 }
 
-fn collect_callsites_stmt(
-    stmt: &PreHirStmt,
-    out: &mut Vec<(Option<String>, String, Vec<Option<String>>)>,
-) {
+fn collect_callsites_stmt(stmt: &PreHirStmt, out: &mut Vec<CallSite>) {
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
             if let PreHirExpr::Call { target, args, .. } = rhs {
@@ -1042,7 +1064,7 @@ fn collect_callsites_stmt(
                     PreHirLValue::Var(name) => Some(name.clone()),
                     _ => None,
                 };
-                let arg_vars = args.iter().map(arg_var_name).collect();
+                let arg_vars = args.iter().map(arg_var).collect();
                 out.push((recv, target.clone(), arg_vars));
             }
             // Also recurse in case call appears inside a more complex rhs.
@@ -1050,7 +1072,7 @@ fn collect_callsites_stmt(
         }
         PreHirStmt::Expr(expr, _) => {
             if let PreHirExpr::Call { target, args, .. } = expr {
-                let arg_vars = args.iter().map(arg_var_name).collect();
+                let arg_vars = args.iter().map(arg_var).collect();
                 out.push((None, target.clone(), arg_vars));
             }
         }
@@ -1104,13 +1126,10 @@ fn collect_callsites_stmt(
     }
 }
 
-fn collect_callsites_expr(
-    expr: &PreHirExpr,
-    out: &mut Vec<(Option<String>, String, Vec<Option<String>>)>,
-) {
+fn collect_callsites_expr(expr: &PreHirExpr, out: &mut Vec<CallSite>) {
     match expr {
         PreHirExpr::Call { target, args, .. } => {
-            let arg_vars = args.iter().map(arg_var_name).collect();
+            let arg_vars = args.iter().map(arg_var).collect();
             out.push((None, target.clone(), arg_vars));
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
@@ -1943,16 +1962,26 @@ mod tests {
 
     #[test]
     fn a_prototype_of_another_float_width_does_not_retype_its_argument() {
-        for (bits, declared, expected) in [
-            (32, "double", None),
-            (64, "double", Some("double")),
-            (32, "float", Some("float")),
-            (64, "float", None),
+        let float = |bits| NirType::Float { bits };
+        // Only the width of the storage is known.
+        let word = |bits| NirType::Int {
+            bits,
+            signed: false,
+        };
+        for (ty, declared, expected) in [
+            (float(32), "double", None),
+            (float(64), "double", Some("double")),
+            (float(32), "float", Some("float")),
+            (float(64), "float", None),
+            (float(64), "long double", None),
+            // The first word of a `double` on the stack.
+            (word(32), "double", Some("double")),
+            (word(64), "double", Some("double")),
         ] {
             let mut func = PreHirFunction {
                 params: vec![PreHirBinding {
                     name: "x".to_string(),
-                    ty: NirType::Float { bits },
+                    ty: ty.clone(),
                     surface_type_name: None,
                     origin: Some(NirBindingOrigin::ParamIndex(0)),
                     initializer: None,
@@ -1967,8 +1996,70 @@ mod tests {
                 "x",
                 declared,
             );
-            assert_eq!(changed, expected.is_some(), "{bits}-bit into {declared}");
+            assert_eq!(changed, expected.is_some(), "{ty:?} into {declared}");
             assert_eq!(func.params[0].surface_type_name.as_deref(), expected);
+        }
+    }
+
+    /// A formal of 32 bits: `atan(x)` passes the first word of a `double`,
+    /// and so does `atan((double)(long double)slot)` when `slot` is 8 bytes
+    /// that start with it. `__isnan(x)` and `atan((double)x)` read a 32-bit
+    /// number.
+    #[test]
+    fn a_word_is_a_double_where_it_is_passed_but_not_where_it_is_a_number() {
+        let int = |bits| NirType::Int {
+            bits,
+            signed: false,
+        };
+        let var = |name: &str| PreHirExpr::Var(name.to_string());
+        let converted = |name: &str| PreHirExpr::Cast {
+            ty: NirType::Float { bits: 64 },
+            expr: Box::new(PreHirExpr::Cast {
+                ty: NirType::Float { bits: 80 },
+                expr: Box::new(var(name)),
+            }),
+        };
+        let binding = |name: &str, bits, origin| PreHirBinding {
+            name: name.to_string(),
+            ty: int(bits),
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        };
+        for (callee, arg, expected) in [
+            ("atan", var("x"), Some("double")),
+            ("atan", converted("slot"), Some("double")),
+            ("atan", converted("x"), None),
+            ("__isnan", var("x"), None),
+            ("__isnan", converted("x"), None),
+        ] {
+            let mut func = PreHirFunction {
+                params: vec![binding("x", 32, NirBindingOrigin::ParamIndex(0))],
+                locals: vec![binding("slot", 64, NirBindingOrigin::StackOffset(-16))],
+                body: vec![
+                    PreHirStmt::Assign {
+                        lhs: PreHirLValue::Var("slot".to_string()),
+                        rhs: var("x"),
+                        origin: Default::default(),
+                    },
+                    PreHirStmt::Expr(
+                        PreHirExpr::Call {
+                            origin: None,
+                            target: callee.to_string(),
+                            args: vec![arg.clone()],
+                            ty: NirType::Unknown,
+                        },
+                        Default::default(),
+                    ),
+                ],
+                ..Default::default()
+            };
+            apply_callsite_type_prop_pass(&mut func);
+            assert_eq!(
+                func.params[0].surface_type_name.as_deref(),
+                expected,
+                "{callee}({arg:?})"
+            );
         }
     }
 

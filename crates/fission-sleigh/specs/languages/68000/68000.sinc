@@ -1,5 +1,6 @@
 # SLA specification for Motorola 68000 series
 
+# Fission: 68000 integer and FPU semantics
 define endian=big;
 define alignment=2;
 
@@ -16,6 +17,7 @@ define register offset=0x40 size=1   [ TF SVF IPL XF NF ZF VF CF ];	    # Condit
 define register offset=0x50 size=4   PC;			    # Program counter register
 
 define register offset=0xb0 size=4   [ FPCR FPSR FPIAR ];
+define register offset=0xc0 size=1   [ FPCC_N FPCC_Z FPCC_I FPCC_NAN FPCC_S ];	# FPSR condition codes
 define register offset=0xe0 size=8   [ CRP ];
 define register offset=0x100 size=4  [ ISP MSP VBR CACR CAAR AC0 AC1 USP TT0 TT1 ];
 define register offset=0x140 size=4  [ SFC DFC TC ITT0 ITT1 DTT0 DTT1 MMUSR URP SRP PCR CAC ];
@@ -64,10 +66,11 @@ define register offset=0x746 size=10  [ FP7 ];
 @endif
 
 # Floating-point condition code bits within FPSR
-@define N_FP				"FPSR[27,1]"
-@define Z_FP				"FPSR[26,1]"
-@define I_FP				"FPSR[25,1]"
-@define NAN_FP				"FPSR[24,1]"
+@define N_FP				"FPCC_N"
+@define Z_FP				"FPCC_Z"
+@define I_FP				"FPCC_I"
+@define NAN_FP				"FPCC_NAN"
+@define S_FP				"FPCC_S"
 
 define token instr (16)
   mode   = (3,5)
@@ -329,6 +332,7 @@ define context contextreg
   regsanw = (11,13)
   regsanb = (11,13)
   extGUARD = (14,14)        # guard for saving off modes before starting instructions
+  bfkind = (15,16)          # the kind of a bit field, once it is known (see bfbit)
 ;
 
 @ifdef CPU32
@@ -380,7 +384,6 @@ define pcodeop fetox;
 define pcodeop fetoxm1;
 define pcodeop fgetexp;
 define pcodeop fgetman;
-define pcodeop fint;
 define pcodeop flog10;
 define pcodeop flog2;
 define pcodeop flogn;
@@ -391,8 +394,6 @@ define pcodeop fscale;
 define pcodeop fsgldiv;
 define pcodeop ftentox;
 define pcodeop ftwotox;
-
-define pcodeop bcdAdjust;
 
 define pcodeop sin;
 define pcodeop cos;
@@ -433,26 +434,26 @@ extw: rela,PC,ea_index is pcmode=1 & PC; ea_index & d8 & fbit=0
 extw: fl_breg,ea_index             is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=0					{ local tmp = fl_breg+ea_index; export tmp; }
 extw: bd16,fl_breg,ea_index        is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=0; bd16			{ local tmp = fl_breg+ea_index+bd16; export tmp; }
 extw: bd32,fl_breg,ea_index        is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=0; bd32			{ local tmp = fl_breg+ea_index+bd32; export tmp; }
-  # Memory Indirect Postindexed Mode
-extw: [fl_breg],ea_index           is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=1				{ local tmp = *:4 fl_breg + ea_index; export tmp; }
-extw: [bd16,fl_breg],ea_index      is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=1; bd16			{ local tmp = *:4 (fl_breg+bd16) + ea_index; export tmp; }
-extw: [bd32,fl_breg],ea_index      is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=1; bd32			{ local tmp = *:4 (fl_breg+bd32) + ea_index; export tmp; }
-extw: [fl_breg],ea_index,od16      is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=2; od16			{ local tmp = *:4 fl_breg + ea_index + od16; export tmp; }
-extw: [bd16,fl_breg],ea_index,od16 is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=2; bd16; od16		{ local tmp = *:4 (fl_breg+bd16) + ea_index + od16; export tmp; }
-extw: [bd32,fl_breg],ea_index,od16 is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=2; bd32; od16		{ local tmp = *:4 (fl_breg+bd32) + ea_index + od16; export tmp; }
-extw: [fl_breg],ea_index,od32      is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=3; od32			{ local tmp = *:4 fl_breg + ea_index + od32; export tmp; }
-extw: [bd16,fl_breg],ea_index,od32 is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=3; bd16; od32		{ local tmp = *:4 (fl_breg+bd16) + ea_index + od32; export tmp; }
-extw: [bd32,fl_breg],ea_index,od32 is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=3; bd32; od32		{ local tmp = *:4 (fl_breg+bd32) + ea_index + od32; export tmp; }
   # Memory Indirect Preindexed Mode
-extw: [fl_breg,ea_index]           is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=5				{ local tmp = *:4 (fl_breg+ea_index); export tmp; }
-extw: [bd16,fl_breg,ea_index]      is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=5; bd16			{ local tmp = *:4 (fl_breg+ea_index+bd16); export tmp; }
-extw: [bd32,fl_breg,ea_index]      is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=5; bd32			{ local tmp = *:4 (fl_breg+ea_index+bd32); export tmp; }
-extw: [fl_breg,ea_index],od16      is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=6; od16			{ local tmp = *:4 (fl_breg+ea_index) + od16; export tmp; }
-extw: [bd16,fl_breg,ea_index],od16 is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=6; bd16; od16		{ local tmp = *:4 (fl_breg+ea_index+bd16) + od16; export tmp; }
-extw: [bd32,fl_breg,ea_index],od16 is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=6; bd32; od16		{ local tmp = *:4 (fl_breg+ea_index+bd32) + od16; export tmp; }
-extw: [fl_breg,ea_index],od32      is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=7; od32			{ local tmp = *:4 (fl_breg+ea_index) + od32; export tmp; }
-extw: [bd16,fl_breg,ea_index],od32 is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=7; bd16; od32		{ local tmp = *:4 (fl_breg+ea_index+bd16) + od32; export tmp; }
-extw: [bd32,fl_breg,ea_index],od32 is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=7; bd32; od32		{ local tmp = *:4 (fl_breg+ea_index+bd32) + od32; export tmp; }
+extw: [fl_breg],ea_index           is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=5				{ local tmp = *:4 fl_breg + ea_index; export tmp; }
+extw: [bd16,fl_breg],ea_index      is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=5; bd16			{ local tmp = *:4 (fl_breg+bd16) + ea_index; export tmp; }
+extw: [bd32,fl_breg],ea_index      is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=5; bd32			{ local tmp = *:4 (fl_breg+bd32) + ea_index; export tmp; }
+extw: [fl_breg],ea_index,od16      is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=6; od16			{ local tmp = *:4 fl_breg + ea_index + od16; export tmp; }
+extw: [bd16,fl_breg],ea_index,od16 is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=6; bd16; od16		{ local tmp = *:4 (fl_breg+bd16) + ea_index + od16; export tmp; }
+extw: [bd32,fl_breg],ea_index,od16 is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=6; bd32; od16		{ local tmp = *:4 (fl_breg+bd32) + ea_index + od16; export tmp; }
+extw: [fl_breg],ea_index,od32      is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=7; od32			{ local tmp = *:4 fl_breg + ea_index + od32; export tmp; }
+extw: [bd16,fl_breg],ea_index,od32 is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=7; bd16; od32		{ local tmp = *:4 (fl_breg+bd16) + ea_index + od32; export tmp; }
+extw: [bd32,fl_breg],ea_index,od32 is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=7; bd32; od32		{ local tmp = *:4 (fl_breg+bd32) + ea_index + od32; export tmp; }
+  # Memory Indirect Postindexed Mode
+extw: [fl_breg,ea_index]           is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=1				{ local tmp = *:4 (fl_breg+ea_index); export tmp; }
+extw: [bd16,fl_breg,ea_index]      is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=1; bd16			{ local tmp = *:4 (fl_breg+ea_index+bd16); export tmp; }
+extw: [bd32,fl_breg,ea_index]      is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=1; bd32			{ local tmp = *:4 (fl_breg+ea_index+bd32); export tmp; }
+extw: [fl_breg,ea_index],od16      is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=2; od16			{ local tmp = *:4 (fl_breg+ea_index) + od16; export tmp; }
+extw: [bd16,fl_breg,ea_index],od16 is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=2; bd16; od16		{ local tmp = *:4 (fl_breg+ea_index+bd16) + od16; export tmp; }
+extw: [bd32,fl_breg,ea_index],od16 is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=2; bd32; od16		{ local tmp = *:4 (fl_breg+ea_index+bd32) + od16; export tmp; }
+extw: [fl_breg,ea_index],od32      is ea_index & fl_breg & fbit=1 & bdsize=1 & IS=0 & iis=3; od32			{ local tmp = *:4 (fl_breg+ea_index) + od32; export tmp; }
+extw: [bd16,fl_breg,ea_index],od32 is ea_index & fl_breg & fbit=1 & bdsize=2 & IS=0 & iis=3; bd16; od32		{ local tmp = *:4 (fl_breg+ea_index+bd16) + od32; export tmp; }
+extw: [bd32,fl_breg,ea_index],od32 is ea_index & fl_breg & fbit=1 & bdsize=3 & IS=0 & iis=3; bd32; od32		{ local tmp = *:4 (fl_breg+ea_index+bd32) + od32; export tmp; }
   # Base displacement
 extw: fl_breg                      is fl_breg & fbit=1 & bdsize=1 & IS=1 & iis=0							{ export fl_breg; }
 extw: bd16,fl_breg                 is fl_breg & fbit=1 & bdsize=2 & IS=1 & iis=0; bd16						{ local tmp = fl_breg+bd16; export tmp; }
@@ -523,7 +524,7 @@ e2x: (regsan)+          is savmod2=3 & regsan           { movemptr = regsan; loc
 e2x: -(regsan)          is savmod2=4 & regsan           { movemptr = regsan; regsan = regsan - 12; export *:12 regsan; }
 e2x: (d16,regsan)       is savmod2=5 & regsan; d16      { local tmp  = regsan + d16; movemptr = tmp; export *:12 tmp; }
 e2x: (extw)             is savmod2=6; extw                      [ pcmode=0; eanum=1; ] { build extw; movemptr = extw; export *:12 extw; }
-e2x: (d16,PC)           is PC & savmod2=7 & regsan=2; d16       { tmp:4 = inst_start + 2 + d16; movemptr = tmp; export *:12 tmp; }
+e2x: (d16,PC)           is PC & savmod2=7 & regsan=2; d16       { tmp:4 = inst_next - 2 + d16; movemptr = tmp; export *:12 tmp; }
 e2x: (extw)             is savmod2=7 & regsan=3; extw   [ pcmode=1; ] { build extw; movemptr = extw; export *:12 extw; }
 e2x: (d16)".w"          is savmod2=7 & regsan=0; d16    { movemptr = d16; export *:12 d16; }
 e2x: (d32)".l"          is savmod2=7 & regsan=1; d32    { movemptr = d32; export *:12 d32; }
@@ -539,7 +540,7 @@ e2d: (regsan)+		is savmod2=3 & regsan		{ local tmp = regsan; regsan = regsan + 8
 e2d: -(regsan)		is savmod2=4 & regsan		{ regsan = regsan - 8; export *:8 regsan; }
 e2d: (d16,regsan)	is savmod2=5 & regsan; d16	{ local tmp  = regsan + d16; export *:8 tmp; }
 e2d: (extw)			is savmod2=6; extw			[ pcmode=0; eanum=1; ] { build extw; export *:8 extw; }
-e2d: (d16,PC)		is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_start + 2 + d16; export *:8 tmp; }
+e2d: (d16,PC)		is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_next - 2 + d16; export *:8 tmp; }
 e2d: (extw)			is savmod2=7 & regsan=3; extw	[ pcmode=1; ] { build extw; export *:8 extw; }
 e2d: (d16)".w"		is savmod2=7 & regsan=0; d16	{ export *:8 d16; }
 e2d: (d32)".l"		is savmod2=7 & regsan=1; d32	{ export *:8 d32; }
@@ -553,7 +554,7 @@ e2l: (regsan)+		is savmod2=3 & regsan		{ local tmp = regsan; regsan = regsan + 4
 e2l: -(regsan)		is savmod2=4 & regsan		{ regsan = regsan - 4; export *:4 regsan; }
 e2l: (d16,regsan)	is savmod2=5 & regsan; d16	{ local tmp  = regsan + d16; export *:4 tmp; }
 e2l: (extw)			is savmod2=6; extw			[ pcmode=0; eanum=1; ] { build extw; export *:4 extw; }
-e2l: (d16,PC)		is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_start + 2 + d16; export *:4 tmp; }
+e2l: (d16,PC)		is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_next - 2 + d16; export *:4 tmp; }
 e2l: (extw)			is savmod2=7 & regsan=3; extw	[ pcmode=1; ] { build extw; export *:4 extw; }
 e2l: (d16)".w"		is savmod2=7 & regsan=0; d16	{ export *:4 d16; }
 e2l: (d32)".l"		is savmod2=7 & regsan=1; d32	{ export *:4 d32; }
@@ -566,7 +567,7 @@ e2w: (regsan)+ is savmod2=3 & regsan		{ local tmp = regsan; regsan = regsan + 2;
 e2w: -(regsan) is savmod2=4 & regsan		{ regsan = regsan - 2; export *:2 regsan; }
 e2w: (d16,regsan) is savmod2=5 & regsan; d16	{ local tmp  = regsan + d16; export *:2 tmp; }
 e2w: (extw) is savmod2=6; extw			[ pcmode=0; eanum=1; ] { build extw; export *:2 extw; }
-e2w: (d16,PC) is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_start + 2 + d16; export *:2 tmp; }
+e2w: (d16,PC) is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_next - 2 + d16; export *:2 tmp; }
 e2w: (extw) is savmod2=7 & regsan=3; extw	[ pcmode=1; ] { build extw; export *:2 extw; }
 e2w: (d16)".w" is savmod2=7 & regsan=0; d16	{ export *:2 d16; }
 e2w: (d32)".l" is savmod2=7 & regsan=1; d32	{ export *:2 d32; }
@@ -583,7 +584,7 @@ e2b: -(regsan) is savmod2=4 & regsan & regsan=7	{ regsan = regsan - 2; export *:
 e2b: -(regsan) is savmod2=4 & regsan		{ regsan = regsan - 1; export *:1 regsan; }
 e2b: (d16,regsan) is savmod2=5 & regsan; d16	{ local tmp  = regsan + d16; export *:1 tmp; }
 e2b: (extw) is savmod2=6; extw			[ pcmode=0; eanum=1; ] { build extw; export *:1 extw; }
-e2b: (d16,PC) is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_start + 2 + d16; export *:1 tmp; }
+e2b: (d16,PC) is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_next - 2 + d16; export *:1 tmp; }
 e2b: (extw) is savmod2=7 & regsan=3; extw	[ pcmode=1; ] { build extw; export *:1 extw; }
 e2b: (d16)".w" is savmod2=7 & regsan=0; d16	{ export *:1 d16; }
 e2b: (d32)".l" is savmod2=7 & regsan=1; d32	{ export *:1 d32; }
@@ -704,10 +705,30 @@ macro addflags(op1,op2) {
  XF = CF;
 }
 
+# The 96-bit memory format of an extended value: sign and exponent, a zero word, the
+# mantissa. C's `long double` is that format, so the decompiler reads both as a copy.
+define pcodeop m68k_memory_from_extended;
+define pcodeop m68k_extended_from_memory;
+
 macro addxflags(op1, op2) {
 	local opSum = op1 + op2;
 	CF = carry(op1, op2) || carry(opSum, zext(XF));
 	VF = scarry(op1, op2) ^^ scarry(opSum, zext(XF));
+}
+
+# CMP leaves X unaffected.
+macro cmpflags(op1,op2) {
+	CF = op1 < op2;
+	VF = sborrow(op1,op2);
+}
+
+macro fstore_x(ea, v) {
+	*:12 ea = m68k_memory_from_extended(v);
+}
+
+macro fload_x(v, ea) {
+	local image:12 = *:12 ea;
+	v = m68k_extended_from_memory(image);
 }
 
 macro add(op1, op2res) {
@@ -769,17 +790,40 @@ macro negxsubflags(op1) {
  XF = CF;
 }
 
+# N is the sign bit, Z either zero, NAN any NaN (Table 3-19). No conditional test reads N when
+# Z or NAN is set, so N_FP, which the tests read, is only set without them: it is a comparison
+# with zero. S_FP is the sign itself, which FPSR shows.
 macro resflags_fp(result) {
  $(I_FP) = 0;
- $(NAN_FP) = 0;
- $(N_FP) = result f< 0;
- $(Z_FP) = result == 0;
+ $(NAN_FP) = nan(result);
+ local high:2 = result(8);
+ $(S_FP) = high s< 0;
+ local zero:10 = int2float(0:4);
+ $(N_FP) = result f< zero;
+ $(Z_FP) = result f== zero;
 }
 
-macro clearflags_fp() {
- $(N_FP) = 0;
- $(Z_FP) = 0;
- $(NAN_FP) = 0;
+# FCMP compares; it does not subtract, so equal infinities are equal.
+macro cmpflags_fp(dest, source) {
+ $(I_FP) = 0;
+ $(NAN_FP) = nan(dest) || nan(source);
+ $(N_FP) = dest f< source;
+ $(S_FP) = $(N_FP);
+ $(Z_FP) = dest f== source;
+}
+
+# FPSR's condition code byte is kept in the flag registers.
+macro packFPSR() {
+ FPSR = (FPSR & 0xf0ffffff) | (zext($(S_FP)) << 27) | (zext($(Z_FP)) << 26)
+        | (zext($(I_FP)) << 25) | (zext($(NAN_FP)) << 24);
+}
+
+macro unpackFPSR() {
+ $(S_FP) = (FPSR & 0x08000000) != 0;
+ $(N_FP) = (FPSR & 0x0d000000) == 0x08000000;
+ $(Z_FP) = (FPSR & 0x04000000) != 0;
+ $(I_FP) = (FPSR & 0x02000000) != 0;
+ $(NAN_FP) = (FPSR & 0x01000000) != 0;
 }
 
 macro bcdflags(result) {
@@ -832,23 +876,21 @@ macro extendedResultFlags(result) {
 macro arithmeticShiftLeft(count, register, width) {
 	local modcount = count & 63;
 	local lbit:1 = ((register >> (width - modcount) & 1) != 0);
-	local msbBefore:4 = zext(register s< 0);
+	local source = register;
 	register = register << modcount;
 	resflags(register);
-	local msbAfter:4 = zext(register s< 0);
-	VF = (msbBefore ^ msbAfter) != 0;
+	local top = source s>> (width - 1 - modcount);
+	VF = ((modcount < width) && (top != 0) && (top != -1)) || ((modcount >= width) && (source != 0));
 	CF = (modcount != 0) * lbit;
 	XF = ((modcount == 0) * XF) + ((modcount != 0) * CF);
 }
 
 macro arithmeticShiftRight(count, register, width) {
 	local modcount = count & 63;
-	local lbit:1 = ((register >> (modcount-1) & 1) != 0);
-	local msbBefore:4 = zext(register s< 0);
+	local lbit:1 = ((register s>> (modcount-1) & 1) != 0);
 	register = register s>> modcount;
 	resflags(register);
-	local msbAfter:4 = zext(register s< 0);
-	VF = (msbBefore ^ msbAfter) != 0;
+	VF = 0;
 	CF = (modcount != 0) * lbit;
 	XF = ((modcount == 0) * XF) + ((modcount != 0) * CF);
 }
@@ -856,11 +898,9 @@ macro arithmeticShiftRight(count, register, width) {
 macro logicalShiftLeft(count, register, width) {
 	local modcount = count & 63;
 	local lbit:1 = ((register >> (width - modcount) & 1) != 0);
-	local msbBefore:4 = zext(register s< 0);
 	register = register << modcount;
 	resflags(register);
-	local msbAfter:4 = zext(register s< 0);
-	VF = (msbBefore ^ msbAfter) != 0;
+	VF = 0;
 	CF = (modcount != 0) * lbit;
 	XF = ((modcount == 0) * XF) + ((modcount != 0) * CF);
 }
@@ -868,33 +908,33 @@ macro logicalShiftLeft(count, register, width) {
 macro logicalShiftRight(count, register, width) {
 	local modcount = count & 63;
 	local lbit:1 = ((register >> (modcount-1) & 1) != 0);
-	local msbBefore:4 = zext(register s< 0);
 	register = register >> modcount;
 	resflags(register);
-	local msbAfter:4 = zext(register s< 0);
-	VF = (msbBefore ^ msbAfter) != 0;
+	VF = 0;
 	CF = (modcount != 0) * lbit;
 	XF = ((modcount == 0) * XF) + ((modcount != 0) * CF);
 }
 
 macro rotateLeft(count, register, width) {
 	local modcount = count & 63;
-	register = (register << modcount) | (register >> (width - modcount));
+	local turn = count & (width - 1);
+	register = (register << turn) | (register >> (width - turn));
 	resflags(register);
-	CF = (register & 1) != 0;
+	CF = (modcount != 0) && ((register & 1) != 0);
 	VF = 0;
 }
 
 macro rotateRight(count, register, width) {
 	local modcount = count & 63;
-	register = (register << (width - modcount)) | (register >> modcount);
+	local turn = count & (width - 1);
+	register = (register << (width - turn)) | (register >> turn);
 	resflags(register);
-	CF = zext(register s< 0);
+	CF = (modcount != 0) && (register s< 0);
 	VF = 0;
 }
 
 macro rotateLeftExtended(count, register, width) {
-	local modcount = count & 63;
+	local modcount = (count & 63) % (width + 1);
 	local xflag = (register & (1 << (width - modcount))) != 0;
 	local result = (register << modcount) | (zext(XF) << (modcount - 1)) | (register >> (width - modcount + 1));
 	register = (zext(modcount != 0) * result) + (zext(modcount == 0) * register);
@@ -905,7 +945,7 @@ macro rotateLeftExtended(count, register, width) {
 }
 
 macro rotateRightExtended(count, register, width) {
-	local modcount = count & 63;
+	local modcount = (count & 63) % (width + 1);
 	local xflag = (register & (1 << (modcount - 1))) != 0;
 	local result = (zext(XF) << (width - modcount)) | (register >> modcount) | (register << (width - modcount + 1));
 	register = (zext(modcount != 0) * result) + (zext(modcount == 0) * register);
@@ -923,10 +963,16 @@ macro rotateRightExtended(count, register, width) {
 with : extGUARD=1 {
 
 :abcd Tyb,Txb			is op=12 & op48=16 & Tyb & Txb {
-	CF = carry(Txb,carry(Tyb,XF));
-	Txb = Txb + Tyb + XF;
-	XF = bcdAdjust(Txb);
-	bcdflags(Txb);
+	local source:2 = zext(Tyb);
+	local dest:2 = zext(Txb);
+	local low:2 = (dest & 0xf) + (source & 0xf) + zext(XF);
+	local sum:2 = low + (zext(low > 9) * 6) + (dest & 0xf0) + (source & 0xf0);
+	CF = sum > 0x99;
+	sum = sum + (zext(CF) * 0x60);
+	local byte:1 = sum:1;
+	Txb = byte;
+	XF = CF;
+	ZF = ZF && (byte == 0);
 }
 
 :add.b eab,reg9dnb			is (op=13 & reg9dnb & op68=0)... & eab				{ add(eab, reg9dnb); }
@@ -952,11 +998,11 @@ with : extGUARD=1 {
 
 
 :addx.b Tyb,Txb			is op=13 & op8=1 & op67=0 & op45=0 & Tyb & Txb
-					{ addxflags(Tyb,Txb); Txb=Tyb+Txb+zext(XF); extendedResultFlags(Txb); }
+					{ addxflags(Tyb,Txb); Txb=Tyb+Txb+zext(XF); XF=CF; extendedResultFlags(Txb); }
 :addx.w Tyw,Txw			is op=13 & op8=1 & op67=1 & op45=0 & Tyw & Txw
-					{ addxflags(Tyw,Txw); Txw=Tyw+Txw+zext(XF); extendedResultFlags(Txw); }
+					{ addxflags(Tyw,Txw); Txw=Tyw+Txw+zext(XF); XF=CF; extendedResultFlags(Txw); }
 :addx.l Ty,Tx			is op=13 & op8=1 & op67=2 & op45=0 & Ty & Tx
-					{ addxflags(Ty,Tx); Tx=Ty+Tx+zext(XF); extendedResultFlags(Tx); }
+					{ addxflags(Ty,Tx); Tx=Ty+Tx+zext(XF); XF=CF; extendedResultFlags(Tx); }
 
 :and.b eab,reg9dnb		is (op=12 & reg9dnb & op68=0 & $(DAT_ALTER_ADDR_MODES))... & eab	{ and(eab, reg9dnb); }
 :and.w eaw,reg9dnw		is (op=12 & reg9dnw & op68=1 & $(DAT_ALTER_ADDR_MODES))... & eaw	{ and(eaw, reg9dnw); }
@@ -1085,97 +1131,385 @@ with : extGUARD=1 {
 
 @ifndef CPU32
 bfOffWd: {f_off:f_wd} is f_off & f_wd { }
-:bfchg e2l^bfOffWd		is opbig=0xea & op67=3 & $(DAT_DIR_CTL_ADDR_MODES); bfOffWd & f_off & f_wd; e2l	[ savmod2=savmod1; regtsan=regtfan; ] {
-	logflags();
-	tmp:4 = e2l;
-	getbitfield(tmp, f_off, f_wd);
-	resbitflags(tmp, f_wd-1);
-	mask:4 = 0;
-	bfmask(mask, f_off, f_wd);
-	e2l = (tmp & ~mask) | (~(tmp & mask) & mask);
+
+# The address of a bit field operand in memory.
+bfea: (regsan)		is savmod2=2 & regsan			{ export regsan; }
+bfea: (d16,regsan)	is savmod2=5 & regsan; d16		{ local tmp = regsan + d16; export tmp; }
+bfea: (extw)		is savmod2=6; extw			[ pcmode=0; eanum=1; ] { build extw; export extw; }
+bfea: (d16,PC)		is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_next - 2 + d16; export tmp; }
+bfea: (extw)		is savmod2=7 & regsan=3; extw		[ pcmode=1; ] { build extw; export extw; }
+bfea: (d16)".w"		is savmod2=7 & regsan=0; d16		{ export *[const]:4 d16; }
+bfea: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
+
+# A bit field instruction is decoded twice. The first pass leaves in bfkind whether the field
+# is immediate and inside one longword (1), as compilers emit it, or anything else (2): in a
+# register, wrapping around a data register, or running into a fifth byte of memory.
+:^instruction	is (bfkind=0 & op=14 & op11=1 & op67=3 & mode=0; flddo=0 & flddw=0 & fldoffdat & fldwddat) ... & instruction
+		[ bfkind = 1 + ((fldoffdat + ((fldwddat - 1) $and 31)) >> 5); ]	{}
+:^instruction	is (bfkind=0 & op=14 & op11=1 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); flddo=0 & flddw=0 & fldoffdat & fldwddat) ... & instruction
+		[ bfkind = 1 + (((fldoffdat $and 7) + ((fldwddat - 1) $and 31)) >> 5); ]	{}
+:^instruction	is (bfkind=0 & op=14 & op11=1 & op67=3 & (mode=0 | mode=2 | mode=5 | mode=6 | mode=7); (flddo=1 | flddw=1)) ... & instruction
+		[ bfkind = 2; ]	{}
+
+# A field of kind 1, in disassembly-time values. In its longword it starts at bit bfbit (0 is the
+# sign) and bfafter bits follow it; bfrest is 32 less its width, bfbits its bits in place and
+# bfones the same bits at the bottom.
+bfbyte: val	is fldoffdat			[ val = fldoffdat >> 3; ]			{ export *[const]:4 val; }
+bfbit: val	is savmod1=0 & fldoffdat	[ val = fldoffdat + 0; ]			{ export *[const]:4 val; }
+bfbit: val	is fldoffdat			[ val = fldoffdat $and 7; ]			{ export *[const]:4 val; }
+bfrest: val	is fldwddat			[ val = (32 - fldwddat) $and 31; ]		{ export *[const]:4 val; }
+bfafter: val	is savmod1=0 & fldoffdat & fldwddat	[ val = ((32 - fldwddat) $and 31) - fldoffdat; ]		{ export *[const]:4 val; }
+bfafter: val	is fldoffdat & fldwddat		[ val = ((32 - fldwddat) $and 31) - (fldoffdat $and 7); ]	{ export *[const]:4 val; }
+bfones: val	is fldwddat			[ val = 0xffffffff >> ((32 - fldwddat) $and 31); ]	{ export *[const]:4 val; }
+bfbits: val	is savmod1=0 & fldoffdat & fldwddat
+		[ val = (0xffffffff >> ((32 - fldwddat) $and 31)) << (((32 - fldwddat) $and 31) - fldoffdat); ]	{ export *[const]:4 val; }
+bfbits: val	is fldoffdat & fldwddat
+		[ val = (0xffffffff >> ((32 - fldwddat) $and 31)) << (((32 - fldwddat) $and 31) - (fldoffdat $and 7)); ]	{ export *[const]:4 val; }
+# The bit after a field that starts at the top of a longword, where a search for a one ends.
+bfstop: 0	is fldwddat=0			{ export 0:4; }
+bfstop: val	is fldwddat			[ val = 0x80000000 >> fldwddat; ]		{ export *[const]:4 val; }
+
+:bfchg regdn^bfOffWd	is bfkind=1 & opbig=0xea & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & bfbits {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	regdn = regdn ^ bfbits;
 }
 
-:bfclr e2l^bfOffWd		is opbig=0xec & op67=3 & $(DAT_DIR_CTL_ADDR_MODES); bfOffWd & f_off & f_wd; e2l	[ savmod2=savmod1; regtsan=regtfan; ] {
-	logflags();
-	tmp:4 = e2l;
-	getbitfield(tmp, f_off, f_wd);
-	resbitflags(tmp, f_wd-1);
-	mask:4 = 0;
-	bfmask(mask, f_off, f_wd);
-	e2l = tmp & ~mask;
+:bfchg regdn^bfOffWd	is bfkind=2 & opbig=0xea & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local off = f_off & 31;
+	local top:4 = (regdn << off) | (regdn >> (32 - off));
+	local field = top >> (32 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	local mask:4 = 0xffffffff:4 << (32 - wd);
+	top = top ^ mask;
+	regdn = (top >> off) | (top << (32 - off));
 }
 
-:bfexts e2l^bfOffWd,f_reg	is opbig=0xeb & op67=3 & $(DAT_DIR_CTL_ADDR_MODES); bfOffWd & f_off & f_wd & f_reg; e2l [ savmod2=savmod1; regtsan=regtfan; ] {
-	logflags();
-	tmp:4 = e2l;
-	tmp = tmp << f_off;
-	tmp = tmp s>> (32 - f_wd);
-	f_reg = tmp; tmp2:4 = e2l;
-	getbitfield(tmp2, f_off, f_wd);
-	resbitflags(tmp2, f_wd-1);
+:bfchg bfea^bfOffWd	is bfkind=1 & opbig=0xea & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & bfbits; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	*:4 ea = data ^ bfbits;
 }
 
-:bfextu e2l^bfOffWd,f_reg	is opbig=0xe9 & op67=3 & $(DAT_DIR_CTL_ADDR_MODES); bfOffWd & f_off & f_wd & f_reg; e2l [ savmod2=savmod1; regtsan=regtfan; ] {
-	logflags();
-	tmp:4 = e2l;
-	getbitfield(tmp, f_off, f_wd);
-	f_reg = tmp;
-	resbitflags(tmp, f_wd-1);
+:bfchg bfea^bfOffWd	is bfkind=2 & opbig=0xea & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local ea = bfea + (f_off s>> 3);
+	local bit = f_off & 7;
+	local span = bit + wd;
+	local data:8 = zext(*:4 ea) << 32;
+	if (span <= 32) goto <have>;
+	data = data | (zext(*:1 (ea + 4)) << 24);
+<have>
+	local top:8 = data << bit;
+	local field = top >> (64 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	local mask:8 = (0xffffffffffffffff:8 << (64 - wd)) >> bit;
+	data = data ^ mask;
+	*:4 ea = data(4);
+	if (span <= 32) goto inst_next;
+	local tail:4 = data(3);
+	*:1 (ea + 4) = tail:1;
 }
 
-:bfffo e2l^bfOffWd,f_reg	is opbig=0xed & op67=3 & $(DAT_DIR_CTL_ADDR_MODES); bfOffWd & f_off & f_wd & f_reg & flddo=0 & fldoffdat=0 & flddw=0 & fldwddat=0; e2l
-					[ savmod2=savmod1; regtsan=regtfan; ] {
-	# "Find First One in Bit Field" pronounced "boo-foe"
-	# Set the destination f_reg with the position of the first 1 bit in the source e2l.
-	# f_off and f_wd specify the offset and width of the field of the source to consider.
-	# If f_off=0 and f_wd=0 then this means the full 32-bit source is examined (implemented here).
-	#
-	local tmp:4 = e2l;
-	NF = (tmp & 0x80000000) != 0;
-	ZF = (tmp == 0);
-	VF = 0;
-	CF = 0;
-	f_reg = zext(tmp != 0) * lzcount(tmp);
+:bfclr regdn^bfOffWd	is bfkind=1 & opbig=0xec & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & bfbits {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	regdn = regdn & ~bfbits;
 }
 
-:bfffo e2l^bfOffWd,f_reg    is opbig=0xed & op67=3 & $(DAT_DIR_CTL_ADDR_MODES); bfOffWd & f_off & f_wd & f_reg ; e2l [ savmod2=savmod1; regtsan=regtfan; ] {
-	local tmp:4 = e2l;
-	tmp = (tmp << f_off) >> (32 - f_wd);
-	tmp = (tmp << (32 - f_wd));
-	local offw = f_off + f_wd;
-	NF = (tmp & 0x80000000) != 0;
-	ZF = (tmp == 0);
-	VF = 0;
-	CF = 0;
-	f_reg = (zext(tmp != 0) * lzcount(tmp)) + (zext(tmp == 0) * zext(offw));
+:bfclr regdn^bfOffWd	is bfkind=2 & opbig=0xec & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local off = f_off & 31;
+	local top:4 = (regdn << off) | (regdn >> (32 - off));
+	local field = top >> (32 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	local mask:4 = 0xffffffff:4 << (32 - wd);
+	top = top & ~mask;
+	regdn = (top >> off) | (top << (32 - off));
 }
 
-
-:bfins f_reg,e2l^bfOffWd	is opbig=0xef & op67=3 & $(DAT_DIR_CTL_ADDR_MODES); bfOffWd & f_off & f_wd & f_reg; e2l [ savmod2=savmod1; regtsan=regtfan; ] {
-	logflags();
-	mask:4 = 0;
-	bitmask(mask, f_wd);
-	tmp:4 = f_reg & mask;
-	resbitflags(tmp, f_wd-1);
-	bfmask(mask,f_off,f_wd);
-	e2l = (e2l & ~mask) | (tmp << (32 - f_off - f_wd));
+:bfclr bfea^bfOffWd	is bfkind=1 & opbig=0xec & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & bfbits; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	*:4 ea = data & ~bfbits;
 }
 
-:bfset e2l^bfOffWd		is opbig=0xee & op67=3 & $(DAT_DIR_CTL_ADDR_MODES); bfOffWd & f_off & f_wd; e2l	[ savmod2=savmod1; regtsan=regtfan; ] {
-	logflags();
-	tmp:4 = e2l;
-	getbitfield(tmp, f_off, f_wd);
-	resbitflags(tmp, f_wd-1);
-	mask:4 = 0;
-	bfmask(mask,f_off,f_wd);
-	e2l = e2l & ~mask;
+:bfclr bfea^bfOffWd	is bfkind=2 & opbig=0xec & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local ea = bfea + (f_off s>> 3);
+	local bit = f_off & 7;
+	local span = bit + wd;
+	local data:8 = zext(*:4 ea) << 32;
+	if (span <= 32) goto <have>;
+	data = data | (zext(*:1 (ea + 4)) << 24);
+<have>
+	local top:8 = data << bit;
+	local field = top >> (64 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	local mask:8 = (0xffffffffffffffff:8 << (64 - wd)) >> bit;
+	data = data & ~mask;
+	*:4 ea = data(4);
+	if (span <= 32) goto inst_next;
+	local tail:4 = data(3);
+	*:1 (ea + 4) = tail:1;
 }
 
-:bftst e2l^bfOffWd		is opbig=0xe8 & op67=3 & $(DAT_DIR_CTL_ADDR_MODES); bfOffWd & f_off & f_wd; e2l	[ savmod2=savmod1; regtsan=regtfan; ] {
-	logflags();
-	tmp:4 = e2l;
-	getbitfield(tmp, f_off, f_wd);
-	resbitflags(tmp, f_wd-1);
+:bfexts regdn^bfOffWd,f_reg	is bfkind=1 & opbig=0xeb & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & f_reg {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = top s>> bfrest;
+}
+
+:bfexts regdn^bfOffWd,f_reg	is bfkind=2 & opbig=0xeb & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local off = f_off & 31;
+	local top:4 = (regdn << off) | (regdn >> (32 - off));
+	local field = top >> (32 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = top s>> (32 - wd);
+}
+
+:bfexts bfea^bfOffWd,f_reg	is bfkind=1 & opbig=0xeb & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = top s>> bfrest;
+}
+
+:bfexts bfea^bfOffWd,f_reg	is bfkind=2 & opbig=0xeb & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local ea = bfea + (f_off s>> 3);
+	local bit = f_off & 7;
+	local span = bit + wd;
+	local data:8 = zext(*:4 ea) << 32;
+	if (span <= 32) goto <have>;
+	data = data | (zext(*:1 (ea + 4)) << 24);
+<have>
+	local top:8 = data << bit;
+	local field = top >> (64 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	local signed:8 = top s>> (64 - wd);
+	f_reg = signed:4;
+}
+
+:bfextu regdn^bfOffWd,f_reg	is bfkind=1 & opbig=0xe9 & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & f_reg {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = field;
+}
+
+:bfextu regdn^bfOffWd,f_reg	is bfkind=2 & opbig=0xe9 & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local off = f_off & 31;
+	local top:4 = (regdn << off) | (regdn >> (32 - off));
+	local field = top >> (32 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = field;
+}
+
+:bfextu bfea^bfOffWd,f_reg	is bfkind=1 & opbig=0xe9 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = field;
+}
+
+:bfextu bfea^bfOffWd,f_reg	is bfkind=2 & opbig=0xe9 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local ea = bfea + (f_off s>> 3);
+	local bit = f_off & 7;
+	local span = bit + wd;
+	local data:8 = zext(*:4 ea) << 32;
+	if (span <= 32) goto <have>;
+	data = data | (zext(*:1 (ea + 4)) << 24);
+<have>
+	local top:8 = data << bit;
+	local field = top >> (64 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = field:4;
+}
+
+:bfffo regdn^bfOffWd,f_reg	is bfkind=1 & opbig=0xed & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & f_off & bfstop & f_reg {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = f_off + lzcount(top | bfstop);
+}
+
+:bfffo regdn^bfOffWd,f_reg	is bfkind=2 & opbig=0xed & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local off = f_off & 31;
+	local top:4 = (regdn << off) | (regdn >> (32 - off));
+	local field = top >> (32 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = off + zext(field != 0) * lzcount(top) + zext(field == 0) * wd;
+}
+
+:bfffo bfea^bfOffWd,f_reg	is bfkind=1 & opbig=0xed & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & f_off & bfstop & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = f_off + lzcount(top | bfstop);
+}
+
+:bfffo bfea^bfOffWd,f_reg	is bfkind=2 & opbig=0xed & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local ea = bfea + (f_off s>> 3);
+	local bit = f_off & 7;
+	local span = bit + wd;
+	local data:8 = zext(*:4 ea) << 32;
+	if (span <= 32) goto <have>;
+	data = data | (zext(*:1 (ea + 4)) << 24);
+<have>
+	local top:8 = data << bit;
+	local field = top >> (64 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	f_reg = f_off + zext(field != 0) * lzcount(top) + zext(field == 0) * wd;
+}
+
+:bfins f_reg,regdn^bfOffWd	is bfkind=1 & opbig=0xef & op67=3 & mode=0 & regdn; bfOffWd & bfrest & bfbits & bfones & bfafter & f_reg {
+	local source:4 = f_reg << bfrest;
+	NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;
+	regdn = (regdn & ~bfbits) | ((f_reg & bfones) << bfafter);
+}
+
+:bfins f_reg,regdn^bfOffWd	is bfkind=2 & opbig=0xef & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd & f_reg {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local off = f_off & 31;
+	local top:4 = (regdn << off) | (regdn >> (32 - off));
+	local source:4 = f_reg << (32 - wd);
+	NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;
+	local mask:4 = 0xffffffff:4 << (32 - wd);
+	top = (top & ~mask) | source;
+	regdn = (top >> off) | (top << (32 - off));
+}
+
+:bfins f_reg,bfea^bfOffWd	is bfkind=1 & opbig=0xef & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfrest & bfbits & bfones & bfafter & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local source:4 = f_reg << bfrest;
+	NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;
+	*:4 ea = (data & ~bfbits) | ((f_reg & bfones) << bfafter);
+}
+
+:bfins f_reg,bfea^bfOffWd	is bfkind=2 & opbig=0xef & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd & f_reg; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local ea = bfea + (f_off s>> 3);
+	local bit = f_off & 7;
+	local span = bit + wd;
+	local data:8 = zext(*:4 ea) << 32;
+	if (span <= 32) goto <have>;
+	data = data | (zext(*:1 (ea + 4)) << 24);
+<have>
+	local top:8 = data << bit;
+	local source:4 = f_reg << (32 - wd);
+	NF = source s< 0; ZF = source == 0; VF = 0; CF = 0;
+	local mask:8 = (0xffffffffffffffff:8 << (64 - wd)) >> bit;
+	data = (data & ~mask) | ((zext(source) << 32) >> bit);
+	*:4 ea = data(4);
+	if (span <= 32) goto inst_next;
+	local tail:4 = data(3);
+	*:1 (ea + 4) = tail:1;
+}
+
+:bfset regdn^bfOffWd	is bfkind=1 & opbig=0xee & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest & bfbits {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	regdn = regdn | bfbits;
+}
+
+:bfset regdn^bfOffWd	is bfkind=2 & opbig=0xee & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local off = f_off & 31;
+	local top:4 = (regdn << off) | (regdn >> (32 - off));
+	local field = top >> (32 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	local mask:4 = 0xffffffff:4 << (32 - wd);
+	top = top | mask;
+	regdn = (top >> off) | (top << (32 - off));
+}
+
+:bfset bfea^bfOffWd	is bfkind=1 & opbig=0xee & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest & bfbits; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	*:4 ea = data | bfbits;
+}
+
+:bfset bfea^bfOffWd	is bfkind=2 & opbig=0xee & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local ea = bfea + (f_off s>> 3);
+	local bit = f_off & 7;
+	local span = bit + wd;
+	local data:8 = zext(*:4 ea) << 32;
+	if (span <= 32) goto <have>;
+	data = data | (zext(*:1 (ea + 4)) << 24);
+<have>
+	local top:8 = data << bit;
+	local field = top >> (64 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+	local mask:8 = (0xffffffffffffffff:8 << (64 - wd)) >> bit;
+	data = data | mask;
+	*:4 ea = data(4);
+	if (span <= 32) goto inst_next;
+	local tail:4 = data(3);
+	*:1 (ea + 4) = tail:1;
+}
+
+:bftst regdn^bfOffWd	is bfkind=1 & opbig=0xe8 & op67=3 & mode=0 & regdn; bfOffWd & bfbit & bfrest {
+	local top:4 = regdn << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+}
+
+:bftst regdn^bfOffWd	is bfkind=2 & opbig=0xe8 & op67=3 & mode=0 & regdn; bfOffWd & f_off & f_wd {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local off = f_off & 31;
+	local top:4 = (regdn << off) | (regdn >> (32 - off));
+	local field = top >> (32 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+}
+
+:bftst bfea^bfOffWd	is bfkind=1 & opbig=0xe8 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & bfbyte & bfbit & bfrest; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local ea = bfea + bfbyte;
+	local data:4 = *:4 ea;
+	local top:4 = data << bfbit;
+	local field = top >> bfrest;
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
+}
+
+:bftst bfea^bfOffWd	is bfkind=2 & opbig=0xe8 & op67=3 & (mode=2 | mode=5 | mode=6 | mode=7); bfOffWd & f_off & f_wd; bfea	[ savmod2=savmod1; regtsan=regtfan; ] {
+	local wd = ((f_wd - 1) & 31) + 1;
+	local ea = bfea + (f_off s>> 3);
+	local bit = f_off & 7;
+	local span = bit + wd;
+	local data:8 = zext(*:4 ea) << 32;
+	if (span <= 32) goto <have>;
+	data = data | (zext(*:1 (ea + 4)) << 24);
+<have>
+	local top:8 = data << bit;
+	local field = top >> (64 - wd);
+	NF = top s< 0; ZF = field == 0; VF = 0; CF = 0;
 }
 @endif # CPU32 - no bitfield instructions
 
@@ -1453,24 +1787,24 @@ cachetype: "both"		is op67=3							{ export 3:4; }
 :clr.w eaw			is (opbig=0x42 & op67=1 & $(DAT_ALTER_ADDR_MODES))... & eaw		{ eaw = 0; NF=0; ZF=1; VF=0; CF=0; }
 :clr.l eal			is (opbig=0x42 & op67=2 & $(DAT_ALTER_ADDR_MODES))... & eal		{ eal=0; NF=0; ZF=1; VF=0; CF=0; }
 
-:cmp.b eab,reg9dnb		is (op=11 & reg9dnb & op68=0)... & eab				{ o2:1=eab; subflags(reg9dnb,o2); local tmp =reg9dnb-o2; resflags(tmp); }
-:cmp.w eaw,reg9dnw		is (op=11 & reg9dnw & op68=1)... & eaw				{ o2:2=eaw; subflags(reg9dnw,o2); local tmp =reg9dnw-o2; resflags(tmp); }
-:cmp.l eal,reg9dn		is (op=11 & reg9dn & op68=2)... & eal				{ o2:4=eal; subflags(reg9dn,o2); local tmp =reg9dn-o2; resflags(tmp); }
+:cmp.b eab,reg9dnb		is (op=11 & reg9dnb & op68=0)... & eab				{ o2:1=eab; cmpflags(reg9dnb,o2); local tmp =reg9dnb-o2; resflags(tmp); }
+:cmp.w eaw,reg9dnw		is (op=11 & reg9dnw & op68=1)... & eaw				{ o2:2=eaw; cmpflags(reg9dnw,o2); local tmp =reg9dnw-o2; resflags(tmp); }
+:cmp.l eal,reg9dn		is (op=11 & reg9dn & op68=2)... & eal				{ o2:4=eal; cmpflags(reg9dn,o2); local tmp =reg9dn-o2; resflags(tmp); }
 
-:cmpa.w eaw,reg9an		is (op=11 & reg9an & op68=3)... & eaw				{ tmp1:4 = sext(eaw); subflags(reg9an,tmp1); local tmp =reg9an-tmp1; resflags(tmp); }
-:cmpa.l eal,reg9an		is (op=11 & reg9an & op68=7)... & eal				{ o2:4=eal; subflags(reg9an,o2); local tmp =reg9an-o2; resflags(tmp); }
+:cmpa.w eaw,reg9an		is (op=11 & reg9an & op68=3)... & eaw				{ tmp1:4 = sext(eaw); cmpflags(reg9an,tmp1); local tmp =reg9an-tmp1; resflags(tmp); }
+:cmpa.l eal,reg9an		is (op=11 & reg9an & op68=7)... & eal				{ o2:4=eal; cmpflags(reg9an,o2); local tmp =reg9an-o2; resflags(tmp); }
 
 
-:cmpi.b const8,e2b		is opbig=12 & op67=0 & savmod1 & regtfan & $(DAT_ALTER_ADDR_MODES); const8; e2b		[ savmod2=savmod1; regtsan=regtfan; ]	{ o2:1=e2b; subflags(o2,const8); local tmp =o2-const8; resflags(tmp); }
-:cmpi.w const16,e2w		is opbig=12 & op67=1 & savmod1 & regtfan & $(DAT_ALTER_ADDR_MODES); const16; e2w	[ savmod2=savmod1; regtsan=regtfan; ]	{ o2:2=e2w; subflags(o2,const16); local tmp =o2-const16; resflags(tmp);}
-:cmpi.l const32,e2l		is opbig=12 & op67=2 & savmod1 & regtfan & $(DAT_ALTER_ADDR_MODES); const32; e2l	[ savmod2=savmod1; regtsan=regtfan; ]	{ o2:4=e2l; subflags(o2,const32); local tmp =o2-const32; resflags(tmp);}
+:cmpi.b const8,e2b		is opbig=12 & op67=0 & savmod1 & regtfan & $(DAT_ALTER_ADDR_MODES); const8; e2b		[ savmod2=savmod1; regtsan=regtfan; ]	{ o2:1=e2b; cmpflags(o2,const8); local tmp =o2-const8; resflags(tmp); }
+:cmpi.w const16,e2w		is opbig=12 & op67=1 & savmod1 & regtfan & $(DAT_ALTER_ADDR_MODES); const16; e2w	[ savmod2=savmod1; regtsan=regtfan; ]	{ o2:2=e2w; cmpflags(o2,const16); local tmp =o2-const16; resflags(tmp);}
+:cmpi.l const32,e2l		is opbig=12 & op67=2 & savmod1 & regtfan & $(DAT_ALTER_ADDR_MODES); const32; e2l	[ savmod2=savmod1; regtsan=regtfan; ]	{ o2:4=e2l; cmpflags(o2,const32); local tmp =o2-const32; resflags(tmp);}
 
 :cmpm.b regPlus,reg9Plus	is op=11 & reg9Plus & op8=1 & op67=0 & op5=0 & op34=1 & regPlus	{ local tmp1=*:1 regPlus; regPlus=regPlus+1; local tmp2=*:1 reg9Plus; reg9Plus=reg9Plus+1;
-								subflags(tmp2,tmp1); local tmp =tmp2-tmp1; resflags(tmp); }
+								cmpflags(tmp2,tmp1); local tmp =tmp2-tmp1; resflags(tmp); }
 :cmpm.w regPlus,reg9Plus	is op=11 & reg9Plus & op8=1 & op67=1 & op5=0 & op34=1 & regPlus	{ local tmp1=*:2 regPlus; regPlus=regPlus+2; local tmp2=*:2 reg9Plus; reg9Plus=reg9Plus+2;
-								subflags(tmp2,tmp1); local tmp =tmp2-tmp1; resflags(tmp); }
+								cmpflags(tmp2,tmp1); local tmp =tmp2-tmp1; resflags(tmp); }
 :cmpm.l regPlus,reg9Plus	is op=11 & reg9Plus & op8=1 & op67=2 & op5=0 & op34=1 & regPlus { local tmp1=*:4 regPlus; regPlus=regPlus+4; local tmp2=*:4 reg9Plus; reg9Plus=reg9Plus+4;
-								 subflags(tmp2,tmp1); local tmp =tmp2-tmp1; resflags(tmp); }
+								 cmpflags(tmp2,tmp1); local tmp =tmp2-tmp1; resflags(tmp); }
 # cpBcc      # need to know specific copressors  use copcc1
 # cpDBcc     # use copcc2
 # cpGEN
@@ -1484,14 +1818,21 @@ cachetype: "both"		is op67=3							{ export 3:4; }
 	if (regdnw!=-1) goto addr16;
 }
 
+# division_result(overflow, old, new): what a divide leaves in its destination, which
+# is `old` when the quotient does not fit. A compiler's division never relies on that (C leaves
+# it undefined), so the decompiler reads the operation as `new`.
+define pcodeop division_result;
+
 :divs.w eaw,reg9dn		is (op=8 & reg9dn & op68=7)... & eaw	{
 	local denom = sext(eaw);
 	local divis = reg9dn;
 	local div = divis s/ denom;
 	local rem = divis s% denom;
 	CF=0;
-	resflags(div);
-	reg9dn = (rem << 16) | (div & 0xffff);
+	VF = div != sext(div:2);
+	local low:2 = div:2;
+	resflags(low);
+	reg9dn = division_result(VF, divis, (rem << 16) | (div & 0xffff));
 }
 
 :divu.w eaw,reg9dn		is (op=8 & reg9dn & op68=3)... & eaw
@@ -1501,9 +1842,11 @@ cachetype: "both"		is op67=3							{ export 3:4; }
 	local div = divis / denom;
 	local rem = divis % denom;
 	CF=0;
-	resflags(div);
-	reg9dn = (rem << 16) | (div & 0xffff);
-	}
+	VF = div > 0xffff;
+	local low:2 = div:2;
+	resflags(low);
+	reg9dn = division_result(VF, divis, (rem << 16) | (div & 0xffff));
+}
 
 #remyes: "s"			is regdq & (regdr=regdq) & divsgn=1				{ }
 remyes: "sl"			is divsgn=1							{ }
@@ -1515,48 +1858,239 @@ remyes: "ul"			is divsgn=0							{ }
 # NB- Need to be very careful with div to not clobber when regdr and regdq refer to the same reg.
 # When this happens it seems the destination reg should get the quotient, not the remainder.
 #
+@ifndef COLDFIRE
 subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 {
 	local divis = regdq;
 	local denom = glbdenom;
 	local rem = divis % denom;
 	local quot = divis / denom;
+	VF = 0;
 	regdr = rem;
 	regdq = quot;
 	export regdq;
 }
+@else
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdr = rem;
+	export quot;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=0 & regdq=0 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=1 & regdq=1 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=2 & regdq=2 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=3 & regdq=3 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=4 & regdq=4 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=5 & regdq=5 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=6 & regdq=6 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=0 & regdr=7 & regdq=7 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis % denom;
+	local quot = divis / denom;
+	VF = 0;
+	regdq = quot;
+	export regdq;
+}
+@endif
 
 subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=0 {
 	divi:8 = (zext(regdr) << 32) | zext(regdq);
 	denom:8 = zext(glbdenom);
 	local quot = divi / denom;
 	local rem = divi % denom;
-	regdr = rem:4;
-	regdq = quot:4;
+	VF = quot > 0xffffffff;
+	regdr = division_result(VF, regdr, rem:4);
+	regdq = division_result(VF, regdq, quot:4);
 	export regdq;
 }
 
 #subdiv: regdq			is regdq & regdr=regdq & divsz=0 & divsgn=1			{ regdq = regdq s/ glbdenom; export regdq; }
 
+# 0x80000000 / -1 overflows: the quotient wraps back to the dividend and the
+# remainder is 0, so only the remainder register needs its old value put back.
+@ifndef COLDFIRE
 subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 {
 	local divis = regdq;
 	local denom = glbdenom;
 	local rem = divis s% denom;
 	local quot = divis s/ denom;
-	regdr = rem;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdr = division_result(VF, regdr, rem);
+	regdq = quot;
+	export regdq;
+}
+@else
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdr = division_result(VF, regdr, rem);
+	export quot;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=0 & regdq=0 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
 	regdq = quot;
 	export regdq;
 }
 
-subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=1 {
-	divi:8 = (sext(regdr)<<32)|sext(regdq);
-	denom:8=sext(glbdenom);
-	local quot=divi s/ denom;
-	local rem=divi s% denom;
-	regdr=rem:4;
-	regdq=quot:4;
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=1 & regdq=1 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
 	export regdq;
 }
 
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=2 & regdq=2 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=3 & regdq=3 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=4 & regdq=4 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=5 & regdq=5 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=6 & regdq=6 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=0 & divsgn=1 & regdr=7 & regdq=7 {
+	local divis = regdq;
+	local denom = glbdenom;
+	local rem = divis s% denom;
+	local quot = divis s/ denom;
+	VF = (divis == 0x80000000) && (denom == 0xffffffff);
+	regdq = quot;
+	export regdq;
+}
+@endif
+
+subdiv: regdr:regdq		is regdq & regdr & divsz=1 & divsgn=1 {
+	divi:8 = (sext(regdr)<<32)|zext(regdq);
+	denom:8=sext(glbdenom);
+	local quot=divi s/ denom;
+	local rem=divi s% denom;
+	VF = quot != sext(quot:4);
+	regdr = division_result(VF, regdr, rem:4);
+	regdq = division_result(VF, regdq, quot:4);
+	export regdq;
+}
+
+# ColdFire REMS.L/REMU.L export the quotient for the flags only.
 # when divsgn=0
 # divu.l is regdq / e2l -> regdq
 # divu.l  (when divsz = 1) is regdr concat regdq / el2 - > regdr and regdq
@@ -1717,14 +2251,19 @@ macro move16(src, dst)
 
 @ifdef COLDFIRE
 
-:mvs.b: eab, reg9dn		is (op=0x7 & op68=4 & reg9dn )... & eab		{ reg9dn = sext(eab); }
-:mvs.w: eaw, reg9dn		is (op=0x7 & op68=5 & reg9dn )... & eaw		{ reg9dn = sext(eaw); }
-:mvz.b: eab, reg9dn		is (op=0x7 & op68=6 & reg9dn )... & eab		{ reg9dn = zext(eab); }
-:mvz.w: eaw, reg9dn		is (op=0x7 & op68=7 & reg9dn )... & eaw		{ reg9dn = zext(eaw); }
+:mvs.b: eab, reg9dn		is (op=0x7 & op68=4 & reg9dn )... & eab		{ reg9dn = sext(eab); resflags(reg9dn); logflags(); }
+:mvs.w: eaw, reg9dn		is (op=0x7 & op68=5 & reg9dn )... & eaw		{ reg9dn = sext(eaw); resflags(reg9dn); logflags(); }
+:mvz.b: eab, reg9dn		is (op=0x7 & op68=6 & reg9dn )... & eab		{ reg9dn = zext(eab); resflags(reg9dn); logflags(); }
+:mvz.w: eaw, reg9dn		is (op=0x7 & op68=7 & reg9dn )... & eaw		{ reg9dn = zext(eaw); resflags(reg9dn); logflags(); }
 
-:mov3q "#"^d911, eal	is (op=0xa & op68=5 & d911 )  ... & eal		{ eal = d911; }
+:mov3q "#"^d911, eal	is (op=0xa & op68=5 & d911 )  ... & eal		{ eal = d911; local value:4 = d911; resflags(value); logflags(); }
 
-:sats.l regdn			is opbig=0x4c & op37=0x10 & regdn	{ if (VF == 0) goto inst_next; regdn = (zext(regdn == 0 ) * 0x80000000) + (zext(regdn != 0) * 0x7fffffff); VF=0; CF=0; }
+:sats.l regdn			is opbig=0x4c & op37=0x10 & regdn	{
+	if (VF == 0) goto <flags>;
+	regdn = (regdn s>> 31) ^ 0x80000000;
+	<flags>
+	resflags(regdn); logflags();
+}
 
 skip_addr: skipAddr		is op02=2 [skipAddr = inst_next + 2;] { export *[ram]:4 skipAddr; }
 skip_addr: skipAddr		is op02=3 [skipAddr = inst_next + 4;] { export *[ram]:4 skipAddr; }
@@ -2004,7 +2543,7 @@ epw: (d16, regan) is regan; d16 { local tmp = regan + d16; export tmp; }
 mulsize: "s.l"			is divsgn=1						{ }
 mulsize: "u.l"			is divsgn=0						{ }
 
-submul: regdq			is regdq & divsgn=1 & divsz=0			{ regdq = glbdenom * regdq; resflags(regdq); CF=0; }
+submul: regdq			is regdq & divsgn=1 & divsz=0			{ tmp1:8 = sext(glbdenom); tmp2:8 = sext(regdq); local res = tmp1 * tmp2; regdq = glbdenom * regdq; resflags(regdq); VF = res != sext(regdq); CF=0; }
 submul: regdr-regdq		is regdq & divsgn=1 & divsz=1 & regdr	{
 	tmp1:8 = sext(glbdenom);
 	tmp2:8 = sext(regdq);
@@ -2015,7 +2554,7 @@ submul: regdr-regdq		is regdq & divsgn=1 & divsz=1 & regdr	{
 	CF=0;
 	VF=0;
 }
-submul: regdq			is regdq & divsgn=0 & divsz=0			{ regdq = glbdenom * regdq; resflags(regdq); CF=0; }
+submul: regdq			is regdq & divsgn=0 & divsz=0			{ tmp1:8 = zext(glbdenom); tmp2:8 = zext(regdq); local res = tmp1 * tmp2; regdq = glbdenom * regdq; resflags(regdq); VF = res != zext(regdq); CF=0; }
 submul: regdr-regdq		is regdq & divsgn=0 & divsz=1 & regdr	{
 	tmp1:8 = zext(glbdenom);
 	tmp2:8 = zext(regdq);
@@ -2030,11 +2569,15 @@ submul: regdr-regdq		is regdq & divsgn=0 & divsz=1 & regdr	{
 :mul^mulsize e2l,submul		is opbig=0x4c & op67=0 & $(DAT_ALTER_ADDR_MODES); submul & mulsize; e2l [ savmod2=savmod1; regtsan=regtfan; ] { glbdenom=e2l; build submul; }
 
 :nbcd eab	is (opbig=0x48 & op67=0 & $(DAT_ALTER_ADDR_MODES))... & eab {
-	local tmp = eab;
-	CF = (tmp != 0) || (XF == 1);
-	tmp = 0 - tmp - XF;
-	eab = bcdAdjust(tmp);
-	bcdflags(tmp);
+	local source:2 = zext(eab);
+	local low:2 = 0 - (source & 0xf) - zext(XF);
+	local result:2 = 0 - source - zext(XF) - (zext(low s< 0) * 6);
+	CF = (source != 0) || (XF != 0);
+	result = result - (zext(CF) * 0x60);
+	local byte:1 = result:1;
+	eab = byte;
+	XF = CF;
+	ZF = ZF && (byte == 0);
 }
 
 # NB: For the neg insn the CF carry flag is not set like other insns, from the manual:
@@ -2070,11 +2613,11 @@ macro negResFlags(result) {
 # CF - Set if borrow occurs; otherwise.
 
 :negx.b eab		is (opbig=0x40 & op67=0 & $(DAT_ALTER_ADDR_MODES))... & eab
-					{ local tmp = eab + XF; negxsubflags(tmp); tmp = -tmp; eab=tmp; extendedResultFlags(tmp); }
+					{ local source = eab; local result = -source - XF; CF = (source != 0) || (XF != 0); VF = (source & result) s< 0; XF = CF; eab = result; extendedResultFlags(result); }
 :negx.w eaw		is (opbig=0x40 & op67=1 & $(DAT_ALTER_ADDR_MODES))... & eaw
-					{ local tmp = eaw + zext(XF); negxsubflags(tmp); tmp = -tmp; eaw=tmp; extendedResultFlags(tmp); }
+					{ local source = eaw; local result = -source - zext(XF); CF = (source != 0) || (XF != 0); VF = (source & result) s< 0; XF = CF; eaw = result; extendedResultFlags(result); }
 :negx.l eal		is (opbig=0x40 & op67=2 & $(DAT_ALTER_ADDR_MODES))... & eal
-					{ local tmp = eal + zext(XF); negxsubflags(tmp); tmp = -tmp; eal=tmp; extendedResultFlags(tmp); }
+					{ local source = eal; local result = -source - zext(XF); CF = (source != 0) || (XF != 0); VF = (source & result) s< 0; XF = CF; eal = result; extendedResultFlags(result); }
 
 :nop				is opbig=0x4e & op37=14 & op02=1			{ }
 
@@ -2276,10 +2819,16 @@ define pcodeop rtm;
 :rts				is opbig=0x4e & op37=14 & op02=5		{ PC = *SP; SP = SP+4; return [PC]; }
 
 :sbcd Tyb,Txb		is op=8 & op48=16 & Txb & Tyb {
-	CF = (Txb < Tyb) || ( (XF == 1) && (Txb == Tyb) );
-	Txb = Txb - Tyb - XF;
-	Txb = bcdAdjust(Txb);
-	bcdflags(Txb);
+	local source:2 = zext(Tyb);
+	local dest:2 = zext(Txb);
+	local low:2 = (dest & 0xf) - (source & 0xf) - zext(XF);
+	local result:2 = dest - source - zext(XF) - (zext(low s< 0) * 6);
+	CF = dest < (source + zext(XF));
+	result = result - (zext(CF) * 0x60);
+	local byte:1 = result:1;
+	Txb = byte;
+	XF = CF;
+	ZF = ZF && (byte == 0);
 }
 
 :s^cc eab			is (op=5 & cc & op67=3 & $(DAT_ALTER_ADDR_MODES))... & eab				{ eab = -cc; }
@@ -2314,14 +2863,23 @@ define pcodeop stop;
 
 
 
-:subx.b Tyb,Txb			is op=9 & op8=1 & op67=0 & op45=0 & Tyb & Txb
-                                     { tmp0:1 = zext(XF); subxflags(Txb, Tyb); local tmp =tmp0+Tyb; Txb=Txb-tmp; extendedResultFlags(Txb); }
+:subx.b Tyb,Txb		is op=9 & op8=1 & op67=0 & op45=0 & Tyb & Txb
+	{ local source = Tyb; local dest = Txb; local result = dest - source - XF;
+	  CF = (dest < source) || ((XF != 0) && (dest == source));
+	  VF = ((dest ^ source) & (dest ^ result)) s< 0; XF = CF;
+	  Txb = result; extendedResultFlags(result); }
 
-:subx.w Tyw,Txw			is op=9 & op8=1 & op67=1 & op45=0 & Tyw & Txw
-                                     { tmp0:2 = zext(XF); subxflags(Txw, Tyw); local tmp =tmp0+Tyw; Txw=Txw-tmp; extendedResultFlags(Txw); }
+:subx.w Tyw,Txw		is op=9 & op8=1 & op67=1 & op45=0 & Tyw & Txw
+	{ local source = Tyw; local dest = Txw; local result = dest - source - zext(XF);
+	  CF = (dest < source) || ((XF != 0) && (dest == source));
+	  VF = ((dest ^ source) & (dest ^ result)) s< 0; XF = CF;
+	  Txw = result; extendedResultFlags(result); }
 
-:subx.l Ty,Tx			is op=9 & op8=1 & op67=2 & op45=0 & Ty & Tx
-                                       { tmp0:4 = zext(XF); subxflags(Tx, Ty); local tmp =tmp0+Ty; Tx=Tx-tmp; extendedResultFlags(Tx); }
+:subx.l Ty,Tx		is op=9 & op8=1 & op67=2 & op45=0 & Ty & Tx
+	{ local source = Ty; local dest = Tx; local result = dest - source - zext(XF);
+	  CF = (dest < source) || ((XF != 0) && (dest == source));
+	  VF = ((dest ^ source) & (dest ^ result)) s< 0; XF = CF;
+	  Tx = result; extendedResultFlags(result); }
 
 
 :swap regdn				is opbig=0x48 & op37=8 & regdn					{ logflags(); regdn = (regdn << 16) | (regdn>>16); resflags(regdn); }
@@ -2371,40 +2929,38 @@ define pcodeop stop;
 @endif
 
 # Condition codes
-fcc: "eq"	is fcode=0x01			{ tmp:1 = $(Z_FP); clearflags_fp(); export tmp; }
-fcc: "ne"	is fcode=0x0e			{ tmp:1 = !($(Z_FP)); clearflags_fp(); export tmp; } # note this is wrong in the manual
-fcc: "gt"	is fcode=0x12			{ tmp:1 = !($(NAN_FP) || $(Z_FP) || $(N_FP)); clearflags_fp(); export tmp; }
-fcc: "ngt"	is fcode=0x1d			{ tmp:1 = $(NAN_FP) || $(Z_FP) || $(N_FP); clearflags_fp(); export tmp; }
-fcc: "ge"	is fcode=0x13			{ tmp:1 = $(Z_FP) || !($(NAN_FP) || $(N_FP)); clearflags_fp(); export tmp; }
-fcc: "nge"	is fcode=0x1c			{ tmp:1 = $(NAN_FP) || ($(N_FP) && !$(Z_FP)); clearflags_fp(); export tmp; }
-fcc: "lt"	is fcode=0x14			{ tmp:1 = $(N_FP) && !($(NAN_FP) || $(Z_FP)); clearflags_fp(); export tmp; }
-fcc: "nlt"	is fcode=0x1b			{ tmp:1 = $(NAN_FP) || ($(Z_FP) || !$(N_FP)); clearflags_fp(); export tmp; }
-fcc: "le"	is fcode=0x15			{ tmp:1 = $(Z_FP) || ($(N_FP) && !$(NAN_FP)); clearflags_fp(); export tmp; }
-fcc: "nle"	is fcode=0x1a			{ tmp:1 = $(NAN_FP) || !($(N_FP) || $(Z_FP)); clearflags_fp(); export tmp; }
-fcc: "gl"	is fcode=0x16			{ tmp:1 = !($(NAN_FP) || $(Z_FP)); clearflags_fp(); export tmp; }
-fcc: "ngl"	is fcode=0x19			{ tmp:1 = $(NAN_FP) || $(Z_FP); clearflags_fp(); export tmp; }
-fcc: "gle"	is fcode=0x17			{ tmp:1 = $(NAN_FP); clearflags_fp(); export tmp; }
-fcc: "ngle"	is fcode=0x18			{ tmp:1 = $(NAN_FP); clearflags_fp(); export tmp; }
-
-fcc: "ogt"	is fcode=0x02			{ tmp:1 = !($(NAN_FP) || $(Z_FP) || $(N_FP)); clearflags_fp(); export tmp; }
-fcc: "ule"	is fcode=0x0d			{ tmp:1 = $(NAN_FP) || $(Z_FP) || $(N_FP); clearflags_fp(); export tmp; }
-fcc: "oge"	is fcode=0x03			{ tmp:1 = $(Z_FP) || !($(NAN_FP) || $(N_FP)); clearflags_fp(); export tmp; }
-fcc: "ult"	is fcode=0x0c			{ tmp:1 = $(NAN_FP) || ($(N_FP) && !$(Z_FP)); clearflags_fp(); export tmp; }
-fcc: "olt"	is fcode=0x04			{ tmp:1 = $(N_FP) && !($(NAN_FP) || $(Z_FP)); clearflags_fp(); export tmp; }
-fcc: "uge"	is fcode=0x0b			{ tmp:1 = $(NAN_FP) || $(Z_FP) || $(N_FP); clearflags_fp(); export tmp; }
-fcc: "ole"	is fcode=0x05			{ tmp:1 = $(Z_FP) || ($(N_FP) && !$(NAN_FP)); clearflags_fp(); export tmp; }
-fcc: "ugt"	is fcode=0x0a			{ tmp:1 = !$(NAN_FP) || !($(N_FP) || $(Z_FP)); clearflags_fp(); export tmp; }
-fcc: "ogl"	is fcode=0x06			{ tmp:1 = !($(NAN_FP) || $(Z_FP)); clearflags_fp(); export tmp; }
-fcc: "ueq"	is fcode=0x09			{ tmp:1 = $(NAN_FP) || $(Z_FP); clearflags_fp(); export tmp; }
-fcc: "or"	is fcode=0x07			{ tmp:1 = $(NAN_FP); clearflags_fp(); export tmp; }
-fcc: "un"	is fcode=0x08			{ tmp:1 = $(NAN_FP); clearflags_fp(); export tmp; }
-
+fcc: "eq"	is fcode=0x01			{ tmp:1 = $(Z_FP); export tmp; }
+fcc: "ne"	is fcode=0x0e			{ tmp:1 = !$(Z_FP); export tmp; }
+fcc: "gt"	is fcode=0x12			{ tmp:1 = !($(NAN_FP) || $(Z_FP) || $(N_FP)); export tmp; }
+fcc: "ngt"	is fcode=0x1d			{ tmp:1 = $(NAN_FP) || $(Z_FP) || $(N_FP); export tmp; }
+fcc: "ge"	is fcode=0x13			{ tmp:1 = $(Z_FP) || !($(NAN_FP) || $(N_FP)); export tmp; }
+fcc: "nge"	is fcode=0x1c			{ tmp:1 = $(NAN_FP) || $(N_FP); export tmp; }
+fcc: "lt"	is fcode=0x14			{ tmp:1 = $(N_FP); export tmp; }
+fcc: "nlt"	is fcode=0x1b			{ tmp:1 = !$(N_FP); export tmp; }
+fcc: "le"	is fcode=0x15			{ tmp:1 = $(Z_FP) || $(N_FP); export tmp; }
+fcc: "nle"	is fcode=0x1a			{ tmp:1 = $(NAN_FP) || !($(N_FP) || $(Z_FP)); export tmp; }
+fcc: "gl"	is fcode=0x16			{ tmp:1 = !($(NAN_FP) || $(Z_FP)); export tmp; }
+fcc: "ngl"	is fcode=0x19			{ tmp:1 = $(NAN_FP) || $(Z_FP); export tmp; }
+fcc: "gle"	is fcode=0x17			{ tmp:1 = !$(NAN_FP); export tmp; }
+fcc: "ngle"	is fcode=0x18			{ tmp:1 = $(NAN_FP); export tmp; }
+fcc: "ogt"	is fcode=0x02			{ tmp:1 = !($(NAN_FP) || $(Z_FP) || $(N_FP)); export tmp; }
+fcc: "ule"	is fcode=0x0d			{ tmp:1 = $(NAN_FP) || $(Z_FP) || $(N_FP); export tmp; }
+fcc: "oge"	is fcode=0x03			{ tmp:1 = $(Z_FP) || !($(NAN_FP) || $(N_FP)); export tmp; }
+fcc: "ult"	is fcode=0x0c			{ tmp:1 = $(NAN_FP) || $(N_FP); export tmp; }
+fcc: "olt"	is fcode=0x04			{ tmp:1 = $(N_FP); export tmp; }
+fcc: "uge"	is fcode=0x0b			{ tmp:1 = !$(N_FP); export tmp; }
+fcc: "ole"	is fcode=0x05			{ tmp:1 = $(Z_FP) || $(N_FP); export tmp; }
+fcc: "ugt"	is fcode=0x0a			{ tmp:1 = $(NAN_FP) || !($(N_FP) || $(Z_FP)); export tmp; }
+fcc: "ogl"	is fcode=0x06			{ tmp:1 = !($(NAN_FP) || $(Z_FP)); export tmp; }
+fcc: "ueq"	is fcode=0x09			{ tmp:1 = $(NAN_FP) || $(Z_FP); export tmp; }
+fcc: "or"	is fcode=0x07			{ tmp:1 = !$(NAN_FP); export tmp; }
+fcc: "un"	is fcode=0x08			{ tmp:1 = $(NAN_FP); export tmp; }
 fcc: "f"	is fcode=0x00			{ export 0:1; }
 fcc: "t"	is fcode=0x0f			{ export 1:1; }
 fcc: "sf"	is fcode=0x10			{ export 0:1; }
 fcc: "st"	is fcode=0x1f			{ export 1:1; }
-fcc: "seq"	is fcode=0x11			{ tmp:1 = $(Z_FP); clearflags_fp(); export tmp; }
-fcc: "sne"	is fcode=0x1e			{ tmp:1 = $(Z_FP); clearflags_fp(); export tmp; }
+fcc: "seq"	is fcode=0x11			{ tmp:1 = $(Z_FP); export tmp; }
+fcc: "sne"	is fcode=0x1e			{ tmp:1 = !$(Z_FP); export tmp; }
 
 @define FormatByteWordLongSimple "( ffmt=0 | ffmt=1 | ffmt=4 | ffmt=6 )"
 
@@ -2437,18 +2993,49 @@ fprec: "p"                  is ffmt=7              {}
 # 2 = Extended-Precision real
 # 3 = Packed-decimal real
 # 5 = Double-Precision real
+# round_to_integral(x, mode): x rounded to an integral value of its format; mode 0 is to
+# nearest, 1 toward zero, 2 up and 3 down.
+define pcodeop round_to_integral;
+# __m68k_fround(x, FPCR): x rounded by FPCR.RND to an integer, saturated at its size.
+define pcodeop __m68k_fround;
+
+# FPCR.RND (bits 5-4) counts up and down the other way round.
+macro fint(dest, source) {
+	local rnd:4 = (FPCR >> 4) & 3;
+	dest = round_to_integral(source, rnd ^ (rnd >> 1));
+}
+
+macro fintrz(dest, source) {
+	dest = round_to_integral(source, 1:4);
+}
+
+# The 96-bit extended format: sign and exponent, a zero word, the mantissa.
+e2xa: (regsan)		is savmod2=2 & regsan			{ export regsan; }
+e2xa: (regsan)+		is savmod2=3 & regsan			{ local tmp = regsan; regsan = regsan + 12; export tmp; }
+e2xa: -(regsan)		is savmod2=4 & regsan			{ regsan = regsan - 12; export regsan; }
+e2xa: (d16,regsan)	is savmod2=5 & regsan; d16		{ local tmp = regsan + d16; export tmp; }
+e2xa: (extw)		is savmod2=6; extw			[ pcmode=0; eanum=1; ] { build extw; export extw; }
+e2xa: (d16,PC)		is PC & savmod2=7 & regsan=2; d16	{ tmp:4 = inst_next - 2 + d16; export tmp; }
+e2xa: (extw)		is savmod2=7 & regsan=3; extw		[ pcmode=1; ] { build extw; export extw; }
+e2xa: (d16)".w"		is savmod2=7 & regsan=0; d16		{ export *[const]:4 d16; }
+e2xa: (d32)".l"		is savmod2=7 & regsan=1; d32		{ export *[const]:4 d32; }
+
 f_mem: e2l is ffmt=0; e2l { val:4 = e2l; tmp:10 = int2float(val); export tmp; }
 f_mem: e2w is ffmt=4; e2w { val:2 = e2w; tmp:10 = int2float(val); export tmp; }
 f_mem: e2b is ffmt=6; e2b { val:1 = e2b; tmp:10 = int2float(val); export tmp; }
 f_mem: e2l is ffmt=1; e2l { tmp:10 = float2float(e2l); export tmp; }
-f_mem: e2x is ffmt=2; e2x { tmp:10 = float2float(e2x); export tmp; }
+f_mem: e2xa is ffmt=2; e2xa { tmp:10 = 0; fload_x(tmp, e2xa); export tmp; }
+f_mem: "#( -1E"^signX^" * 2E"^exp^"*1."^mantissaX) is ffmt=2 & savmod1=7 & regtfan=4; signX & exponentX; expintbitX & mantissaX
+		[ exp=exponentX-0x3FFF; ]
+		{ local upper:2 = (signX << 15) | exponentX; local whole:8 = (expintbitX << 63) | mantissaX;
+		  tmp:10 = (zext(upper) << 64) | zext(whole); export tmp; }
 f_mem: e2x is ffmt=3; e2x { tmp:10 = float2float(e2x); export tmp; }
 f_mem: e2d is ffmt=5; e2d { tmp:10 = float2float(e2d); export tmp; }
 
 :fabs.^fprec f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x18) ... & f_mem
-							[ savmod2=savmod1; regtsan=regtfan; ] { fdst = abs(f_mem); } 
+							[ savmod2=savmod1; regtsan=regtfan; ] { fdst = abs(f_mem); resflags_fp(fdst); }
 
-:fabs fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x18	{ fdst = abs(fsrc); } 
+:fabs fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x18	{ fdst = abs(fsrc); resflags_fp(fdst); }
 
 @ifdef MC68040
 
@@ -2456,19 +3043,19 @@ fabsrnd: "s"  is fdst & fopmode=0x58  { tmp:4 = float2float(fdst); fdst = float2
 fabsrnd: "d"  is fdst & fopmode=0x5c  { tmp:8 = float2float(fdst); fdst = float2float(tmp); }
 
 :f^fabsrnd^"abs."^fprec f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fabsrnd & fprec & (fopmode=0x58 | fopmode=0x5c)) ... & f_mem
-											[ savmod2=savmod1; regtsan=regtfan; ] { fdst = abs(f_mem); build fabsrnd; } 
-:f^fabsrnd^"abs" fsrc, fdst				is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fabsrnd	& (fopmode=0x58 | fopmode=0x5c)	{ fdst = abs(fsrc); build fabsrnd; }
+											[ savmod2=savmod1; regtsan=regtfan; ] { fdst = abs(f_mem); build fabsrnd; resflags_fp(fdst); }
+:f^fabsrnd^"abs" fsrc, fdst				is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fabsrnd	& (fopmode=0x58 | fopmode=0x5c)	{ fdst = abs(fsrc); build fabsrnd; resflags_fp(fdst); }
 
 @endif # MC68040
 
 :facos.^fprec f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x1c) ... & f_mem
-								[ savmod2=savmod1; regtsan=regtfan; ] {  fdst = acos(f_mem);}
-:facos fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x1c		{ fdst = acos(fsrc); }
+								[ savmod2=savmod1; regtsan=regtfan; ] {  fdst = acos(f_mem); resflags_fp(fdst); }
+:facos fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x1c		{ fdst = acos(fsrc); resflags_fp(fdst); }
 
 
 :fadd.^fprec f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x22) ... & f_mem
-								[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f+ f_mem; }
-:fadd fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x22	{ fdst = fdst f+ fsrc; }
+								[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f+ f_mem; resflags_fp(fdst); }
+:fadd fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x22	{ fdst = fdst f+ fsrc; resflags_fp(fdst); }
 
 @ifdef MC68040
 
@@ -2476,37 +3063,37 @@ faddrnd: "s"	is fdst & fopmode=0x62	{ tmp:4 = float2float(fdst); fdst = float2fl
 faddrnd: "d"	is fdst & fopmode=0x66	{ tmp:8 = float2float(fdst); fdst = float2float(tmp); }
 
 :f^faddrnd^"add."^fprec f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & faddrnd & fprec & (fopmode=0x62 | fopmode=0x66)) ... & f_mem
-											[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f+ f_mem; build faddrnd; }
-:f^faddrnd^"add" fsrc, fdst				is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & faddrnd & (fopmode=0x62 | fopmode=0x66)	{ fdst = fdst f+ fsrc; build faddrnd; }
+											[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f+ f_mem; build faddrnd; resflags_fp(fdst); }
+:f^faddrnd^"add" fsrc, fdst				is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & faddrnd & (fopmode=0x62 | fopmode=0x66)	{ fdst = fdst f+ fsrc; build faddrnd; resflags_fp(fdst); }
 
 @endif # MC68040
 
 :fasin.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x0c) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = asin(f_mem);}
-:fasin			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x0c		{ fdst = asin(fsrc);}
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = asin(f_mem); resflags_fp(fdst); }
+:fasin			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x0c		{ fdst = asin(fsrc); resflags_fp(fdst); }
 
 :fatan.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x0a) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = atan(f_mem);}
-:fatan			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x0a		{ fdst = atan(fsrc);}
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = atan(f_mem); resflags_fp(fdst); }
+:fatan			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x0a		{ fdst = atan(fsrc); resflags_fp(fdst); }
 
 :fatanh.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 &  fdst & fprec & fopmode=0x0d) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = tanh(f_mem);}
-:fatanh			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x0d		{ fdst = tanh(fsrc);}
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = tanh(f_mem); resflags_fp(fdst); }
+:fatanh			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x0d		{ fdst = tanh(fsrc); resflags_fp(fdst); }
 
 :fb^fcc^".w"  addr16			is fop=15 & $(FP_FCOP) & f0808=0 & f0707=1 & fsize=0 & fcc; addr16	{ if (fcc) goto addr16; }
 :fb^fcc^".l"  addr32 			is fop=15 & $(FP_FCOP) & f0808=0 & f0707=1 & fsize=1 & fcc; addr32	{ if (fcc) goto addr32; }
 
 :fcmp.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x38) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { local result = fdst f- f_mem; resflags_fp(result); }
-:fcmp			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x38	{ local result=fdst f- fsrc; resflags_fp(result); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { cmpflags_fp(fdst, f_mem); }
+:fcmp			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x38	{ cmpflags_fp(fdst, fsrc); }
 
 :fcos.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x1d) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = cos(f_mem);}
-:fcos			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x1d	{ fdst = cos(fsrc);}
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = cos(f_mem); resflags_fp(fdst); }
+:fcos			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x1d	{ fdst = cos(fsrc); resflags_fp(fdst); }
 
 :fcosh.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x19) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = cosh(f_mem);}
-:fcosh			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x19	{ fdst = cos(fsrc);}
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = cosh(f_mem); resflags_fp(fdst); }
+:fcosh			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x19	{ fdst = cos(fsrc); resflags_fp(fdst); }
 
 :fdb^fcc fcnt, addr16		is fop=15 & $(FP_FCOP) & f0308=9 & fcnt; f0615=0 & fcc; addr16
       { if (fcc) goto inst_next;
@@ -2516,8 +3103,8 @@ faddrnd: "d"	is fdst & fopmode=0x66	{ tmp:8 = float2float(fdst); fdst = float2fl
       }
 
 :fdiv.^fprec f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x20) ... & f_mem
-								[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f/ f_mem;}
-:fdiv fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x20	{ fdst = fdst f/ fsrc;}
+								[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f/ f_mem; resflags_fp(fdst); }
+:fdiv fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x20	{ fdst = fdst f/ fsrc; resflags_fp(fdst); }
 
 @ifdef MC68040
 
@@ -2525,55 +3112,55 @@ fdivrnd: "s"	is fdst & fopmode=0x60		{ tmp:4 = float2float(fdst); fdst = float2f
 fdivrnd: "d"	is fdst & fopmode=0x64		{ tmp:8 = float2float(fdst); fdst = float2float(tmp); }
 
 :f^fdivrnd^"div."^fprec f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fdivrnd & fprec & (fopmode=0x60 | fopmode=0x64)) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f/ f_mem; build fdivrnd; }
-:f^fdivrnd^"div" fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fdivrnd & (fopmode=0x60 | fopmode=0x64)	{ fdst = fdst f/ fsrc; build fdivrnd; }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f/ f_mem; build fdivrnd; resflags_fp(fdst); }
+:f^fdivrnd^"div" fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fdivrnd & (fopmode=0x60 | fopmode=0x64)	{ fdst = fdst f/ fsrc; build fdivrnd; resflags_fp(fdst); }
 
 @endif # MC68040
 
 
 :fetox.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec& fopmode=0x10) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fetox(f_mem); }
-:fetox			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x10		{ fdst = fetox(fsrc); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fetox(f_mem); resflags_fp(fdst); }
+:fetox			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x10		{ fdst = fetox(fsrc); resflags_fp(fdst); }
 
 :fetoxm1.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x08) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fetoxm1(f_mem); }
-:fetoxm1		fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x08		{ fdst = fetoxm1(fsrc); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fetoxm1(f_mem); resflags_fp(fdst); }
+:fetoxm1		fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x08		{ fdst = fetoxm1(fsrc); resflags_fp(fdst); }
 
 :fgetexp.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst &fprec & fopmode=0x1e) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fgetexp(f_mem); }
-:fgetexp		fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x1e		{ fdst = fgetexp(fsrc); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fgetexp(f_mem); resflags_fp(fdst); }
+:fgetexp		fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x1e		{ fdst = fgetexp(fsrc); resflags_fp(fdst); }
 
 :fgetman.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x1f) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fgetman(f_mem); }
-:fgetman		fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x1f		{ fdst = fgetman(fsrc); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fgetman(f_mem); resflags_fp(fdst); }
+:fgetman		fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x1f		{ fdst = fgetman(fsrc); resflags_fp(fdst); }
 
 :fint.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x01) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fint(f_mem, FPCR); }
-:fint			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x01		{ fdst = fint(fsrc); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fint(fdst, f_mem); resflags_fp(fdst); }
+:fint			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x01		{ fint(fdst, fsrc); resflags_fp(fdst); }
 
 :fintrz.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x03) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { tmp:8 = trunc(f_mem); fdst = int2float(tmp); }
-:fintrz			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x03	{ tmp:8 = trunc(fsrc); fdst = int2float(tmp); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fintrz(fdst, f_mem); resflags_fp(fdst); }
+:fintrz			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x03	{ fintrz(fdst, fsrc); resflags_fp(fdst); }
 
 :flog10.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x15) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = flog10(f_mem); }
-:flog10			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x15		{ fdst = flog10(fsrc); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = flog10(f_mem); resflags_fp(fdst); }
+:flog10			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x15		{ fdst = flog10(fsrc); resflags_fp(fdst); }
 
 :flog2.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x16) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = flog2(f_mem); }
-:flog2			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x16		{ fdst = flog2(fsrc); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = flog2(f_mem); resflags_fp(fdst); }
+:flog2			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x16		{ fdst = flog2(fsrc); resflags_fp(fdst); }
 
 :flogn.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x14) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = flogn(f_mem); }
-:flogn			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x14		{ fdst = flogn(fsrc); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = flogn(f_mem); resflags_fp(fdst); }
+:flogn			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x14		{ fdst = flogn(fsrc); resflags_fp(fdst); }
 
 :flognp1.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x06) ... & f_mem
-									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = flognp1(f_mem); }
-:flognp1		fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x06		{ fdst = flognp1(fsrc); }
+									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = flognp1(f_mem); resflags_fp(fdst); }
+:flognp1		fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x06		{ fdst = flognp1(fsrc); resflags_fp(fdst); }
 
 :fmod.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0& fdst & fprec & fopmode=0x21) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fmod(f_mem); }
-:fmod			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x21		{ fdst = fmod(fsrc); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fmod(f_mem); resflags_fp(fdst); }
+:fmod			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x21		{ fdst = fmod(fsrc); resflags_fp(fdst); }
 
 :fmove.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x00) ... & f_mem
 									[ savmod2=savmod1; regtsan=regtfan; ] { fdst = f_mem; resflags_fp(fdst); }
@@ -2587,35 +3174,35 @@ fmovernd: "s"                   is fdst & fopmode=0x40        { tmp:4 = float2fl
 fmovernd: "d"                   is fdst & fopmode=0x44        { tmp:8 = float2float(fdst); fdst = float2float(tmp); }
 
 :f^fmovernd^"move."^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fmovernd & fprec & (fopmode=0x40 | fopmode=0x44)) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = f_mem; build fmovernd; }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = f_mem; build fmovernd; resflags_fp(fdst); }
 :f^fmovernd^"move" 			fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fmovernd & (fopmode=0x40 | fopmode=0x44)
-										{ fdst = fsrc; build fmovernd; }
+										{ fdst = fsrc; build fmovernd; resflags_fp(fdst); }
 
 @endif # MC68040
 
 #TODO: Documented decoding (w/ coprocess id in bits 10-12) conflicts with ASL instruction and differs from Instruction Format Summary
 # Convert float in fdst to an int and then move to byte
 :fmove.b fdst, e2b	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); frm=1 & f1315=3 & fdst & fkfacreg & ffmt=6; e2b
-                                                [ savmod2=savmod1; regtsan=regtfan; ] { e2b = trunc(fdst); }
+                                                [ savmod2=savmod1; regtsan=regtfan; ] { e2b = __m68k_fround(fdst, FPCR); }
 
 # Convert float in fdst to an int and then move to word 16-bits
 :fmove.w fdst, e2w			is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); frm=1 & f1315=3 & fdst & fkfacreg & ffmt=4; e2w
-							[ savmod2=savmod1; regtsan=regtfan; ] { e2w = trunc(fdst); }
+							[ savmod2=savmod1; regtsan=regtfan; ] { e2w = __m68k_fround(fdst, FPCR); }
 
 # Convert float in fdst to an int and then move to long 32-bits
 :fmove.l fdst, e2l			is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); frm=1 & f1315=3 & fdst & fkfacreg & ffmt=0; e2l
-							[ savmod2=savmod1; regtsan=regtfan; ] { e2l = trunc(fdst); }
+							[ savmod2=savmod1; regtsan=regtfan; ] { e2l = __m68k_fround(fdst, FPCR); }
 
 # destination is single float (32-bits)
 :fmove.s fdst, e2l			is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); frm=1 & f1315=3 & fdst & fkfacreg & ffmt=1; e2l
-							[ savmod2=savmod1; regtsan=regtfan; ] { e2l = float2float(fdst); resflags_fp(e2l); }
+							[ savmod2=savmod1; regtsan=regtfan; ] { e2l = float2float(fdst); }
 
-:fmove.^fprec fdst, e2x		is op=15 & $(FP_COP) & op68=0 & $(MEM_ALTER_ADDR_MODES); frm=1 & f1315=3 & fdst & fkfacreg & $(FPREC_X); e2x
-							[ savmod2=savmod1; regtsan=regtfan; ] { e2x = float2float(fdst); resflags_fp(e2x); }
+:fmove.^fprec fdst, e2xa		is op=15 & $(FP_COP) & op68=0 & $(MEM_ALTER_ADDR_MODES); frm=1 & f1315=3 & fdst & fkfacreg & $(FPREC_X); e2xa
+							[ savmod2=savmod1; regtsan=regtfan; ] { local value:10 = fdst; fstore_x(e2xa, value); }
 
 # Double float (64-bits)
 :fmove.^fprec fdst, e2d		is op=15 & $(FP_COP) & op68=0 & $(MEM_ALTER_ADDR_MODES); frm=1 & f1315=3 & fdst & fkfacreg & $(FPREC_D); e2d
-							[ savmod2=savmod1; regtsan=regtfan; ] { e2d = float2float(fdst); resflags_fp(e2d); }
+							[ savmod2=savmod1; regtsan=regtfan; ] { e2d = float2float(fdst); }
 
 kfact: {"#"fkfactor}	is fkfactor & $(FPREC_P)  { local tmp:4 = fkfactor; export *[const]:4 tmp; }
 kfact: {fkfacreg}	is fkfacreg & $(FPREC_Pd) { export fkfacreg; }
@@ -2629,8 +3216,8 @@ kfact: {fkfacreg}	is fkfacreg & $(FPREC_Pd) { export fkfacreg; }
 #Special case for FMOVEM.L and must occur before it within this file
 :fmove.l	e2l, FPCR	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPCR; f1415=2 & fdr=0 & f1012=4 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { FPCR = e2l; }
 :fmove.l	FPCR, e2l	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPCR; f1415=2 & fdr=1 & f1012=4 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { e2l = FPCR; }
-:fmove.l	e2l, FPSR	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPSR; f1415=2 & fdr=0 & f1012=2 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { FPSR = e2l; }
-:fmove.l	FPSR, e2l	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPSR; f1415=2 & fdr=1 & f1012=2 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { e2l = FPSR; }
+:fmove.l	e2l, FPSR	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPSR; f1415=2 & fdr=0 & f1012=2 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { FPSR = e2l; unpackFPSR(); }
+:fmove.l	FPSR, e2l	is op=15 & $(FP_COP) & $(DAT_ALTER_ADDR_MODES) & op68=0 & FPSR; f1415=2 & fdr=1 & f1012=2 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { packFPSR(); e2l = FPSR; }
 :fmove.l	e2l, FPIAR	is op=15 & $(FP_COP) & op68=0 & FPIAR; f1415=2 & fdr=0 & f1012=1 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { FPIAR = e2l; }
 :fmove.l	FPIAR, e2l	is op=15 & $(FP_COP) & op68=0 & FPIAR; f1415=2 & fdr=1 & f1012=1 & f0009=0; e2l [ savmod2=savmod1; regtsan=regtfan; ] { e2l = FPIAR; }
 
@@ -2645,79 +3232,79 @@ romconst:   is fromoffset=0x35  { tmp1:8 = 10000:8; tmp:10 = int2float(tmp1); ex
 romconst:   is fromoffset=0x36  { tmp1:8 = 100000000:8; tmp:10 = int2float(tmp1); export tmp; }
 romconst:   is fromoffset	{ tmp1:8 = 0x0:8; tmp:10 = int2float(tmp1); export tmp; }
 
-:fmovecr.x      "#"^fromoffset, fdst  is op=15 & $(FP_COP) & op08=0; f1015=0x17 & fdst & fromoffset & romconst     { fdst = romconst; }
+:fmovecr.x      "#"^fromoffset, fdst  is op=15 & $(FP_COP) & op08=0; f1015=0x17 & fdst & fromoffset & romconst     { fdst = romconst; resflags_fp(fdst); }
 
 # Memory to Floating point register, forward direction
-m2fpF7:   FP0				is FP0 & frlist7=1			{ FP0 = *movemptr; movemptr = movemptr + 12; }
+m2fpF7:   FP0				is FP0 & frlist7=1			{ fload_x(FP0, movemptr); movemptr = movemptr + 12; }
 m2fpF7:						is frlist7=0				{ }
-m2fpF6:   m2fpF7" "FP1		is FP1 & frlist6=1 & m2fpF7	{ FP1 = *movemptr; movemptr = movemptr + 12; }
+m2fpF6:   m2fpF7" "FP1		is FP1 & frlist6=1 & m2fpF7	{ fload_x(FP1, movemptr); movemptr = movemptr + 12; }
 m2fpF6:   m2fpF7			is frlist6=0 & m2fpF7		{ }
-m2fpF5:   m2fpF6" "FP2		is FP2 & frlist5=1 & m2fpF6	{ FP2 = *movemptr; movemptr = movemptr + 12; }
+m2fpF5:   m2fpF6" "FP2		is FP2 & frlist5=1 & m2fpF6	{ fload_x(FP2, movemptr); movemptr = movemptr + 12; }
 m2fpF5:   m2fpF6			is frlist5=0 & m2fpF6		{ }
-m2fpF4:   m2fpF5" "FP3		is FP3 & frlist4=1 & m2fpF5	{ FP3 = *movemptr; movemptr = movemptr + 12; }
+m2fpF4:   m2fpF5" "FP3		is FP3 & frlist4=1 & m2fpF5	{ fload_x(FP3, movemptr); movemptr = movemptr + 12; }
 m2fpF4:   m2fpF5			is frlist4=0 & m2fpF5		{ }
-m2fpF3:   m2fpF4" "FP4		is FP4 & frlist3=1 & m2fpF4	{ FP4 = *movemptr; movemptr = movemptr + 12; }
+m2fpF3:   m2fpF4" "FP4		is FP4 & frlist3=1 & m2fpF4	{ fload_x(FP4, movemptr); movemptr = movemptr + 12; }
 m2fpF3:   m2fpF4			is frlist3=0 & m2fpF4		{ }
-m2fpF2:   m2fpF3" "FP5		is FP5 & frlist2=1 & m2fpF3	{ FP5 = *movemptr; movemptr = movemptr + 12; }
+m2fpF2:   m2fpF3" "FP5		is FP5 & frlist2=1 & m2fpF3	{ fload_x(FP5, movemptr); movemptr = movemptr + 12; }
 m2fpF2:   m2fpF3			is frlist2=0 & m2fpF3		{ }
-m2fpF1:   m2fpF2" "FP6		is FP6 & frlist1=1 & m2fpF2	{ FP6 = *movemptr; movemptr = movemptr + 12; }
+m2fpF1:   m2fpF2" "FP6		is FP6 & frlist1=1 & m2fpF2	{ fload_x(FP6, movemptr); movemptr = movemptr + 12; }
 m2fpF1:   m2fpF2			is frlist1=0 & m2fpF2		{ }
-m2fpF0: { m2fpF1" "FP7 }	is FP7 & frlist0=1 & m2fpF1	{ FP7 = *movemptr; movemptr = movemptr + 12; }
+m2fpF0: { m2fpF1" "FP7 }	is FP7 & frlist0=1 & m2fpF1	{ fload_x(FP7, movemptr); movemptr = movemptr + 12; }
 m2fpF0: { m2fpF1 }			is frlist0=0 & m2fpF1		{ }
 
 # Memory to Floating point register, reverse direction
-m2fpR7:   FP7				is FP7 & frlist7=1			{ movemptr = movemptr - 12; FP7 = *movemptr; }
+m2fpR7:   FP7				is FP7 & frlist7=1			{ movemptr = movemptr - 12; fload_x(FP7, movemptr); }
 m2fpR7:						is frlist7=0				{ }
-m2fpR6:   m2fpR7" "FP6		is FP6 & frlist6=1 & m2fpR7	{ movemptr = movemptr - 12; FP6 = *movemptr; }
+m2fpR6:   m2fpR7" "FP6		is FP6 & frlist6=1 & m2fpR7	{ movemptr = movemptr - 12; fload_x(FP6, movemptr); }
 m2fpR6:   m2fpR7			is frlist6=0 & m2fpR7		{ }
-m2fpR5:   m2fpR6" "FP5		is FP5 & frlist5=1 & m2fpR6	{ movemptr = movemptr - 12; FP5 = *movemptr; }
+m2fpR5:   m2fpR6" "FP5		is FP5 & frlist5=1 & m2fpR6	{ movemptr = movemptr - 12; fload_x(FP5, movemptr); }
 m2fpR5:   m2fpR6			is frlist5=0 & m2fpR6		{ }
-m2fpR4:   m2fpR5" "FP4		is FP4 & frlist4=1 & m2fpR5	{ movemptr = movemptr - 12; FP4 = *movemptr; }
+m2fpR4:   m2fpR5" "FP4		is FP4 & frlist4=1 & m2fpR5	{ movemptr = movemptr - 12; fload_x(FP4, movemptr); }
 m2fpR4:   m2fpR5			is frlist4=0 & m2fpR5		{ }
-m2fpR3:   m2fpR4" "FP3		is FP3 & frlist3=1 & m2fpR4	{ movemptr = movemptr - 12; FP3 = *movemptr; }
+m2fpR3:   m2fpR4" "FP3		is FP3 & frlist3=1 & m2fpR4	{ movemptr = movemptr - 12; fload_x(FP3, movemptr); }
 m2fpR3:   m2fpR4			is frlist3=0 & m2fpR4		{ }
-m2fpR2:   m2fpR3" "FP2		is FP2 & frlist2=1 & m2fpR3	{ movemptr = movemptr - 12; FP2 = *movemptr; }
+m2fpR2:   m2fpR3" "FP2		is FP2 & frlist2=1 & m2fpR3	{ movemptr = movemptr - 12; fload_x(FP2, movemptr); }
 m2fpR2:   m2fpR3			is frlist2=0 & m2fpR3		{ }
-m2fpR1:   m2fpR2" "FP1		is FP1 & frlist1=1 & m2fpR2	{ movemptr = movemptr - 12; FP1 = *movemptr; }
+m2fpR1:   m2fpR2" "FP1		is FP1 & frlist1=1 & m2fpR2	{ movemptr = movemptr - 12; fload_x(FP1, movemptr); }
 m2fpR1:   m2fpR2			is frlist1=0 & m2fpR2		{ }
-m2fpR0: { m2fpR1" "FP0 }	is FP0 & frlist0=1 & m2fpR1	{ movemptr = movemptr - 12; FP0 = *movemptr; }
+m2fpR0: { m2fpR1" "FP0 }	is FP0 & frlist0=1 & m2fpR1	{ movemptr = movemptr - 12; fload_x(FP0, movemptr); }
 m2fpR0: { m2fpR1 }			is frlist0=0 & m2fpR1		{ }
 
 
 # Floating point register to Memory, forward direction
-fp2mF7:   FP0				is FP0 & frlist7=1			{ *movemptr = FP0; movemptr = movemptr + 12; }
+fp2mF7:   FP0				is FP0 & frlist7=1			{ fstore_x(movemptr, FP0); movemptr = movemptr + 12; }
 fp2mF7:						is frlist7=0				{ }
-fp2mF6:   fp2mF7" "FP1		is FP1 & frlist6=1 & fp2mF7	{ *movemptr = FP1; movemptr = movemptr + 12; }
+fp2mF6:   fp2mF7" "FP1		is FP1 & frlist6=1 & fp2mF7	{ fstore_x(movemptr, FP1); movemptr = movemptr + 12; }
 fp2mF6:   fp2mF7			is frlist6=0 & fp2mF7		{ }
-fp2mF5:   fp2mF6" "FP2		is FP2 & frlist5=1 & fp2mF6	{ *movemptr = FP2; movemptr = movemptr + 12; }
+fp2mF5:   fp2mF6" "FP2		is FP2 & frlist5=1 & fp2mF6	{ fstore_x(movemptr, FP2); movemptr = movemptr + 12; }
 fp2mF5:   fp2mF6			is frlist5=0 & fp2mF6		{ }
-fp2mF4:   fp2mF5" "FP3		is FP3 & frlist4=1 & fp2mF5	{ *movemptr = FP3; movemptr = movemptr + 12; }
+fp2mF4:   fp2mF5" "FP3		is FP3 & frlist4=1 & fp2mF5	{ fstore_x(movemptr, FP3); movemptr = movemptr + 12; }
 fp2mF4:   fp2mF5			is frlist4=0 & fp2mF5		{ }
-fp2mF3:   fp2mF4" "FP4		is FP4 & frlist3=1 & fp2mF4	{ *movemptr = FP4; movemptr = movemptr + 12; }
+fp2mF3:   fp2mF4" "FP4		is FP4 & frlist3=1 & fp2mF4	{ fstore_x(movemptr, FP4); movemptr = movemptr + 12; }
 fp2mF3:   fp2mF4			is frlist3=0 & fp2mF4		{ }
-fp2mF2:   fp2mF3" "FP5		is FP5 & frlist2=1 & fp2mF3	{ *movemptr = FP5; movemptr = movemptr + 12; }
+fp2mF2:   fp2mF3" "FP5		is FP5 & frlist2=1 & fp2mF3	{ fstore_x(movemptr, FP5); movemptr = movemptr + 12; }
 fp2mF2:   fp2mF3			is frlist2=0 & fp2mF3		{ }
-fp2mF1:   fp2mF2" "FP6		is FP6 & frlist1=1 & fp2mF2	{ *movemptr = FP6; movemptr = movemptr + 12; }
+fp2mF1:   fp2mF2" "FP6		is FP6 & frlist1=1 & fp2mF2	{ fstore_x(movemptr, FP6); movemptr = movemptr + 12; }
 fp2mF1:   fp2mF2			is frlist1=0 & fp2mF2		{ }
-fp2mF0: { fp2mF1" "FP7 }	is FP7 & frlist0=1 & fp2mF1	{ *movemptr = FP7; movemptr = movemptr + 12; }
+fp2mF0: { fp2mF1" "FP7 }	is FP7 & frlist0=1 & fp2mF1	{ fstore_x(movemptr, FP7); movemptr = movemptr + 12; }
 fp2mF0: { fp2mF1 }			is frlist0=0 & fp2mF1		{ }
 
 # Floating point register to Memory, reverse direction
-fp2mR7:   FP7				is FP7 & frlist7=1			{ movemptr = movemptr - 12; *movemptr = FP7; }
+fp2mR7:   FP7				is FP7 & frlist7=1			{ movemptr = movemptr - 12; fstore_x(movemptr, FP7); }
 fp2mR7:						is frlist7=0				{ }
-fp2mR6:   fp2mR7" "FP6		is FP6 & frlist6=1 & fp2mR7	{ movemptr = movemptr - 12; *movemptr = FP6; }
+fp2mR6:   fp2mR7" "FP6		is FP6 & frlist6=1 & fp2mR7	{ movemptr = movemptr - 12; fstore_x(movemptr, FP6); }
 fp2mR6:   fp2mR7			is frlist6=0 & fp2mR7		{ }
-fp2mR5:   fp2mR6" "FP5		is FP5 & frlist5=1 & fp2mR6	{ movemptr = movemptr - 12; *movemptr = FP5; }
+fp2mR5:   fp2mR6" "FP5		is FP5 & frlist5=1 & fp2mR6	{ movemptr = movemptr - 12; fstore_x(movemptr, FP5); }
 fp2mR5:   fp2mR6			is frlist5=0 & fp2mR6		{ }
-fp2mR4:   fp2mR5" "FP4		is FP4 & frlist4=1 & fp2mR5	{ movemptr = movemptr - 12; *movemptr = FP4; }
+fp2mR4:   fp2mR5" "FP4		is FP4 & frlist4=1 & fp2mR5	{ movemptr = movemptr - 12; fstore_x(movemptr, FP4); }
 fp2mR4:   fp2mR5			is frlist4=0 & fp2mR5		{ }
-fp2mR3:   fp2mR4" "FP3		is FP3 & frlist3=1 & fp2mR4	{ movemptr = movemptr - 12; *movemptr = FP3; }
+fp2mR3:   fp2mR4" "FP3		is FP3 & frlist3=1 & fp2mR4	{ movemptr = movemptr - 12; fstore_x(movemptr, FP3); }
 fp2mR3:   fp2mR4			is frlist3=0 & fp2mR4		{ }
-fp2mR2:   fp2mR3" "FP2		is FP2 & frlist2=1 & fp2mR3	{ movemptr = movemptr - 12; *movemptr = FP2; }
+fp2mR2:   fp2mR3" "FP2		is FP2 & frlist2=1 & fp2mR3	{ movemptr = movemptr - 12; fstore_x(movemptr, FP2); }
 fp2mR2:   fp2mR3			is frlist2=0 & fp2mR3		{ }
-fp2mR1:   fp2mR2" "FP1		is FP1 & frlist1=1 & fp2mR2	{ movemptr = movemptr - 12; *movemptr = FP1; }
+fp2mR1:   fp2mR2" "FP1		is FP1 & frlist1=1 & fp2mR2	{ movemptr = movemptr - 12; fstore_x(movemptr, FP1); }
 fp2mR1:   fp2mR2			is frlist1=0 & fp2mR2		{ }
-fp2mR0: { fp2mR1" "FP0 }	is FP0 & frlist0=1 & fp2mR1	{ movemptr = movemptr - 12; *movemptr = FP0; }
+fp2mR0: { fp2mR1" "FP0 }	is FP0 & frlist0=1 & fp2mR1	{ movemptr = movemptr - 12; fstore_x(movemptr, FP0); }
 fp2mR0: { fp2mR1 }			is frlist0=0 & fp2mR1		{ }
 
 
@@ -2769,7 +3356,7 @@ define pcodeop fmovem;
 # Memory to Floating point control register
 m2fpC2:   FPCR				is FPCR & f12=1				{ FPCR = *movemptr; movemptr = movemptr + 12; }
 m2fpC2:   					is f12=0					{ }
-m2fpC1:   m2fpC2" "FPSR		is FPSR & f11=1 & m2fpC2	{ FPSR = *movemptr; movemptr = movemptr + 12; }
+m2fpC1:   m2fpC2" "FPSR		is FPSR & f11=1 & m2fpC2	{ FPSR = *movemptr; unpackFPSR(); movemptr = movemptr + 12; }
 m2fpC1:   m2fpC2			is f11=0 & m2fpC2			{ }
 m2fpC0: { m2fpC1" "FPIAR }	is FPIAR & f10=1 & m2fpC1	{ FPIAR = *movemptr; movemptr = movemptr + 12; }
 m2fpC0: { m2fpC1 }			is f10=0 & m2fpC1			{ }
@@ -2777,7 +3364,7 @@ m2fpC0: { m2fpC1 }			is f10=0 & m2fpC1			{ }
 # Floating point control register to Memory
 fp2mC2:   FPCR				is FPCR & f12=1				{ *movemptr = FPCR; movemptr = movemptr + 12; }
 fp2mC2:   					is f12=0					{ }
-fp2mC1:   fp2mC2" "FPSR		is FPSR & f11=1 & fp2mC2	{ *movemptr = FPSR; movemptr = movemptr + 12; }
+fp2mC1:   fp2mC2" "FPSR		is FPSR & f11=1 & fp2mC2	{ packFPSR(); *movemptr = FPSR; movemptr = movemptr + 12; }
 fp2mC1:   fp2mC2			is f11=0 & fp2mC2			{ }
 fp2mC0: { fp2mC1" "FPIAR }	is FPIAR & f10=1 & fp2mC1	{ *movemptr = FPIAR; movemptr = movemptr + 12; }
 fp2mC0: { fp2mC1 }			is f10=0 & fp2mC1			{ }
@@ -2786,51 +3373,51 @@ fp2mC0: { fp2mC1 }			is f10=0 & fp2mC1			{ }
 :fmovem.l   e2l, m2fpC0		is op=15 & $(FP_COP) & $(MEM_ALTER_ADDR_MODES) & op68=0; f1315=4 & f0009=0 & m2fpC0; e2l   [ savmod2=savmod1; regtsan=regtfan; ] { movemptr = e2l; build m2fpC0; }
 
 :fmul.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x23) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f* f_mem; }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f* f_mem; resflags_fp(fdst); }
 :fmul fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x23
-										{fdst = fdst f* fsrc; }
+										{fdst = fdst f* fsrc; resflags_fp(fdst); }
 @ifdef MC68040
 
 fmulrnd: "s"	is fdst & fopmode=0x63		{ tmp:4 = float2float(fdst); fdst = float2float(tmp); }
 fmulrnd: "d"	is fdst & fopmode=0x67		{ tmp:8 = float2float(fdst); fdst = float2float(tmp); }
 
 :f^fmulrnd^"mul."^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fmulrnd & (fopmode=0x63 | fopmode=0x67)) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f* f_mem; build fmulrnd; }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f* f_mem; build fmulrnd; resflags_fp(fdst); }
 
 :f^fmulrnd^"mul" fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fmulrnd & (fopmode=0x63 | fopmode=0x67)
-										{fdst = fdst f* fsrc; build fmulrnd; }
+										{fdst = fdst f* fsrc; build fmulrnd; resflags_fp(fdst); }
 @endif # MC68040
 
 :fneg.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x1a) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = f- f_mem; }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = f- f_mem; resflags_fp(fdst); }
 :fneg			fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x1a
-										{ fdst = f- fsrc; }
+										{ fdst = f- fsrc; resflags_fp(fdst); }
 @ifdef MC68040
 
 fnegrnd: "s"	is fdst & fopmode=0x5a		{ tmp:4 = float2float(fdst); fdst = float2float(tmp); }
 fnegrnd: "d"	is fdst & fopmode=0x5e		{ tmp:8 = float2float(fdst); fdst = float2float(tmp); }
 
 :f^fnegrnd^"neg."^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fnegrnd & (fopmode=0x5a | fopmode=0x5e)) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = f- f_mem; build fnegrnd; }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = f- f_mem; build fnegrnd; resflags_fp(fdst); }
 :f^fnegrnd^"neg"		fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fnegrnd & (fopmode=0x5a | fopmode=0x5e)
-										{ fdst = f- fsrc; build fnegrnd; }
+										{ fdst = f- fsrc; build fnegrnd; resflags_fp(fdst); }
 @endif # MC68040
 
 :fnop							is fop=15 & $(FP_FCOP) & f0008=0x080; fword=0     { }
 
 :frem.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x25) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = frem(f_mem); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = frem(f_mem); resflags_fp(fdst); }
 :frem			fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x25
-										{ fdst = frem(fsrc); }
+										{ fdst = frem(fsrc); resflags_fp(fdst); }
 
 :frestore		eal			is (op=15 & $(FP_COP) & op68=5 & $(POSTINC_CTL_ADDR_MODES))... & eal   { restoreFPUStateFrame(eal); }
 
 :fsave			eal			is (op=15 & $(FP_COP) & op68=4 & $(PREDEC_CTL_ADDR_MODES))... & eal    { saveFPUStateFrame(eal); }
 
 :fscale.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x26) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fscale(f_mem); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fscale(f_mem); resflags_fp(fdst); }
 :fscale			fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x26
-										{ fdst = fscale(fsrc); }
+										{ fdst = fscale(fsrc); resflags_fp(fdst); }
 
 # Need to set the destination to all 1s if the condition is true, else set to 0
 #
@@ -2839,78 +3426,78 @@ fnegrnd: "d"	is fdst & fopmode=0x5e		{ tmp:8 = float2float(fdst); fdst = float2f
 	{ e2b = fcc * 0xff; }
 
 :fsgldiv.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x24) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { tmp:4 = float2float(fdst f/ f_mem); fdst = float2float(tmp); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { tmp:4 = float2float(fdst f/ f_mem); fdst = float2float(tmp); resflags_fp(fdst); }
 :fsgldiv		fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x24
-										{ tmp:4 = float2float(fdst f/ fsrc); fdst = float2float(tmp); }
+										{ tmp:4 = float2float(fdst f/ fsrc); fdst = float2float(tmp); resflags_fp(fdst); }
 
 # Floating point single precision multiply
 # TODO: set condition flags
 :fsglmul.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec  & fopmode=0x27) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] {tmp:4 = float2float(fdst f* f_mem); fdst = float2float(tmp); }
+										[ savmod2=savmod1; regtsan=regtfan; ] {tmp:4 = float2float(fdst f* f_mem); fdst = float2float(tmp); resflags_fp(fdst); }
 :fsglmul		fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x27
-										{tmp:4 = float2float(fdst f* fsrc); fdst = float2float(tmp); }
+										{tmp:4 = float2float(fdst f* fsrc); fdst = float2float(tmp); resflags_fp(fdst); }
 
 :fsin.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x0e) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = sin(f_mem); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = sin(f_mem); resflags_fp(fdst); }
 :fsin			fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x0e
-										{ fdst = sin(fsrc); }
+										{ fdst = sin(fsrc); resflags_fp(fdst); }
 
 :fsincos.^fprec	f_mem, fdcos, fdsin	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdcos & fdsin & fprec & f0306=6) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { tmp:10 = f_mem; fdsin = sin(tmp); fdcos = cos(tmp); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { tmp:10 = f_mem; fdsin = sin(tmp); fdcos = cos(tmp); resflags_fp(fdsin); }
 :fsincos.x		fsrc, fdcos, fdsin	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdcos & fdsin & f0306=6
-										{ tmp:10 = fsrc; fdsin = sin(tmp); fdcos = cos(tmp); }
+										{ tmp:10 = fsrc; fdsin = sin(tmp); fdcos = cos(tmp); resflags_fp(fdsin); }
 
 :fsinh.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x02) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = sinh(f_mem); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = sinh(f_mem); resflags_fp(fdst); }
 :fsinh			fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x02
-										{ fdst = sinh(fsrc); }
+										{ fdst = sinh(fsrc); resflags_fp(fdst); }
 
 :fsqrt.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x04) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = sqrt(f_mem); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = sqrt(f_mem); resflags_fp(fdst); }
 :fsqrt.x fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x04
-										{ fdst = sqrt(fsrc); }
+										{ fdst = sqrt(fsrc); resflags_fp(fdst); }
 @ifdef MC68040
 
 fsqrtrnd: "s"	is fdst & fopmode=0x41		{ tmp:4 = float2float(fdst); fdst = float2float(tmp); }
 fsqrtrnd: "d"	is fdst & fopmode=0x45		{ tmp:8 = float2float(fdst); fdst = float2float(tmp); }
 
 :f^fsqrtrnd^"sqrt."^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fsqrtrnd & (fopmode=0x41 | fopmode=0x45)) ... & f_mem 
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = sqrt(f_mem); build fsqrtrnd; }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = sqrt(f_mem); build fsqrtrnd; resflags_fp(fdst); }
 :f^fsqrtrnd^"sqrt.x"		fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fsqrtrnd & (fopmode=0x41 | fopmode=0x45)
-										{ fdst = sqrt(fsrc); build fsqrtrnd; }
+										{ fdst = sqrt(fsrc); build fsqrtrnd; resflags_fp(fdst); }
 @endif # MC68040
 
 :fsub.^fprec f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x28) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f- f_mem; }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f- f_mem; resflags_fp(fdst); }
 :fsub.x fsrc, fdst			is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x28
-										{ fdst = fdst f- fsrc; }
+										{ fdst = fdst f- fsrc; resflags_fp(fdst); }
 
 @ifdef MC68040
 
 fsubrnd: "s"	is fdst & fopmode=0x68		{ tmp:4 = float2float(fdst); fdst = float2float(tmp); }
-fsubrnd: "d"	is fdst & fopmode=0x6c		{ tmp:4 = float2float(fdst); fdst = float2float(tmp); }
+fsubrnd: "d"	is fdst & fopmode=0x6c		{ tmp:8 = float2float(fdst); fdst = float2float(tmp); }
 
 :f^fsubrnd^"sub."^fprec f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fsubrnd & fprec & (fopmode=0x68 | fopmode=0x6c)) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f- f_mem; build fsubrnd; }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = fdst f- f_mem; build fsubrnd; resflags_fp(fdst); }
 :f^fsubrnd^"sub.x" fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fsubrnd & (fopmode=0x68 | fopmode=0x6c)
-										{ fdst = fdst f- fsrc; build fsubrnd; }
+										{ fdst = fdst f- fsrc; build fsubrnd; resflags_fp(fdst); }
 
 @endif # MC68040
 
 :ftan.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x0f) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = tan(f_mem); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = tan(f_mem); resflags_fp(fdst); }
 :ftan.x			fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x0f
-										{ fdst = tan(fsrc); }
+										{ fdst = tan(fsrc); resflags_fp(fdst); }
 
 :ftanh.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x09) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = tanh(f_mem); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = tanh(f_mem); resflags_fp(fdst); }
 :ftanh.x		fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x09
-										{ fdst = tanh(fsrc); }
+										{ fdst = tanh(fsrc); resflags_fp(fdst); }
 
 :ftentox.^fprec	f_mem, fdst	is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x12) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = ftentox(f_mem); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = ftentox(f_mem); resflags_fp(fdst); }
 :ftentox.x	fsrc, fdst	is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x12
-										 { fdst = ftentox(fsrc); }
+										 { fdst = ftentox(fsrc); resflags_fp(fdst); }
 
 :ftrap^fcc  const16		is fop=15 & $(FP_FCOP) & f0308=0xf & fmode=2; f0615=0 & fcc; const16	{ if (!fcc) goto inst_next; ftrap(const16); }
 :ftrap^fcc	const32		is fop=15 & $(FP_FCOP) & f0308=0xf & fmode=3; f0615=0 & fcc; const32	{ if (!fcc) goto inst_next; ftrap(const32); }
@@ -2922,9 +3509,9 @@ fsubrnd: "d"	is fdst & fopmode=0x6c		{ tmp:4 = float2float(fdst); fdst = float2f
 										{ tmp:10 = fsrc; resflags_fp(tmp); }
 
 :ftwotox.^fprec	f_mem, fdst		is op=15 & $(FP_COP) & op68=0 & $(DAT_ALTER_ADDR_MODES); (frm=1 & f1515=0 & f1313=0 & fdst & fprec & fopmode=0x11) ... & f_mem
-										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = ftwotox(f_mem); }
+										[ savmod2=savmod1; regtsan=regtfan; ] { fdst = ftwotox(f_mem); resflags_fp(fdst); }
 :ftwotox.x		fsrc, fdst		is op=15 & $(FP_COP) & op68=0 & mode=0 & regan=0; frm=0 & f1515=0 & f1313=0 & fsrc & fdst & fopmode=0x11
-										{ fdst = ftwotox(fsrc); }
+										{ fdst = ftwotox(fsrc); resflags_fp(fdst); }
 
 @endif # CPU32 - no FPU instructions
 

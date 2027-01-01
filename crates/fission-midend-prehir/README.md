@@ -16,9 +16,12 @@ crate; they need only `HirFunction`.
 
 - **`ir`** (re-exported at the crate root): `PreHirFunction`,
   `PreHirBinding`, `PreHirStmt`, `PreHirExpr`, `PreHirLValue`,
-  `PreHirSwitchCase` and the operator enums; the conversions both ways
-  (`prehir_stmts_to_hir_stmts`, `hir_stmts_to_prehir_stmts`, and the
-  per-statement, per-expression and per-lvalue forms); and
+  `PreHirSwitchCase` and the operator enums; the block-level SSA-native
+  `FlatPreHirFunction` contract (`BlockId`, `BindingId`, `StorageId`,
+  `FlatStorage`, `FlatBinding`, `FlatBlock`, `FlatTerm`, `FlatAbiContract`,
+  `FlatSideMetadata`) and its verifier `validate_flat_prehir` (ADR 0046); the
+  conversions both ways (`prehir_stmts_to_hir_stmts`, `hir_stmts_to_prehir_stmts`,
+  and the per-statement, per-expression and per-lvalue forms); and
   `validate_prehir_function` / `validate_prehir_stmts`, which report into
   `fission-midend-core`'s `StructuralValidationReport`.
 - **`action_pipeline`**: the Ghidra-style pass framework. `Pass`, `PassCtx`,
@@ -56,10 +59,11 @@ cargo nextest run -p fission-midend-prehir
 cargo bench --profile quick-release -p fission-midend-prehir
 ```
 
-The crate has no `tests/` directory: its unit tests sit beside the code in
-`src/` (the pipeline, budget and gate tests, the VSA domains and solver,
-the conversions, validation and the helpers). The VSA reduced product keeps
-its tests in `src/vsa/value_facts/tests.rs`.
+Unit tests sit beside the code in `src/` (the pipeline, budget and gate
+tests, the VSA domains and solver, the conversions, validation and the helpers);
+the VSA reduced product keeps its tests in `src/vsa/value_facts/tests.rs`.
+Public-API invariant and negative-control tests for `FlatPreHirFunction` live
+in `tests/invariants.rs`.
 
 ## Verification obligations
 

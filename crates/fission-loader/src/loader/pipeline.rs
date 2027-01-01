@@ -2,7 +2,7 @@ use super::{
     DataBuffer, LoadedBinary, ModelFormat, coff, containers, elf,
     formats::{
         aout, avr, bios, cgc, dex, dol, ftab, gb, gba, hex, java_class, mbn, mclf, mdt, mz_ne, nes,
-        nro, nso, omf, pebble, psxexe, te, uf2, wasm,
+        nro, nso, omf, pebble, psxexe, sim65, te, uf2, wasm,
     },
     macho, model, model_refusal, pe,
 };
@@ -39,6 +39,7 @@ pub enum DetectedFormat {
     GameBoy,
     Nso,
     Nes,
+    Sim65,
     Pebble,
     Avr,
     Bios,
@@ -204,6 +205,7 @@ impl LoaderPipeline {
             DetectedFormat::GameBoy => gb::GameBoyLoader::parse(data, path),
             DetectedFormat::Nso => nso::NsoLoader::parse(data, path),
             DetectedFormat::Nes => nes::NesLoader::parse(data, path),
+            DetectedFormat::Sim65 => sim65::Sim65Loader::parse(data, path),
             DetectedFormat::Pebble => pebble::PebbleLoader::parse(data, path),
             DetectedFormat::Avr => avr::AvrLoader::parse(data, path),
             DetectedFormat::Bios => bios::BiosLoader::parse(data, path),
@@ -314,6 +316,9 @@ impl LoaderPipeline {
         if nes::NesLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Nes));
         }
+        if sim65::Sim65Loader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Sim65));
+        }
         if pebble::PebbleLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Pebble));
         }
@@ -334,11 +339,17 @@ impl LoaderPipeline {
         // DOL has no magic; its shape check runs after the container magics
         // so an archive that happens to fill the header fields is not taken
         // for a headerless DOL.
-        if dol::DolLoader::looks_like(bytes) {
+        // A DOL whose text does not fit in the file gives way to an AVR vector
+        // table; otherwise it stays a DOL so its parser reports the bounds.
+        let dol_shaped = dol::DolLoader::looks_like(bytes);
+        if dol_shaped && dol::DolLoader::text_sections_fit(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Dol));
         }
         if avr::AvrLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Avr));
+        }
+        if dol_shaped {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Dol));
         }
         if bios::BiosLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Bios));

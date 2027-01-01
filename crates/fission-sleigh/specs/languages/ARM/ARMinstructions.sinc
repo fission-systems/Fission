@@ -2959,6 +2959,7 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
 :ldrex^COND Rd,[Rn]  is $(AMODE) & ARMcond=1 & COND & c2027=0x19 & Rn & Rd & c0011=0xf9f
 {
 	build COND;
+	ExclusiveAccess(Rn);
 	Rd = *Rn;
 }
 
@@ -2969,12 +2970,14 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
 :ldrexb^COND Rd,[Rn]  is $(AMODE) & ARMcond=1 & COND & c2027=0x1d & Rn & Rd & c0011=0xf9f
 {
 	build COND;
+	ExclusiveAccess(Rn);
 	Rd = zext(*:1 Rn);
 }
 
 :ldrexd^COND Rd,Rd2,[Rn]  is $(AMODE) & ARMcond=1 & COND & c2027=0x1b & Rn & Rd & Rd2 & c0011=0xf9f
 {
   build COND;
+	ExclusiveAccess(Rn);
   local addr:4 = Rn;
   Rd = *(addr);
   Rd2 = *(addr + 4);
@@ -2983,6 +2986,7 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
 :ldrexh^COND Rd,[Rn]  is $(AMODE) & ARMcond=1 & COND & c2027=0x1f & Rn & Rd & c0011=0xf9f
 {
 	build COND;
+	ExclusiveAccess(Rn);
 	Rd = zext(*:2 Rn);
 }
 

@@ -170,6 +170,66 @@ fn an_argument_register_left_untouched_is_the_argument_handed_back() {
     );
 }
 
+/// `*rdi = 1`, then a return whose target is put together from the two popped
+/// halves, as AVR's `RET` does, whose return address is big-endian on a
+/// little-endian machine.
+#[test]
+fn a_return_address_put_together_from_popped_bytes_is_not_a_result() {
+    let (rdi, rsp) = (reg(0x38, 8), reg(0x20, 8));
+    let store = op(
+        0,
+        BASE,
+        PcodeOpcode::Store,
+        None,
+        vec![cst(3, 8), rdi, cst(1, 1)],
+    );
+    let leave = [
+        (
+            PcodeOpcode::Load,
+            Some(uniq(0x100, 8)),
+            vec![cst(3, 8), rsp.clone()],
+        ),
+        (PcodeOpcode::IntAdd, Some(rsp.clone()), vec![rsp, cst(8, 8)]),
+        (
+            PcodeOpcode::IntLeft,
+            Some(uniq(0x108, 8)),
+            vec![uniq(0x100, 8), cst(32, 4)],
+        ),
+        (
+            PcodeOpcode::IntRight,
+            Some(uniq(0x110, 8)),
+            vec![uniq(0x100, 8), cst(32, 4)],
+        ),
+        (
+            PcodeOpcode::IntOr,
+            Some(uniq(0x118, 8)),
+            vec![uniq(0x108, 8), uniq(0x110, 8)],
+        ),
+        (PcodeOpcode::Return, None, vec![uniq(0x118, 8)]),
+    ];
+    let ops = std::iter::once(store)
+        .chain(
+            (1..)
+                .zip(leave)
+                .map(|(seq, (opcode, output, inputs))| op(seq, BASE + 4, opcode, output, inputs)),
+        )
+        .collect();
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: BASE,
+            successors: vec![],
+            ops,
+        }],
+    };
+    let code = render(&func, CallingConvention::SystemVAmd64);
+    assert!(
+        code.lines().any(|line| line.starts_with("void ")),
+        "nothing here writes `rax`, and the popped address is no result:\n{code}"
+    );
+    assert!(!code.contains("<<"), "{code}");
+}
+
 /// `xmm0`, SysV's floating-point return register and first float argument.
 fn xmm0() -> Varnode {
     reg(0x1100, 8)
@@ -463,6 +523,7 @@ fn a_pure_user_operation_defines_the_returned_value() {
         ("roundeven", vec![d(0)], "return roundeven("),
         ("lane_add", vec![d(0), d(1), cst(2, 1)], "return lane_add("),
         ("fused_multiply_add", vec![d(0), d(1), d(2)], " * "),
+        ("negate_unless_nan", vec![d(0)], "return -"),
     ] {
         let mut ops = vec![op(
             0,
@@ -490,6 +551,7 @@ fn a_pure_user_operation_defines_the_returned_value() {
             "{name}:\n{code}"
         );
         assert!(!code.contains("fused"), "{name}:\n{code}");
+        assert!(!code.contains("negate"), "{name}:\n{code}");
     }
 }
 
@@ -627,4 +689,202 @@ fn a_value_user_operation_does_not_end_the_argument_scan() {
     }
     let code = render("mystery_op", false);
     assert_ne!(passed_arguments(&code), ["5", "7"], "{code}");
+}
+
+/// One instruction of a single-block function.
+type Instruction = Vec<(PcodeOpcode, Varnode, Vec<Varnode>)>;
+
+/// One block on a 32-bit ABI with two integer return registers, followed by a
+/// `ret`.
+fn render_return_block(
+    abi: CallingConvention,
+    big_endian: bool,
+    instructions: Vec<Instruction>,
+) -> String {
+    let mut options = preview_options_for(abi);
+    options.is_big_endian = big_endian;
+    let mut ops = Vec::new();
+    for (index, instruction) in instructions.into_iter().enumerate() {
+        for (opcode, output, inputs) in instruction {
+            let address = BASE + 4 * index as u64;
+            ops.push(op(ops.len() as u32, address, opcode, Some(output), inputs));
+        }
+    }
+    let address = BASE + 0x100;
+    ops.push(op(
+        ops.len() as u32,
+        address,
+        PcodeOpcode::Return,
+        None,
+        vec![cst(0, 4)],
+    ));
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: BASE,
+            successors: vec![],
+            ops,
+        }],
+    };
+    crate::midend::render_mechanical_preview(&func, "f", BASE, &options).expect("preview render")
+}
+
+fn assert_one_register_result(shape: &str, code: &str) {
+    assert!(
+        !code.contains("unsigned long long") && !code.contains("<< 32"),
+        "{shape}: a dead value in the second return register is not a high or low word:\n{code}"
+    );
+}
+
+/// PPC32 `subfc` writes a difference only for its carry. The `r4` it leaves
+/// behind is never read, like the low word of a wide result.
+#[test]
+fn a_dead_ppc32_difference_is_not_half_of_the_result() {
+    let abi = CallingConvention::PowerPc32;
+    let [r3, r4, r5, r9] = [0xc, 0x10, 0x14, 0x24].map(|offset| reg(offset, 4));
+    let carry = uniq(0x100, 1);
+    let bit = uniq(0x108, 4);
+    let subfc = |minuend: &Varnode| {
+        vec![
+            (
+                PcodeOpcode::IntLessEqual,
+                carry.clone(),
+                vec![r4.clone(), minuend.clone()],
+            ),
+            (
+                PcodeOpcode::IntSub,
+                r4.clone(),
+                vec![minuend.clone(), r4.clone()],
+            ),
+        ]
+    };
+    let carry_bit = || (PcodeOpcode::IntZExt, bit.clone(), vec![carry.clone()]);
+    let shapes: [(&str, Vec<Instruction>); 4] = [
+        (
+            "a < b",
+            vec![
+                subfc(&r3),
+                vec![
+                    carry_bit(),
+                    (
+                        PcodeOpcode::IntAdd,
+                        r3.clone(),
+                        vec![r5.clone(), bit.clone()],
+                    ),
+                ],
+            ],
+        ),
+        (
+            "c - (a < b)",
+            vec![
+                subfc(&r3),
+                vec![
+                    carry_bit(),
+                    (
+                        PcodeOpcode::IntSub,
+                        r3.clone(),
+                        vec![bit.clone(), cst(1, 4)],
+                    ),
+                ],
+                vec![(
+                    PcodeOpcode::IntAdd,
+                    r3.clone(),
+                    vec![r5.clone(), r3.clone()],
+                )],
+            ],
+        ),
+        (
+            "s = a + b; (s < b) + c",
+            vec![
+                vec![(
+                    PcodeOpcode::IntAdd,
+                    r9.clone(),
+                    vec![r3.clone(), r4.clone()],
+                )],
+                subfc(&r9),
+                vec![
+                    carry_bit(),
+                    (
+                        PcodeOpcode::IntSub,
+                        r3.clone(),
+                        vec![r5.clone(), bit.clone()],
+                    ),
+                ],
+            ],
+        ),
+        (
+            "gtty",
+            vec![
+                subfc(&cst(0, 4)),
+                vec![(
+                    PcodeOpcode::Copy,
+                    r3.clone(),
+                    vec![cst(i64::from(u32::MAX), 4)],
+                )],
+                vec![carry_bit()],
+            ],
+        ),
+    ];
+    for (shape, instructions) in shapes {
+        assert_one_register_result(shape, &render_return_block(abi, true, instructions));
+    }
+}
+
+/// `u32 r = p[0]; (void)p[1]; return r;` with a volatile `p`: the second load
+/// is for its effect, and nothing reads `v1`.
+#[test]
+fn a_dead_mips32_load_is_not_half_of_the_result() {
+    let abi = CallingConvention::Mips32;
+    let [v0, v1] = [0x8, 0xc].map(|offset| reg(offset, 4));
+    let a0 = reg(int_params_for(abi)[0], 4);
+    let next = uniq(0x100, 4);
+    for big_endian in [true, false] {
+        let code = render_return_block(
+            abi,
+            big_endian,
+            vec![
+                vec![(PcodeOpcode::Load, v0.clone(), vec![cst(0, 4), a0.clone()])],
+                vec![
+                    (
+                        PcodeOpcode::IntAdd,
+                        next.clone(),
+                        vec![a0.clone(), cst(4, 4)],
+                    ),
+                    (PcodeOpcode::Load, v1.clone(), vec![cst(0, 4), next.clone()]),
+                ],
+            ],
+        );
+        assert_one_register_result("volatile load", &code);
+    }
+}
+
+/// `-O0` `((u64)a * b) >> 32`: `multu` leaves the low product in `v1`, and
+/// only the high word is moved on to `v0`.
+#[test]
+fn a_dead_mips32_low_product_is_not_half_of_the_result() {
+    let abi = CallingConvention::Mips32;
+    let [v0, v1, t1] = [0x8, 0xc, 0x24].map(|offset| reg(offset, 4));
+    let params = int_params_for(abi);
+    let [a0, a1] = [reg(params[0], 4), reg(params[1], 4)];
+    for big_endian in [true, false] {
+        let code = render_return_block(
+            abi,
+            big_endian,
+            vec![
+                vec![(
+                    PcodeOpcode::IntMult,
+                    v1.clone(),
+                    vec![a0.clone(), a1.clone()],
+                )],
+                vec![(
+                    PcodeOpcode::IntXor,
+                    v0.clone(),
+                    vec![a0.clone(), a1.clone()],
+                )],
+                vec![(PcodeOpcode::Copy, t1.clone(), vec![v0.clone()])],
+                vec![(PcodeOpcode::Copy, v0.clone(), vec![t1.clone()])],
+            ],
+        );
+        assert_one_register_result("high product", &code);
+    }
 }

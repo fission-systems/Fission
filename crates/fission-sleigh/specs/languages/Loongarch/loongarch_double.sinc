@@ -276,13 +276,15 @@
 #la-fp-d.txt fnmadd.d mask=0x08a00000	
 #0x08a00000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmadd.d  drD, drJ, drK, drA   is op20_31=0x8a & drD & drJ & drK & drA {
-	drD = f- fused_multiply_add(drJ, drK, drA);
+	local r:8 = fused_multiply_add(drJ, drK, drA);
+	drD = negate_unless_nan(r);
 }
 
 #la-fp-d.txt fnmsub.d mask=0x08e00000	
 #0x08e00000	0xfff00000	f0:5, f5:5, f10:5, f15:5	['freg0_5_s0', 'freg5_5_s0', 'freg10_5_s0', 'freg15_5_s0']
 :fnmsub.d  drD, drJ, drK, drA   is op20_31=0x8e & drD & drJ & drK & drA {
-	drD = f- fused_multiply_sub(drJ, drK, drA);
+	local r:8 = fused_multiply_sub(drJ, drK, drA);
+	drD = negate_unless_nan(r);
 }
 
 dSNaN: "c"  is ccf_s = 0 { }

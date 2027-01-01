@@ -264,14 +264,32 @@ fn nan(fmt: Format, sign: bool, frac: u128) -> u128 {
     pack(fmt, sign, fmt.exp_all_ones(), special_int_bit(fmt) | frac)
 }
 
+/// Whether the sign bit is set, of a NaN too.
+pub(crate) fn is_negative(fmt: Format, bits: u128) -> bool {
+    unpack(fmt, bits).sign
+}
+
 /// The NaN an invalid operation produces on the guest.
-fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
-    let payload = if dn == DefaultNan::LegacyMips {
-        fmt.quiet_bit() - 1
-    } else {
-        fmt.quiet_bit()
+pub(crate) fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
+    let payload = match dn {
+        DefaultNan::LegacyMips | DefaultNan::Sh4 => fmt.quiet_bit() - 1,
+        // Sign clear, fraction all ones: m68k and SPARC.
+        DefaultNan::AllOnes => (fmt.quiet_bit() << 1) - 1,
+        DefaultNan::PaRisc => fmt.quiet_bit() >> 1,
+        _ => fmt.quiet_bit(),
     };
     nan(fmt, dn == DefaultNan::Negative, payload)
+}
+
+/// `bits`, a result of an arithmetic operation or a conversion, with a NaN
+/// replaced by the default NaN on a guest that generates no other
+/// ([`DefaultNan::Sh4`]).
+pub fn canonical_nan(fmt: Format, dn: DefaultNan, bits: u128) -> u128 {
+    if dn == DefaultNan::Sh4 && is_nan(fmt, bits) {
+        default_nan(fmt, dn)
+    } else {
+        bits
+    }
 }
 
 /// Round `m * 2^e` to nearest-even in `fmt` and encode it.
@@ -412,6 +430,9 @@ pub fn quiet(fmt: Format, bits: u128) -> u128 {
 fn propagate_nan(fmt: Format, a: u128, b: u128, policy: NanPolicy) -> Option<u128> {
     let pick = |x: u128| Some(quiet(fmt, x));
     match policy {
+        NanPolicy::Canonical => {
+            (is_nan(fmt, a) || is_nan(fmt, b)).then(|| default_nan(fmt, DefaultNan::Positive))
+        }
         // The evaluator refuses a NaN operand under `Unverified` before it
         // gets here; any other caller gets the IEEE first-operand order.
         NanPolicy::FirstOperand | NanPolicy::Unverified => {
@@ -423,7 +444,20 @@ fn propagate_nan(fmt: Format, a: u128, b: u128, policy: NanPolicy) -> Option<u12
                 None
             }
         }
-        NanPolicy::SignalingFirst => {
+        NanPolicy::LegacyMips => {
+            (is_nan(fmt, a) || is_nan(fmt, b)).then(|| default_nan(fmt, DefaultNan::LegacyMips))
+        }
+        NanPolicy::SignalingSecondOperand => [(b, true), (a, true), (b, false), (a, false)]
+            .into_iter()
+            .find(|&(x, signaling)| {
+                if signaling {
+                    is_snan(fmt, x)
+                } else {
+                    is_nan(fmt, x)
+                }
+            })
+            .and_then(|(x, _)| pick(x)),
+        NanPolicy::SignalingFirst | NanPolicy::SignalingFirstAddendLeads => {
             if is_snan(fmt, a) {
                 pick(a)
             } else if is_snan(fmt, b) {
@@ -575,6 +609,16 @@ fn fused_nan(fmt: Format, policy: NanPolicy, [a, b, c]: [u128; 3]) -> Option<Opt
     let first = |order: [u128; 3], test: fn(Format, u128) -> bool| {
         order.into_iter().find(|&x| test(fmt, x))
     };
+    if policy == NanPolicy::Canonical {
+        return first([a, b, c], is_nan).map(|_| None);
+    }
+    if policy == NanPolicy::SignalingFirstAddendLeads {
+        let signaling = first([c, a, b], is_snan);
+        if let Some(n) = signaling.or_else(|| first([c, a, b], is_nan)) {
+            return Some(Some(n));
+        }
+        return None;
+    }
     if policy != NanPolicy::SignalingFirst {
         return first([a, c, b], is_nan).map(Some);
     }
@@ -589,54 +633,110 @@ fn fused_nan(fmt: Format, policy: NanPolicy, [a, b, c]: [u128; 3]) -> Option<Opt
     signaling.or_else(|| first([a, b, c], is_nan)).map(Some)
 }
 
-/// `a * b + c` on operands of `src`, rounded once, to nearest even in `dst`
+/// The NaN result of Arm's `FPMulAdd(addend, op1, op2)` for `op1 * op2 +
+/// addend`, given as `[op1, op2, addend]`, or `None` where no operand is a NaN.
+///
+/// `FPProcessNaNs3` takes a signaling NaN before a quiet one, each in the
+/// order addend, op1, op2; a quiet NaN addend with infinity times zero is the
+/// default NaN (DDI 0487, `shared/functions/float/fpmuladd`).
+pub(crate) fn arm_fused_nan(fmt: Format, dn: DefaultNan, [a, b, c]: [u128; 3]) -> Option<u128> {
+    let order = [c, a, b];
+    let signaling = order.into_iter().find(|&x| is_snan(fmt, x));
+    let n = signaling.or_else(|| order.into_iter().find(|&x| is_nan(fmt, x)))?;
+    let infinity_times_zero = matches!(
+        (unpack(fmt, a).class, unpack(fmt, b).class),
+        (Class::Inf, Class::Zero) | (Class::Zero, Class::Inf)
+    );
+    Some(
+        if infinity_times_zero && is_nan(fmt, c) && !is_snan(fmt, c) {
+            default_nan(fmt, dn)
+        } else {
+            quiet(fmt, n)
+        },
+    )
+}
+
+/// [`fused_multiply_add_with_context`], rounded to nearest even.
+pub fn fused_multiply_add(
+    src: Format,
+    dst: Format,
+    nans: (NanPolicy, DefaultNan),
+    operands: [u128; 3],
+) -> Option<u128> {
+    fused_multiply_add_with_context(src, dst, nans, operands, &mut FpContext::default())
+}
+
+/// `a * b + c` on operands of `src`, rounded once in `ctx`'s direction to `dst`
 /// (PowerPC `fmadds` rounds a sum of doubles to single).
 ///
 /// `nans` says which NaN operand propagates (see `fused_nan`) and which NaN
 /// an invalid operation makes. `None` for the x87 format, whose exact product
 /// needs 128 bits.
-pub fn fused_multiply_add(
+pub fn fused_multiply_add_with_context(
     src: Format,
     dst: Format,
     nans: (NanPolicy, DefaultNan),
     [a, b, c]: [u128; 3],
+    ctx: &mut FpContext,
 ) -> Option<u128> {
-    use Class::{Finite, Inf, Zero};
+    use Class::Finite;
     if src == Format::X87 || dst == Format::X87 {
         return None;
     }
     let (policy, dn) = nans;
     if let Some(n) = fused_nan(src, policy, [a, b, c]) {
-        return Some(n.map_or(default_nan(dst, dn), |n| convert(src, dst, quiet(src, n))));
+        return Some(n.map_or(default_nan(dst, dn), |n| {
+            canonical_nan(dst, dn, convert(src, dst, quiet(src, n)))
+        }));
     }
     let (ua, ub, uc) = (unpack(src, a), unpack(src, b), unpack(src, c));
+    if let Some(special) = fused_infinity(dst, dn, [ua, ub, uc]) {
+        return Some(special);
+    }
     let sign = ua.sign != ub.sign;
     let product = match (ua.class, ub.class) {
-        (Inf, Zero) | (Zero, Inf) => return Some(default_nan(dst, dn)),
-        (Inf, _) | (_, Inf) => {
-            return Some(match uc.class {
-                Inf if uc.sign != sign => default_nan(dst, dn),
-                _ => inf(dst, sign),
-            });
-        }
         (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => Some((sign, ea + eb, ma * mb)),
         _ => None,
     };
     let addend = match uc.class {
-        Inf => return Some(inf(dst, uc.sign)),
         Finite { e, m } => Some((uc.sign, e, m)),
         _ => None,
     };
     let sum = match (product, addend) {
-        // A sum of zeros is -0 only when both are.
-        (None, None) => return Some(zero(dst, sign && uc.sign)),
+        (None, None) => return Some(sum_of_zeros(dst, sign, uc.sign, ctx.rounding)),
         (Some(p), Some(q)) => add_exact(p, q),
         (one, other) => one.or(other),
     };
     Some(match sum {
-        Some((sign, e, m)) => round_pack(dst, sign, e, m),
-        None => zero(dst, false),
+        Some((sign, e, m)) => round_pack_context(dst, sign, e, m, ctx),
+        // Exact cancellation (IEEE 754-2019 6.3).
+        None => zero(dst, ctx.rounding == RoundingMode::TowardNegative),
     })
+}
+
+/// What an infinite operand makes of `a * b + c`, the invalid cases included.
+/// `None` when all three are finite.
+fn fused_infinity(dst: Format, dn: DefaultNan, [a, b, c]: [Unpacked; 3]) -> Option<u128> {
+    use Class::{Inf, Zero};
+    let sign = a.sign != b.sign;
+    match (a.class, b.class, c.class) {
+        (Inf, Zero, _) | (Zero, Inf, _) => Some(default_nan(dst, dn)),
+        (Inf, _, Inf) | (_, Inf, Inf) if c.sign != sign => Some(default_nan(dst, dn)),
+        (Inf, _, _) | (_, Inf, _) => Some(inf(dst, sign)),
+        (_, _, Inf) => Some(inf(dst, c.sign)),
+        _ => None,
+    }
+}
+
+/// A sum of zeros of one sign keeps it; of two signs it is +0, or -0 toward
+/// negative.
+fn sum_of_zeros(fmt: Format, a: bool, b: bool, rounding: RoundingMode) -> u128 {
+    let negative = if rounding == RoundingMode::TowardNegative {
+        a || b
+    } else {
+        a && b
+    };
+    zero(fmt, negative)
 }
 
 fn div(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContext) -> u128 {
@@ -676,6 +776,27 @@ fn div(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContex
         _ => {
             ctx.flags.invalid = true;
             default_nan(fmt, dn)
+        }
+    }
+}
+
+/// `a - q * b` with `q` the quotient truncated toward zero (C `fmod`, the JVM's `frem`): exact,
+/// smaller than `b` in magnitude and with the sign of `a`. `None` where IEEE 754 gives a NaN (a NaN
+/// operand, an infinite `a`, a zero `b`), which the guest's own rule then names.
+pub fn remainder(fmt: Format, a: u128, b: u128) -> Option<u128> {
+    use Class::{Finite, Inf, Nan, Zero};
+    let (ua, ub) = (unpack(fmt, a), unpack(fmt, b));
+    match (ua.class, ub.class) {
+        (Nan(_) | Inf, _) | (_, Nan(_) | Zero) => None,
+        (Zero, _) | (_, Inf) => Some(a),
+        // Both significands have their top bit set, so the smaller exponent is the smaller value.
+        (Finite { e: ea, .. }, Finite { e: eb, .. }) if ea < eb => Some(a),
+        (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
+            let rest = (eb..ea).fold(ma % mb, |rest, _| (rest << 1) % mb);
+            Some(match rest {
+                0 => zero(fmt, ua.sign),
+                _ => round_pack(fmt, ua.sign, eb, rest),
+            })
         }
     }
 }
@@ -836,7 +957,7 @@ fn native_binop(
         FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div => {
             ctx.flags.invalid |= is_snan(fmt, a) || is_snan(fmt, b);
             if let Some(n) = propagate_nan(fmt, a, b, policy) {
-                return n;
+                return canonical_nan(fmt, dn, n);
             }
             let ua = unpack(fmt, a);
             let mut ub = unpack(fmt, b);
@@ -884,7 +1005,7 @@ pub fn sqrt_with_context(
     }
     if is_nan(fmt, a) {
         ctx.flags.invalid |= is_snan(fmt, a);
-        return Some(quiet(fmt, a));
+        return Some(canonical_nan(fmt, dn, quiet(fmt, a)));
     }
     Some(sqrt_unpacked(fmt, unpack(fmt, a), dn, ctx))
 }
@@ -986,6 +1107,35 @@ pub(crate) fn x87_propagated_nan(a: u128, b: u128, ctx: &mut FpContext) -> Optio
 }
 
 // ── Conversions ─────────────────────────────────────────────────────────────
+
+/// Power ISA `DOUBLE()` (Book I 4.6.2): the register format of a single read
+/// from memory. Every finite value is exact and a NaN keeps its fraction, so a
+/// signaling NaN stays signaling.
+pub fn ppc_double_from_single(word: u32) -> u64 {
+    let bits = u128::from(word);
+    if is_nan(Format::Single, bits) {
+        let sign = u64::from(word >> 31) << 63;
+        return sign | (0x7ff << 52) | (u64::from(word & 0x007f_ffff) << 29);
+    }
+    convert(Format::Single, Format::Double, bits) as u64
+}
+
+/// Power ISA `SINGLE()` (Book I 4.6.3): the memory word of a register holding
+/// a single. It takes bits and never rounds; a value below the single range is
+/// denormalized by truncation, and one below a single denormal (undefined in
+/// the manual) is a signed zero.
+pub fn ppc_single_from_double(double: u64) -> u32 {
+    let exponent = (double >> 52) & 0x7ff;
+    if exponent > 896 || double << 1 == 0 {
+        return (((double >> 62) << 30) | ((double >> 29) & 0x3fff_ffff)) as u32;
+    }
+    let sign = ((double >> 63) as u32) << 31;
+    if exponent < 874 {
+        return sign;
+    }
+    let significand = (1 << 52) | (double & ((1 << 52) - 1));
+    sign | (significand >> (926 - exponent)) as u32
+}
 
 /// Convert between formats. A NaN keeps its sign and the top bits of its
 /// payload and is quieted, on x86 and AArch64 alike (Intel SDM `CVTSS2SD`,
@@ -1540,6 +1690,28 @@ mod tests {
         }
     }
 
+    /// `fmod` is exact, so the host's `%` is an oracle for every bit of a non-NaN result.
+    #[test]
+    fn remainder_matches_ieee_and_leaves_nan_to_the_caller() {
+        let mut rng = Rng(3);
+        for _ in 0..200_000 {
+            let (a, b) = (rng.bits32(), rng.bits32());
+            let want = f32::from_bits(a) % f32::from_bits(b);
+            assert_eq!(
+                remainder(Format::Single, u128::from(a), u128::from(b)),
+                (!want.is_nan()).then(|| f32_bits(want)),
+                "{a:#010x} {b:#010x}"
+            );
+            let (a, b) = (rng.bits64(), rng.bits64());
+            let want = f64::from_bits(a) % f64::from_bits(b);
+            assert_eq!(
+                remainder(Format::Double, u128::from(a), u128::from(b)),
+                (!want.is_nan()).then(|| f64_bits(want)),
+                "{a:#018x} {b:#018x}"
+            );
+        }
+    }
+
     /// Random operands, half of them with an addend near the product so that
     /// the sum cancels; the host's `mul_add` is the oracle.
     const POWER: (NanPolicy, DefaultNan) = (NanPolicy::FirstOperand, DefaultNan::Positive);
@@ -1941,6 +2113,8 @@ mod tests {
             (DefaultNan::Negative, 0xffc0_0000u128),
             (DefaultNan::Positive, 0x7fc0_0000),
             (DefaultNan::LegacyMips, 0x7fbf_ffff),
+            (DefaultNan::AllOnes, 0x7fff_ffff),
+            (DefaultNan::PaRisc, 0x7fa0_0000),
         ] {
             let run = |op, a, b| binop(op, Format::Single, NanPolicy::FirstOperand, dn, a, b);
             assert_eq!(run(FloatBinOp::Sub, inf, inf), want, "inf - inf");
@@ -1968,6 +2142,7 @@ mod tests {
         assert_eq!(d(DefaultNan::Negative), 0xfff8_0000_0000_0000);
         assert_eq!(d(DefaultNan::Positive), 0x7ff8_0000_0000_0000);
         assert_eq!(d(DefaultNan::LegacyMips), 0x7ff7_ffff_ffff_ffff);
+        assert_eq!(d(DefaultNan::PaRisc), 0x7ff4_0000_0000_0000);
         let h = binop(
             FloatBinOp::Sub,
             Format::Half,
@@ -2324,5 +2499,33 @@ mod tests {
         let twice = ((i as f64) as f32).to_bits();
         // The oracle itself says the two-step route is wrong for this input.
         assert_ne!(once, twice);
+    }
+}
+
+#[cfg(test)]
+mod ppc_single_format_tests {
+    use super::{ppc_double_from_single, ppc_single_from_double};
+
+    #[test]
+    fn loads_and_stores_move_bits_without_conversion() {
+        // A signaling NaN stays signaling both ways.
+        assert_eq!(ppc_double_from_single(0x7f80_0001), 0x7ff0_0000_2000_0000);
+        assert_eq!(ppc_single_from_double(0x7ff0_0000_2000_0000), 0x7f80_0001);
+        // Every single survives the round trip, denormals included.
+        for word in [
+            0,
+            0x8000_0000,
+            1,
+            0x007f_ffff,
+            0x0080_0000,
+            0x3f80_0000,
+            0xff80_0000,
+        ] {
+            assert_eq!(ppc_single_from_double(ppc_double_from_single(word)), word);
+        }
+        // Extra fraction bits are dropped, not rounded.
+        assert_eq!(ppc_single_from_double(0x3ff0_0000_1fff_ffff), 0x3f80_0000);
+        // Below the smallest single denormal (2^-149): a signed zero.
+        assert_eq!(ppc_single_from_double(0xb690_0000_0000_0000), 0x8000_0000);
     }
 }

@@ -313,7 +313,7 @@ impl LinuxTaskScheduler {
         {
             return set_errno(emu, ENOSYS);
         }
-        if child_stack == 0 || child_stack & 0xf != 0 {
+        if child_stack == 0 || child_stack & (layout.stack_align - 1) != 0 {
             return set_errno(emu, EINVAL);
         }
         if emu.state.enforce_page_faults
@@ -921,6 +921,8 @@ enum TlsTarget {
     X86UserDescGs,
     /// ARM32: the CLONE_SETTLS argument is the raw thread-pointer value.
     GenericBase,
+    /// SuperH: the CLONE_SETTLS argument is the thread pointer, held in GBR.
+    SuperHGbr,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -928,6 +930,8 @@ struct CloneLayout {
     child_tid_arg: usize,
     tls_arg: usize,
     tls: TlsTarget,
+    /// Least alignment of the child stack the guest C library passes.
+    stack_align: u64,
 }
 
 impl CloneLayout {
@@ -937,24 +941,37 @@ impl CloneLayout {
                 child_tid_arg: 3,
                 tls_arg: 4,
                 tls: TlsTarget::FsOffset,
+                stack_align: 16,
             })
         } else if emu.arch.name.starts_with("AARCH64") {
             Some(Self {
                 child_tid_arg: 4,
                 tls_arg: 3,
                 tls: TlsTarget::Aarch64Tpidr,
+                stack_align: 16,
             })
         } else if emu.arch.name.starts_with("x86:LE:32") {
             Some(Self {
                 child_tid_arg: 4,
                 tls_arg: 3,
                 tls: TlsTarget::X86UserDescGs,
+                stack_align: 16,
             })
         } else if emu.arch.name.starts_with("ARM") {
             Some(Self {
                 child_tid_arg: 4,
                 tls_arg: 3,
                 tls: TlsTarget::GenericBase,
+                stack_align: 16,
+            })
+        } else if emu.arch.name.starts_with("SuperH4") {
+            // clone(flags, newsp, parent_tidptr, child_tidptr, tls); glibc's
+            // thread stacks are 8-byte aligned.
+            Some(Self {
+                child_tid_arg: 3,
+                tls_arg: 4,
+                tls: TlsTarget::SuperHGbr,
+                stack_align: 8,
             })
         } else {
             None
@@ -966,6 +983,7 @@ impl CloneLayout {
             TlsTarget::FsOffset => "FS_OFFSET",
             TlsTarget::Aarch64Tpidr => "TPIDR_EL0",
             TlsTarget::X86UserDescGs => "GS_OFFSET",
+            TlsTarget::SuperHGbr => "GBR",
             TlsTarget::GenericBase => return true,
         };
         emu.register_map
@@ -994,6 +1012,7 @@ impl CloneLayout {
                 context.gs_base = base;
                 set_context_register(emu, &mut context.registers, "GS_OFFSET", base)
             }
+            TlsTarget::SuperHGbr => set_context_register(emu, &mut context.registers, "GBR", value),
             TlsTarget::GenericBase => {
                 context.fs_base = value;
                 true

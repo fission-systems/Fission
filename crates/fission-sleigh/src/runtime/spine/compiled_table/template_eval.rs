@@ -1,4 +1,5 @@
 use super::*;
+use crate::packed_context::{ContextWords, PackedContextOverride};
 
 /// Ghidra ConstTpl::getReal() V_OFFSET_PLUS case.
 ///
@@ -83,6 +84,15 @@ fn relative_label_target(template: &CompiledVarnodeTpl) -> Option<u64> {
         },
         CompiledVarnodeTpl::HandleTpl(_) => None,
     }
+}
+
+/// Whether a branch destination template is `goto inst_next`.
+fn is_inst_next_target(template: &CompiledVarnodeTpl) -> bool {
+    matches!(
+        template,
+        CompiledVarnodeTpl::Varnode { offset, .. }
+            if matches!(offset.as_ref(), CompiledConstTpl::InstNext)
+    )
 }
 
 fn label_id_from_op_tpl(op: &CompiledOpTpl) -> Result<u64> {
@@ -223,7 +233,7 @@ pub(super) fn emit_pcode_for_state_with_bytes_tracked<'a>(
         && !memory_window.is_empty()
     {
         delay_slot_total =
-            emitter.precompute_delay_slot_length(decoded.length, delay_directive_bytes)?;
+            emitter.precompute_delay_slot_length(decoded, decoded.length, delay_directive_bytes)?;
     }
     let inst_length = u64::try_from(decoded.length)
         .map_err(|_| anyhow!("decoded instruction length exceeds u64"))?;
@@ -419,6 +429,9 @@ pub(super) struct CompiledTableEmitter<'c> {
     /// Ghidra `PcodeEmit.build(construct, secnum)` — named-section pcode uses secnum ≥ 0.
     pcode_build_secnum: i32,
     in_delay_slot: bool,
+    /// Label after the p-code of the delay-slot instruction being emitted:
+    /// where that instruction's own `goto inst_next` goes.
+    delay_slot_exit_label: Option<u64>,
     uniq_mask: u64,
     crossbuild_depth: u32,
     /// Decoded instruction-start context overrides by address, supplied by
@@ -475,6 +488,7 @@ impl<'c> CompiledTableEmitter<'c> {
             flow,
             pcode_build_secnum: -1,
             in_delay_slot: false,
+            delay_slot_exit_label: None,
             uniq_mask: compiled.sla_uniqmask,
             crossbuild_depth: 0,
             crossbuild_contexts: None,
@@ -501,6 +515,40 @@ impl<'c> CompiledTableEmitter<'c> {
         }
     }
 
+    /// The context a delay-slot instruction of `state` is decoded in: what
+    /// the context database holds at `slot_address` when the stream reaches it
+    /// after the branch. The `flow` bits are the branch's (the ISA mode), the
+    /// `noflow` ones are the language defaults -- the branch's own prefix
+    /// state, such as MicroBlaze `imm`, is not the slot's -- and a `globalset`
+    /// of the branch that names the slot applies on top.
+    fn delay_slot_context(
+        &self,
+        state: &RuntimeConstructState,
+        slot_address: u64,
+    ) -> Result<(ContextWords, ContextWords)> {
+        let compiled = self.compiled;
+        let mut register = compiled.default_context;
+        let mut known = compiled.default_context_known_mask;
+        let mut flowing = PackedContextOverride::default();
+        for (index, &flow) in compiled.sla_context_flow_mask.iter().enumerate() {
+            let index = u32::try_from(index)?;
+            flowing.merge_commit_word(
+                index,
+                flow & self.flow.instruction_context_known_mask.word(index)?,
+                self.flow.instruction_context_register.word(index)?,
+            )?;
+        }
+        for (target, word, mask, value) in
+            apply_context_commits(compiled, state, self.address, state.context_register)?
+        {
+            if target == slot_address {
+                flowing.merge_commit_word(word, mask, value)?;
+            }
+        }
+        flowing.apply_to(&mut register, &mut known);
+        Ok((register, known))
+    }
+
     /// Pre-compute the delay slot instruction length (first slot, for
     /// `InstNext2 = inst_next + delay_slot_length`). Called from the emit
     /// wrapper when instruction bytes are available. When the constructor has
@@ -509,6 +557,7 @@ impl<'c> CompiledTableEmitter<'c> {
     /// Ghidra's `Sleigh::oneInstruction`.
     fn precompute_delay_slot_length(
         &mut self,
+        state: &RuntimeConstructState,
         inst_length: usize,
         delay_total: Option<u32>,
     ) -> Result<u32> {
@@ -544,11 +593,14 @@ impl<'c> CompiledTableEmitter<'c> {
             })?;
             let slot_offset = usize::try_from(slot_offset)
                 .map_err(|_| anyhow!("delay-slot memory offset exceeds usize"))?;
+            let (ctx_reg, ctx_mask) = self.delay_slot_context(state, slot_address)?;
             let len = decode_instruction_length(
                 self.compiled,
                 self.memory_window,
                 slot_address,
                 slot_offset,
+                ctx_reg,
+                ctx_mask,
             )?;
             if first {
                 self.delay_slot_length = Some(len);
@@ -580,6 +632,36 @@ impl<'c> CompiledTableEmitter<'c> {
         } else {
             Ok(offset & ((1u64 << bits) - 1))
         }
+    }
+
+    /// A memory varnode's offset, wrapped into its space (Ghidra's
+    /// `AddrSpace::wrapOffset`): a signed 32-bit absolute operand such as
+    /// m68k's `jsr 0x800013bc.l` names `0x800013bc`, not its sign extension.
+    /// Unique and register offsets are not guest addresses, and an instruction
+    /// that itself lies outside the code space keeps the addresses it names.
+    fn wrap_space_offset(
+        &self,
+        space: &crate::runtime::spine::RuntimeSpaceRef,
+        offset: u64,
+    ) -> u64 {
+        if space.addr_size == 0
+            || space.addr_size >= 8
+            || &*space.name == "unique"
+            || &*space.name == "register"
+        {
+            return offset;
+        }
+        let modulus = (1i128 << (space.addr_size * 8)) * i128::from(space.word_size.max(1));
+        if i128::from(offset) < modulus
+            || self
+                .compiled
+                .is_outside_code_space(space.index, self.inst_start_address)
+        {
+            return offset;
+        }
+        // The offset is the two's-complement image of a signed address.
+        let signed = i64::from_ne_bytes(offset.to_ne_bytes());
+        i128::from(signed).rem_euclid(modulus) as u64
     }
 
     fn crossbuild_flat_address(
@@ -684,6 +766,31 @@ impl<'c> CompiledTableEmitter<'c> {
             .ok_or_else(|| anyhow!("branch emitted no op to attach a label reference to"))?;
         self.pending_label_refs.push((op_index, label_num));
         Ok(())
+    }
+
+    /// Record the label of the branch just emitted, if it stays inside this
+    /// instruction's p-code.
+    ///
+    /// A delay-slot instruction's `inst_next` is the address after the slot.
+    /// Its `goto inst_next` ends that instruction only (a predicated or
+    /// guarded slot instruction that does nothing); the delayed branch that
+    /// owns the slot still runs. As a machine address it would skip the
+    /// owner's jump or return.
+    fn note_branch_label(
+        &mut self,
+        target_tpl: &CompiledVarnodeTpl,
+        label: Option<u64>,
+    ) -> Result<()> {
+        match self.delay_slot_exit_label {
+            Some(exit) if is_inst_next_target(target_tpl) => {
+                let op_index = self.emitter.op_count()?.checked_sub(1).ok_or_else(|| {
+                    anyhow!("branch emitted no op to attach a label reference to")
+                })?;
+                self.pending_label_refs.push((op_index, exit));
+                Ok(())
+            }
+            _ => self.note_label_ref(label),
+        }
     }
 
     fn finish(self) -> Result<Vec<PcodeOp>> {
@@ -809,7 +916,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 let target = self.read_template_varnode(target_tpl, state, 0)?;
                 let target = self.normalize_direct_control_target(target, label.is_some())?;
                 self.emitter.emit_branch(target, mnemonic)?;
-                self.note_label_ref(label)?;
+                self.note_branch_label(target_tpl, label)?;
                 Ok(())
             }
             CompiledOpTplOpcode::BranchInd => {
@@ -1031,7 +1138,7 @@ impl<'c> CompiledTableEmitter<'c> {
                     let target = self.normalize_direct_control_target(target, label.is_some())?;
                     let cond = self.read_template_varnode(&op.inputs[1], state, 1)?;
                     self.emitter.emit_cbranch(target, cond, mnemonic)?;
-                    self.note_label_ref(label)?;
+                    self.note_branch_label(&op.inputs[0], label)?;
                     Ok(())
                 } else {
                     let out_tpl =
@@ -1193,8 +1300,6 @@ impl<'c> CompiledTableEmitter<'c> {
                 let delay_total = indirect_placeholder_delay_bytes(op)?;
                 self.note_window_read();
                 self.in_delay_slot = true;
-                let ctx_reg = self.flow.instruction_context_register;
-                let ctx_mask = self.flow.instruction_context_known_mask;
                 let emit_result = (|| -> Result<()> {
                     let mut fall_offset = u64::try_from(state.length)
                         .map_err(|_| anyhow!("delay slot state length exceeds u64"))?;
@@ -1204,6 +1309,7 @@ impl<'c> CompiledTableEmitter<'c> {
                             .address
                             .checked_add(fall_offset)
                             .ok_or_else(|| anyhow!("delay slot address overflow"))?;
+                        let (ctx_reg, ctx_mask) = self.delay_slot_context(state, slot_pc)?;
                         let slot_state = try_bind_runtime_state_at(
                             self.compiled,
                             self.memory_window,
@@ -1232,6 +1338,12 @@ impl<'c> CompiledTableEmitter<'c> {
                                 .checked_add(u64::from(slot_len))
                                 .ok_or_else(|| anyhow!("delay-slot InstNext overflowed"))?,
                         );
+                        // A scoped label of its own, past every template's.
+                        let exit_label = self.next_label_base;
+                        self.next_label_base = exit_label
+                            .checked_add(1)
+                            .ok_or_else(|| anyhow!("label base allocator overflow"))?;
+                        self.delay_slot_exit_label = Some(exit_label);
                         let inner = if self.note_unimplemented(&slot_state) {
                             Ok(())
                         } else {
@@ -1246,6 +1358,9 @@ impl<'c> CompiledTableEmitter<'c> {
                                 },
                             )
                         };
+                        self.delay_slot_exit_label = None;
+                        self.label_positions
+                            .insert(exit_label, self.emitter.op_count()?);
                         self.exported_build_varnodes = saved_exported;
                         self.built_operands = saved_built;
                         self.emitter
@@ -1770,7 +1885,8 @@ impl<'c> CompiledTableEmitter<'c> {
                         }
                         return Ok(Varnode {
                             space_id: offset_space.index,
-                            offset: handle.fixed.offset_offset,
+                            offset: self
+                                .wrap_space_offset(offset_space, handle.fixed.offset_offset),
                             size,
                             is_constant: false,
                             constant_val: 0,
@@ -1785,7 +1901,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 }
                 Ok(Varnode {
                     space_id: space.index,
-                    offset,
+                    offset: self.wrap_space_offset(&space, offset),
                     size,
                     is_constant: false,
                     constant_val: 0,
@@ -1810,7 +1926,7 @@ impl<'c> CompiledTableEmitter<'c> {
                     }
                     return Ok(Varnode {
                         space_id: ptr_space.index,
-                        offset: ptr_offset,
+                        offset: self.wrap_space_offset(&ptr_space, ptr_offset),
                         size: ptr_size,
                         is_constant: false,
                         constant_val: 0,
@@ -1837,7 +1953,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 }
                 Ok(Varnode {
                     space_id: space.index,
-                    offset,
+                    offset: self.wrap_space_offset(&space, offset),
                     size,
                     is_constant: false,
                     constant_val: 0,

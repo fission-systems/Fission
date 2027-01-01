@@ -1,9 +1,13 @@
 mod convert;
+mod flat;
+mod flat_verify;
 mod function;
 mod prehir;
 mod validation;
 
 pub use convert::*;
+pub use flat::*;
+pub use flat_verify::*;
 pub use function::*;
 pub use prehir::*;
 pub use validation::*;

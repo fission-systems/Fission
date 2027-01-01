@@ -9,7 +9,7 @@ use rustc_hash::FxHashSet;
 
 /// What the executable-section scan covered.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct CodeScanCoverage {
+pub(in crate::analysis) struct CodeScanCoverage {
     /// Sections decoded end to end with no undecodable bytes.
     pub(super) completed: usize,
     /// One reason per section that was not.
@@ -124,7 +124,18 @@ pub(super) fn scan_executable_code_reusing(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
     reuse: Option<&InstructionReuse>,
+    visit: impl FnMut(DecodedInstruction),
+) -> CodeScanCoverage {
+    scan_executable_code_with_gaps(binary, frontend, reuse, visit, |_, _, _, _| {})
+}
+
+/// Also report the section and extent of each gap observed by the xref sweep.
+pub(in crate::analysis) fn scan_executable_code_with_gaps(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    reuse: Option<&InstructionReuse>,
     mut visit: impl FnMut(DecodedInstruction),
+    mut gap: impl FnMut(&str, u64, u64, XrefOmissionReason),
 ) -> CodeScanCoverage {
     #[cfg(test)]
     SWEEP_OFFERED.with(|offered| offered.set(reuse.map_or(0, InstructionReuse::len)));
@@ -145,6 +156,12 @@ pub(super) fn scan_executable_code_reusing(
             })
             .and_then(|(start, end)| binary.data.as_slice().get(start..end))
         else {
+            gap(
+                &section.name,
+                section.virtual_address,
+                section.file_size,
+                XrefOmissionReason::SectionBytesUnavailable,
+            );
             coverage
                 .omitted
                 .push(XrefOmissionReason::SectionBytesUnavailable);
@@ -166,6 +183,7 @@ pub(super) fn scan_executable_code_reusing(
             reuse,
             &mut visit,
             &mut coverage,
+            &mut |address, length, reason| gap(&section.name, address, length, reason),
         );
     }
     coverage
@@ -182,9 +200,15 @@ fn decode_code(
     reuse: Option<&InstructionReuse>,
     visit: &mut impl FnMut(DecodedInstruction),
     coverage: &mut CodeScanCoverage,
+    gap: &mut impl FnMut(u64, u64, XrefOmissionReason),
 ) {
     let Ok(sweep) = frontend.decode_window_resyncing(code, base_addr, context_override, reuse)
     else {
+        gap(
+            base_addr,
+            code.len() as u64,
+            XrefOmissionReason::InstructionDecodeFailed,
+        );
         coverage
             .omitted
             .push(XrefOmissionReason::InstructionDecodeFailed);
@@ -207,6 +231,13 @@ fn decode_code(
         .iter()
         .map(|range| range.length)
         .sum::<u64>();
+    for range in sweep.undecoded {
+        gap(
+            range.address,
+            range.length,
+            XrefOmissionReason::UndecodedExecutableRanges,
+        );
+    }
     sweep.instructions.into_iter().for_each(visit);
 }
 

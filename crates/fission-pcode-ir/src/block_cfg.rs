@@ -602,6 +602,17 @@ fn resolve_instruction_local_branch_target_index(
                 .map(|(idx, _)| idx)
         })
         .or_else(|| {
+            // An instruction in a delay slot ends at the transfer the slot
+            // belongs to, which has a lower address. That address also names
+            // the block of the ops the transfer ran before the slot.
+            pcode.blocks.iter().position(|block| {
+                block
+                    .ops
+                    .first()
+                    .is_some_and(|first| first.seq_num == target_seq && first.address < op.address)
+            })
+        })
+        .or_else(|| {
             // CROSSBUILD lifts earlier instruction phases into the packet's
             // final word. A relative branch emitted with the tail's address
             // can target an op in a later block; sequence numbers are global,

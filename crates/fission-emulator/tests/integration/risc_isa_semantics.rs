@@ -8,7 +8,8 @@
 //! `apply_powerpc_altivec_operations.py`, `apply_powerpc_vsx_operations.py`,
 //! `apply_loongarch_vector_operations.py`, `apply_s390x_operations.py`,
 //! `apply_hexagon_circular_and_decbin.py`, `apply_sparc_vis_state.py`,
-//! `apply_riscv_fclass_and_vector_config.py`) or pins a neighbouring
+//! `apply_riscv_fclass_and_vector_config.py`, `apply_arm_mprofile_and_vfp.py`,
+//! `apply_riscv_fmin_fmax.py`) or pins a neighbouring
 //! value of the same instruction. The code bytes come from `llvm-mc`; the expected
 //! values follow the architecture manuals those scripts cite and were checked against
 //! `qemu-{sparc64,riscv64,loongarch64,ppc64le,mips64,hexagon,s390x}` 8.2.2. Hexagon's are worked out by
@@ -131,6 +132,611 @@ fn check(isa: &Isa) {
     );
 }
 
+const RV64_MINMAX_CASES: &[Case] = &[
+    Case {
+        name: "fmin.s of two NaNs is canonical",
+        code: "5306b528530506e0",
+        regs: &[("fa0", 0xffffffff7fc00001), ("fa1", 0xffffffff7f800001)],
+        mem: 0x0,
+        out: ("a0", 0x7fc00000),
+    },
+    Case {
+        name: "fmax.s of two NaNs is canonical",
+        code: "5316b528530506e0",
+        regs: &[("fa0", 0xffffffffffc00001), ("fa1", 0xffffffff7fc00002)],
+        mem: 0x0,
+        out: ("a0", 0x7fc00000),
+    },
+    Case {
+        name: "fmin.s(-0, +0)",
+        code: "5306b528530506e0",
+        regs: &[("fa0", 0xffffffff80000000), ("fa1", 0xffffffff00000000)],
+        mem: 0x0,
+        out: ("a0", 0xffffffff80000000),
+    },
+    Case {
+        name: "fmax.s(+0, -0)",
+        code: "5316b528530506e0",
+        regs: &[("fa0", 0xffffffff00000000), ("fa1", 0xffffffff80000000)],
+        mem: 0x0,
+        out: ("a0", 0x0),
+    },
+    Case {
+        name: "fmin.s with one NaN",
+        code: "5306b528530506e0",
+        regs: &[("fa0", 0xffffffff7fc00000), ("fa1", 0xffffffff3f800000)],
+        mem: 0x0,
+        out: ("a0", 0x3f800000),
+    },
+    Case {
+        name: "fadd.s of a NaN is canonical",
+        code: "5376b500530506e0",
+        regs: &[("fa0", 0xffffffffffc00001), ("fa1", 0xffffffff3f800000)],
+        mem: 0x0,
+        out: ("a0", 0x7fc00000),
+    },
+    Case {
+        name: "fmin.d of two NaNs is canonical",
+        code: "5306b52a530506e2",
+        regs: &[("fa0", 0x7ff8000000000001), ("fa1", 0x7ff0000000000001)],
+        mem: 0x0,
+        out: ("a0", 0x7ff8000000000000),
+    },
+    Case {
+        name: "fadd.d of a NaN is canonical",
+        code: "5376b502530506e2",
+        regs: &[("fa0", 0xfff8000000000001), ("fa1", 0x3ff0000000000000)],
+        mem: 0x0,
+        out: ("a0", 0x7ff8000000000000),
+    },
+];
+
+const THUMB_CASES: &[Case] = &[
+    Case {
+        name: "msr psplim reads back",
+        code: "81f30b88eff30b80",
+        regs: &[("r1", 0x20000100)],
+        mem: 0x0,
+        out: ("r0", 0x20000100),
+    },
+    Case {
+        name: "lsrs.w r0, r1, #32",
+        code: "5fea1100",
+        regs: &[("r0", 0x7), ("r1", 0x80000000)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "lsrs.w #32 carries bit 31",
+        code: "5fea11004ff0000040f10000",
+        regs: &[("r1", 0x80000000)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "lsrs.w #32 clears the carry",
+        code: "5fea11004ff0000040f10000",
+        regs: &[("r1", 0x7fffffff)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "msr apsr_nzcvq replaces the flags",
+        code: "81f3008882f30088eff30080",
+        regs: &[("r1", 0xf8000000), ("r2", 0x40000000)],
+        mem: 0x0,
+        out: ("r0", 0x40000000),
+    },
+    Case {
+        name: "msr primask 1 reads 1",
+        code: "81f31088eff31080",
+        regs: &[("r1", 0x1)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "msr primask 0 unmasks",
+        code: "81f3108882f31088eff31080",
+        regs: &[("r1", 0x1), ("r2", 0x0)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "primask out of reset",
+        code: "eff31080",
+        regs: &[("r0", 0x7)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "cpsid i sets primask",
+        code: "72b6eff31080",
+        regs: &[],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "msr faultmask 1 reads 1",
+        code: "81f31388eff31380",
+        regs: &[("r1", 0x1)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "faultmask out of reset",
+        code: "eff31380",
+        regs: &[("r0", 0x7)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "strex after a strex fails",
+        code: "d1e84f0fc1e8420f41e80000",
+        regs: &[("r1", 0x8000)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "strex after clrex fails",
+        code: "51e8000fbff32f8f41e80000",
+        regs: &[("r1", 0x8000)],
+        mem: 0x0,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "strex after ldrex succeeds",
+        code: "51e8000f41e80000",
+        regs: &[("r1", 0x8000)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "ldaex reopens the monitor",
+        code: "bff32f8fd1e8ef0f41e80000",
+        regs: &[("r1", 0x8000)],
+        mem: 0x0,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "vfma rounds once",
+        code: "a0ee201a",
+        regs: &[("s0", 0x3f800800), ("s1", 0x3f800800), ("s2", 0xbf801000)],
+        mem: 0x0,
+        out: ("s2", 0x33800000),
+    },
+    Case {
+        name: "vfms rounds once",
+        code: "a0ee601a",
+        regs: &[("s0", 0x3f800800), ("s1", 0x3f800800), ("s2", 0x3f801000)],
+        mem: 0x0,
+        out: ("s2", 0xb3800000),
+    },
+    Case {
+        name: "vfnma rounds once",
+        code: "90ee601a",
+        regs: &[("s0", 0x3f800800), ("s1", 0x3f800800), ("s2", 0xbf801000)],
+        mem: 0x0,
+        out: ("s2", 0xb3800000),
+    },
+    Case {
+        name: "vfnms rounds once",
+        code: "90ee201a",
+        regs: &[("s0", 0x3f800800), ("s1", 0x3f800800), ("s2", 0x3f801000)],
+        mem: 0x0,
+        out: ("s2", 0x33800000),
+    },
+    Case {
+        name: "vfma takes the addend's NaN first",
+        code: "a0ee201a",
+        regs: &[("s0", 0x7fc00001), ("s1", 0x3f800000), ("s2", 0x7fc00002)],
+        mem: 0x0,
+        out: ("s2", 0x7fc00002),
+    },
+    Case {
+        name: "vmls negates the product's NaN",
+        code: "00ee601a",
+        regs: &[("s0", 0x7fc00001), ("s1", 0x3f800000), ("s2", 0x3f800000)],
+        mem: 0x0,
+        out: ("s2", 0xffc00001),
+    },
+    Case {
+        name: "vnmls adds the product to the negated d",
+        code: "10ee201a",
+        regs: &[("s0", 0x7fc00001), ("s1", 0x3f800000), ("s2", 0x3f800000)],
+        mem: 0x0,
+        out: ("s2", 0x7fc00001),
+    },
+    Case {
+        name: "vcvtr rounds 1.5 to even",
+        code: "bdee401a",
+        regs: &[("s0", 0x3fc00000)],
+        mem: 0x0,
+        out: ("s2", 0x2),
+    },
+    Case {
+        name: "vcvtr rounds 2.5 to even",
+        code: "bdee401a",
+        regs: &[("s0", 0x40200000)],
+        mem: 0x0,
+        out: ("s2", 0x2),
+    },
+    Case {
+        name: "vcvt truncates",
+        code: "bdeec01a",
+        regs: &[("s0", 0x3fc00000)],
+        mem: 0x0,
+        out: ("s2", 0x1),
+    },
+    Case {
+        name: "vcvtr.u32",
+        code: "bcee401a",
+        regs: &[("s0", 0x3fc00000)],
+        mem: 0x0,
+        out: ("s2", 0x2),
+    },
+    Case {
+        name: "vcvtr toward zero",
+        code: "e1ee101abdee401a",
+        regs: &[("r1", 0xc00000), ("s0", 0x3fc00000)],
+        mem: 0x0,
+        out: ("s2", 0x1),
+    },
+    Case {
+        name: "vadd toward zero",
+        code: "e1ee101a30ee201a",
+        regs: &[("r1", 0xc00000), ("s0", 0x3f800000), ("s1", 0x34400000)],
+        mem: 0x0,
+        out: ("s2", 0x3f800001),
+    },
+];
+
+const A32_CASES: &[Case] = &[Case {
+    name: "A32 strex after ldrex succeeds",
+    code: "9f0f91e1900f81e1",
+    regs: &[("r1", 0x8000)],
+    mem: 0x0,
+    out: ("r0", 0x0),
+}];
+
+/// VFP to a 32-bit integer, which the ARMv7 and ARMv8 specs define apart.
+const VCVT_CASES: &[Case] = &[
+    Case {
+        name: "vcvt.u32.f32 of 3e9",
+        code: "bceec01a",
+        regs: &[("s0", 0x4f32d05e)],
+        mem: 0x0,
+        out: ("s2", 0xb2d05e00),
+    },
+    Case {
+        name: "vcvt.u32.f32 of a negative is 0",
+        code: "bceec01a",
+        regs: &[("s0", 0xbf800000)],
+        mem: 0x0,
+        out: ("s2", 0x0),
+    },
+    Case {
+        name: "vcvt.u32.f32 of 2^32 saturates",
+        code: "bceec01a",
+        regs: &[("s0", 0x4f800000)],
+        mem: 0x0,
+        out: ("s2", 0xffffffff),
+    },
+    Case {
+        name: "vcvt.s32.f64 truncates",
+        code: "bdeec01b",
+        regs: &[("d0", 0xc00d99999999999a)],
+        mem: 0x0,
+        out: ("s2", 0xfffffffd),
+    },
+    Case {
+        name: "vcvt.s32.f64 of a NaN is 0",
+        code: "bdeec01b",
+        regs: &[("d0", 0x7ff8000000000000)],
+        mem: 0x0,
+        out: ("s2", 0x0),
+    },
+    Case {
+        name: "vcvt.u32.f64 of 3e9",
+        code: "bceec01b",
+        regs: &[("d0", 0x41e65a0bc0000000)],
+        mem: 0x0,
+        out: ("s2", 0xb2d05e00),
+    },
+    Case {
+        name: "vcvtr.s32.f64 rounds 2.5 to even",
+        code: "bdee401b",
+        regs: &[("d0", 0x4004000000000000)],
+        mem: 0x0,
+        out: ("s2", 0x2),
+    },
+    Case {
+        name: "vcvtr.u32.f64 rounds 3.5 to even",
+        code: "bcee401b",
+        regs: &[("d0", 0x400c000000000000)],
+        mem: 0x0,
+        out: ("s2", 0x4),
+    },
+];
+
+const VCVT_V7M: Isa = Isa {
+    language: "ARM:LE:32:Cortex",
+    cases: VCVT_CASES,
+    ..THUMB
+};
+
+const VCVT_V8M: Isa = Isa {
+    cases: VCVT_CASES,
+    ..THUMB
+};
+
+const THUMB_STLEX_CASES: &[Case] = &[
+    Case {
+        name: "stlex after clrex fails",
+        code: "d1e8ef0fbff32f8fc1e8e02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlex after clrex stores nothing",
+        code: "d1e8ef0fbff32f8fc1e8e42f0868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x55667788),
+    },
+    Case {
+        name: "stlex without a load-exclusive fails",
+        code: "bff32f8fc1e8e02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlex after ldaex succeeds",
+        code: "d1e8ef0fc1e8e02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "stlex after ldaex stores",
+        code: "d1e8ef0fc1e8e42f0868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "strex after a stlex fails",
+        code: "d1e8ef0fc1e8e42f41e80020",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexb after clrex fails",
+        code: "d1e8cf0fbff32f8fc1e8c02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexb after ldaexb stores a byte",
+        code: "d1e8cf0fc1e8c42f0868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x556677dd),
+    },
+    Case {
+        name: "stlexh after clrex fails",
+        code: "d1e8df0fbff32f8fc1e8d02f",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexh after ldaexh stores a halfword",
+        code: "d1e8df0fc1e8d42f0868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x5566ccdd),
+    },
+    Case {
+        name: "stlexd after clrex fails",
+        code: "d1e8ff45bff32f8fc1e8f023",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexd stores Rt at the lower address",
+        code: "d1e8ff45c1e8f0230868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "stlexd stores Rt2 in the next word",
+        code: "d1e8ff45c1e8f0234868",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x99887766),
+    },
+    Case {
+        name: "ldaexd loads Rt from the lower address",
+        code: "d1e8ff452046",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x55667788),
+    },
+];
+const A32_STLEX_CASES: &[Case] = &[
+    Case {
+        name: "stlex after clrex fails",
+        code: "9f0e91e11ff07ff5920e81e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlex after clrex stores nothing",
+        code: "9f0e91e11ff07ff5924e81e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x55667788),
+    },
+    Case {
+        name: "stlex without a load-exclusive fails",
+        code: "1ff07ff5920e81e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlex after ldaex succeeds",
+        code: "9f0e91e1920e81e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x0),
+    },
+    Case {
+        name: "stlex after ldaex stores",
+        code: "9f0e91e1924e81e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "strex after a stlex fails",
+        code: "9f0e91e1924e81e1920f81e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexb after clrex fails",
+        code: "9f0ed1e11ff07ff5920ec1e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexb after ldaexb stores a byte",
+        code: "9f0ed1e1924ec1e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x556677dd),
+    },
+    Case {
+        name: "stlexh after clrex fails",
+        code: "9f0ef1e11ff07ff5920ee1e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexh after ldaexh stores a halfword",
+        code: "9f0ef1e1924ee1e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x5566ccdd),
+    },
+    Case {
+        name: "stlexd after clrex fails",
+        code: "9f4eb1e11ff07ff5920ea1e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexd stores Rt at the lower address",
+        code: "9f4eb1e1920ea1e1000091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "stlexd stores Rt2 in the next word",
+        code: "9f4eb1e1920ea1e1040091e5",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x99887766),
+    },
+    Case {
+        name: "ldaexd loads Rt from the lower address",
+        code: "9f4eb1e10400a0e1",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x55667788),
+    },
+];
+const A32_BE_PAIR_CASES: &[Case] = &[
+    Case {
+        name: "stlexd after clrex fails",
+        code: "e1b14e9ff57ff01fe1a10e92",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x1),
+    },
+    Case {
+        name: "stlexd stores Rt at the lower address",
+        code: "e1b14e9fe1a10e92e5910000",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0xaabbccdd),
+    },
+    Case {
+        name: "stlexd stores Rt2 in the next word",
+        code: "e1b14e9fe1a10e92e5910004",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x99887766),
+    },
+    Case {
+        name: "ldaexd loads Rt from the lower address",
+        code: "e1b14e9fe1a00004",
+        regs: &[("r1", 0x8000), ("r2", 0xaabbccdd), ("r3", 0x99887766)],
+        mem: 0x1122334455667788,
+        out: ("r0", 0x11223344),
+    },
+];
+
+const THUMB_STLEX: Isa = Isa {
+    cases: THUMB_STLEX_CASES,
+    ..THUMB
+};
+
+const A32_STLEX: Isa = Isa {
+    language: "ARM:LE:32:v8",
+    cases: A32_STLEX_CASES,
+    ..A32
+};
+
+const A32_BE_PAIR: Isa = Isa {
+    language: "ARM:BE:32:v8",
+    big_endian: true,
+    stop: &[0xea, 0xff, 0xff, 0xfe],
+    cases: A32_BE_PAIR_CASES,
+};
+
+const THUMB: Isa = Isa {
+    language: "ARM:LE:32:v8-m",
+    big_endian: false,
+    stop: &[0xfe, 0xe7],
+    cases: THUMB_CASES,
+};
+
+const A32: Isa = Isa {
+    language: "ARM:LE:32:v7",
+    big_endian: false,
+    stop: &[0xfe, 0xff, 0xff, 0xea],
+    cases: A32_CASES,
+};
+
+const RV64_MINMAX: Isa = Isa {
+    cases: RV64_MINMAX_CASES,
+    ..RV64
+};
+
 const SPARC: Isa = Isa {
     language: "sparc:BE:64:default",
     big_endian: true,
@@ -219,6 +825,352 @@ const S390X: Isa = Isa {
     cases: S390X_CASES,
 };
 
+const RV64_FLOAT_CASES: &[Case] = &[
+    Case {
+        name: "fdiv.d, frm = rup",
+        code: "73d021005375b51a",
+        regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x4008000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x3fd5555555555556),
+    },
+    Case {
+        name: "fmadd.d, frm = rup",
+        code: "73d021004375b562",
+        regs: &[
+            ("fa0", 0x3ff0000000000000),
+            ("fa1", 0x3ff0000000000000),
+            ("fa2", 0x3c30000000000000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0x3ff0000000000001),
+    },
+    Case {
+        name: "fsub.d, exact zero under frm = rdn",
+        code: "735021005375b50a",
+        regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x3ff0000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x8000000000000000),
+    },
+    Case {
+        name: "fmax.s orders -0 below +0",
+        code: "5315b528",
+        regs: &[("fa0", 0xffffffff00000000), ("fa1", 0xffffffff80000000)],
+        mem: 0x0,
+        out: ("fa0", 0xffffffff00000000),
+    },
+    Case {
+        name: "fmin.d of two NaNs is canonical",
+        code: "5305b52a",
+        regs: &[("fa0", 0x7ff8000000001234), ("fa1", 0x7ff8000000001234)],
+        mem: 0x0,
+        out: ("fa0", 0x7ff8000000000000),
+    },
+    Case {
+        name: "fcvt.d.lu of a wide source, frm = rup",
+        code: "73d02100537535d2",
+        regs: &[("a0", 0x20000000000001)],
+        mem: 0x0,
+        out: ("fa0", 0x4340000000000001),
+    },
+    Case {
+        name: "fcvt.s.lu of a wide source, frm = rup",
+        code: "73d02100537535d0",
+        regs: &[("a0", 0x1000001)],
+        mem: 0x0,
+        out: ("fa0", 0xffffffff4b800001),
+    },
+    Case {
+        name: "fcvt.d.lu rne under frm = rup",
+        code: "73d02100530535d2",
+        regs: &[("a0", 0x20000000000001)],
+        mem: 0x0,
+        out: ("fa0", 0x4340000000000000),
+    },
+    Case {
+        name: "fadd.d rne under frm = rup",
+        code: "73d021005305b502",
+        regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x3c30000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x3ff0000000000000),
+    },
+    Case {
+        name: "fmadd.d rne under frm = rup",
+        code: "73d021004385c56a",
+        regs: &[
+            ("fa1", 0x3ff0000000000000),
+            ("fa2", 0x3ff0000000000000),
+            ("fa3", 0x3c30000000000000),
+        ],
+        mem: 0x0,
+        out: ("fa0", 0x3ff0000000000000),
+    },
+    Case {
+        name: "fadd.d rup under frm = rne",
+        code: "5335b502",
+        regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x3c30000000000000)],
+        mem: 0x0,
+        out: ("fa0", 0x3ff0000000000001),
+    },
+];
+
+const PPC_FLOAT_CASES: &[Case] = &[
+    Case {
+        name: "fdiv, RN = +inf",
+        code: "0c2180ff241021fc",
+        regs: &[("f1", 0x3ff0000000000000), ("f2", 0x4008000000000000)],
+        mem: 0x0,
+        out: ("f1", 0x3fd5555555555556),
+    },
+    Case {
+        name: "fmadd, RN = +inf",
+        code: "0c2180ffba1821fc",
+        regs: &[
+            ("f1", 0x3ff0000000000000),
+            ("f2", 0x3ff0000000000000),
+            ("f3", 0x3c30000000000000),
+        ],
+        mem: 0x0,
+        out: ("f1", 0x3ff0000000000001),
+    },
+    Case {
+        name: "fnmadd keeps a QNaN's sign",
+        code: "be1821fc",
+        regs: &[
+            ("f1", 0x7ff8000000000000),
+            ("f2", 0x3ff0000000000000),
+            ("f3", 0x3ff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("f1", 0x7ff8000000000000),
+    },
+    Case {
+        name: "fnmsubs keeps a QNaN's sign",
+        code: "bc1821ec",
+        regs: &[
+            ("f1", 0x7ff8000000000000),
+            ("f2", 0x3ff0000000000000),
+            ("f3", 0x3ff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("f1", 0x7ff8000000000000),
+    },
+    Case {
+        name: "xsnmaddadp keeps a QNaN's sign",
+        code: "081d22f0",
+        regs: &[
+            ("f1", 0x7ff8000000000000),
+            ("f2", 0x3ff0000000000000),
+            ("f3", 0x3ff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("f1", 0x7ff8000000000000),
+    },
+    Case {
+        name: "lfs keeps an SNaN signaling",
+        code: "000024c0",
+        regs: &[("r4", 0x8000)],
+        mem: 0x7f800001,
+        out: ("f1", 0x7ff0000020000000),
+    },
+    Case {
+        name: "stfs keeps an SNaN signaling",
+        code: "000024d000006480",
+        regs: &[("r4", 0x8000), ("f1", 0x7ff0000020000000)],
+        mem: 0x0,
+        out: ("r3", 0x7f800001),
+    },
+    Case {
+        name: "stfs takes bits without rounding",
+        code: "000024d000006480",
+        regs: &[("r4", 0x8000), ("f1", 0x3ff000001fffffff)],
+        mem: 0x0,
+        out: ("r3", 0x3f800000),
+    },
+    Case {
+        name: "fcfidu of a wide source, RN = +inf",
+        code: "0c2180ff9c1720fc",
+        regs: &[("f2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f1", 0x4340000000000001),
+    },
+    Case {
+        name: "fcfidus of a wide source, RN = +inf",
+        code: "0c2180ff9c1720ec",
+        regs: &[("f2", 0x1000001)],
+        mem: 0x0,
+        out: ("f1", 0x4170000020000000),
+    },
+    Case {
+        name: "xscvuxdsp of a wide source, RN = +inf",
+        code: "0c2180ffa01420f0",
+        regs: &[("f2", 0x1000001)],
+        mem: 0x0,
+        out: ("f1", 0x4170000020000000),
+    },
+];
+
+const SPARC_FLOAT_CASES: &[Case] = &[
+    Case {
+        name: "ldx %fsr sets RD = +inf",
+        code: "1b200000da730000c30b000081a009c2",
+        regs: &[
+            ("o4", 0x8000),
+            ("fd0", 0x3ff0000000000000),
+            ("fd2", 0x4008000000000000),
+        ],
+        mem: 0x0,
+        out: ("fd0", 0x3fd5555555555556),
+    },
+    Case {
+        name: "umulcc takes xcc from 64 bits",
+        code: "90d2000991408000",
+        regs: &[("o0", 0x10000), ("o1", 0x10000)],
+        mem: 0x0,
+        out: ("o0", 0x4),
+    },
+    Case {
+        name: "udiv saturates",
+        code: "8180200590720009",
+        regs: &[("o0", 0x0), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o0", 0xffffffff),
+    },
+    Case {
+        name: "sdivcc saturates and sets V",
+        code: "8180200190fa000993408000",
+        regs: &[("o0", 0x0), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o0", 0x7fffffff),
+    },
+    Case {
+        name: "sdivcc overflow icc.V",
+        code: "8180200190fa000993408000",
+        regs: &[("o0", 0x0), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o1", 0x2),
+    },
+    Case {
+        name: "sdivcc of -2^63 by -1",
+        code: "90fa0009",
+        regs: &[("Y", 0x80000000), ("o0", 0x0), ("o1", 0xffffffffffffffff)],
+        mem: 0x0,
+        out: ("o0", 0x7fffffff),
+    },
+    Case {
+        name: "sdiv saturates below",
+        code: "81803ffb907a0009",
+        regs: &[("o0", 0x0), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o0", 0xffffffff80000000),
+    },
+    Case {
+        name: "sdivcc of a negative dividend",
+        code: "81803fff90fa0009",
+        regs: &[("o0", 0xfffffff8), ("o1", 0x2)],
+        mem: 0x0,
+        out: ("o0", 0xfffffffffffffffc),
+    },
+    Case {
+        name: "udivcc sets icc.N and not V for a quotient that fits",
+        code: "8180200090f2000993408000",
+        regs: &[("o0", 0xffffffff), ("o1", 0x1)],
+        mem: 0x0,
+        out: ("o1", 0x8),
+    },
+];
+
+const S390X_FLOAT_CASES: &[Case] = &[
+    Case {
+        name: "adbr, FPC = +inf",
+        code: "b2990002b31a0002",
+        regs: &[("f0", 0x3ff0000000000000), ("f2", 0x3c30000000000000)],
+        mem: 0x0,
+        out: ("f0", 0x3ff0000000000001),
+    },
+    Case {
+        name: "madbr cancellation, FPC = -inf",
+        code: "b2990003b31e0024",
+        regs: &[
+            ("f0", 0xbff0000000000000),
+            ("f2", 0x3ff0000000000000),
+            ("f4", 0x3ff0000000000000),
+        ],
+        mem: 0x0,
+        out: ("f0", 0x8000000000000000),
+    },
+    Case {
+        name: "cdlgbr of a wide source, FPC = +inf",
+        code: "b2990002b3a10002",
+        regs: &[("r2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f0", 0x4340000000000001),
+    },
+    Case {
+        name: "celgbr of a wide source, FPC = +inf",
+        code: "b2990002b3a00002",
+        regs: &[("r2", 0x1000001)],
+        mem: 0x0,
+        out: ("f0", 0x4b80000100000000),
+    },
+    Case {
+        name: "ledbra M3 = 4 under FPC = +inf",
+        code: "b2990002b3444002",
+        regs: &[("f2", 0x3ff0000000400000)],
+        mem: 0x0,
+        out: ("f0", 0x3f80000000000000),
+    },
+    Case {
+        name: "cdgbra M3 = 4 under FPC = +inf",
+        code: "b2990002b3a54002",
+        regs: &[("r2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f0", 0x4340000000000000),
+    },
+    Case {
+        name: "cegbra M3 = 4 under FPC = +inf",
+        code: "b2990002b3a44002",
+        regs: &[("r2", 0x1000001)],
+        mem: 0x0,
+        out: ("f0", 0x4b80000000000000),
+    },
+    Case {
+        name: "cdgbra M3 = 6 under FPC = nearest",
+        code: "b3a56002",
+        regs: &[("r2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f0", 0x4340000000000001),
+    },
+    Case {
+        name: "vcdgb M5 = 4 under FPC = +inf",
+        code: "b2990002e702004030c3",
+        regs: &[("f2", 0x20000000000001)],
+        mem: 0x0,
+        out: ("f0", 0x4340000000000000),
+    },
+];
+
+/// `apply_ppc_fnm_nan_and_single_format.py`, `apply_riscv_fmin_fmax.py`,
+/// `apply_sparc_muldiv32_and_fsr.py`, and the guest rounding mode in the emulator.
+#[test]
+fn float_rounding_modes_nan_formats_and_divide_overflow() {
+    check(&Isa {
+        cases: RV64_FLOAT_CASES,
+        ..RV64
+    });
+    check(&Isa {
+        cases: PPC_FLOAT_CASES,
+        ..PPC
+    });
+    check(&Isa {
+        cases: SPARC_FLOAT_CASES,
+        ..SPARC
+    });
+    check(&Isa {
+        cases: S390X_FLOAT_CASES,
+        ..S390X
+    });
+}
+
 #[test]
 fn sparc_v9_delay_slots_pairs_and_conversions() {
     check(&SPARC);
@@ -282,19 +1234,19 @@ fn mips64_release_6_invalid_conversions() {
     check(&MIPS_R6);
 }
 
-/// Which NaN a LoongArch fused operation returns is unchecked, so it is not guessed.
+/// A quiet NaN operand of a LoongArch fused operation is the result, as QEMU
+/// gives it.
 #[test]
-fn a_fused_operation_on_a_nan_is_refused_where_propagation_is_unverified() {
+fn a_loongarch_fused_operation_propagates_its_nan_operand() {
     // fmadd.d $fa0, $fa1, $fa2, $fa3
     let case = Case {
-        name: "",
+        name: "fmadd_of_a_quiet_nan",
         code: "20882108",
-        regs: &[("fa1", 0x7ff8000000000000)],
+        regs: &[("fa1", 0x7ff8000000000001)],
         mem: 0x0,
-        out: ("fa0", 0x0),
+        out: ("fa0", 0x7ff8000000000001),
     };
-    let error = run(&LOONG, &case).expect_err("a NaN operand");
-    assert!(error.contains("NaN propagation"), "{error}");
+    assert_eq!(run(&LOONG, &case), Ok(case.out.1));
 }
 
 const SPARC_CASES: &[Case] = &[
@@ -3332,3 +4284,162 @@ const S390X_CASES: &[Case] = &[
         out: ("r2", 0x1122334455667788),
     },
 ];
+
+/// ARM M-profile system registers, the exclusive monitor and VFP, as the Arm
+/// ARM defines them (`apply_arm_mprofile_and_vfp.py`). Bytes from `llvm-mc`.
+#[test]
+fn arm_thumb_mprofile_and_vfp() {
+    check(&THUMB);
+}
+
+/// `apply_arm_vfp_integer_conversions.py`.
+#[test]
+fn arm_vfp_to_integer_conversions() {
+    check(&VCVT_V7M);
+    check(&VCVT_V8M);
+}
+
+#[test]
+fn arm_a32_load_exclusive_opens_the_monitor() {
+    check(&A32);
+}
+
+/// A store-release-exclusive passes and clears the monitor as STREX does, and the
+/// doubleword forms keep `Rt` at the lower address. Values from `qemu-arm` and
+/// `qemu-armeb` 8.2.2.
+#[test]
+fn arm_store_release_exclusive() {
+    check(&THUMB_STLEX);
+    check(&A32_STLEX);
+    check(&A32_BE_PAIR);
+}
+
+#[test]
+fn riscv_min_max_and_nan_results() {
+    check(&RV64_MINMAX);
+}
+
+const MIPS_FP_WORDS: Isa = Isa {
+    cases: &[
+        Case {
+            name: "recip_divides_one",
+            code: "46206015",
+            regs: &[("f12", 0x4010000000000000)],
+            mem: 0x0,
+            out: ("f0", 0x3fd0000000000000),
+        },
+        Case {
+            name: "rsqrt_divides_one",
+            code: "46006016",
+            regs: &[("f12", 0x40800000)],
+            mem: 0x0,
+            out: ("f0", 0x3f000000),
+        },
+        Case {
+            name: "nmadd_negates_the_sum",
+            code: "4dcd6030",
+            regs: &[
+                ("f12", 0x40000000),
+                ("f13", 0x40400000),
+                ("f14", 0x40a00000),
+            ],
+            mem: 0x0,
+            out: ("f0", 0xc1300000),
+        },
+        Case {
+            name: "ext_of_a_word_sign_extends",
+            code: "7c82f800",
+            regs: &[("a0", 0x80000000)],
+            mem: 0x0,
+            out: ("v0", 0xffffffff80000000),
+        },
+        Case {
+            name: "wsbh_sign_extends",
+            code: "7c0410a0",
+            regs: &[("a0", 0x00800000)],
+            mem: 0x0,
+            out: ("v0", 0xffffffff80000000),
+        },
+    ],
+    ..MIPS
+};
+
+const MIPS32_R6: Isa = Isa {
+    language: "MIPS:BE:32:R6",
+    cases: &[
+        Case {
+            name: "maddf_takes_any_ft_and_rounds_once",
+            code: "46160818",
+            regs: &[("f0", 0xbf801000), ("f1", 0x3f800800), ("f22", 0x3f800800)],
+            mem: 0x0,
+            out: ("f0", 0x33800000),
+        },
+        Case {
+            name: "msubf_subtracts_the_product",
+            code: "46020819",
+            regs: &[("f0", 0x40e00000), ("f1", 0x40000000), ("f2", 0x40400000)],
+            mem: 0x0,
+            out: ("f0", 0x3f800000),
+        },
+        // A signaling operand is still signaling when the operation sees it, so
+        // it leads over the quiet addend.
+        Case {
+            name: "msubf_leaves_a_nan_factor_unnegated",
+            code: "46020819",
+            regs: &[("f0", 0x7fc00003), ("f1", 0x7f800005), ("f2", 0x40400000)],
+            mem: 0x0,
+            out: ("f0", 0x7fc00005),
+        },
+        Case {
+            name: "selnez_takes_any_ft",
+            code: "46020817",
+            regs: &[("f1", 0x40000000), ("f2", 0x1)],
+            mem: 0x0,
+            out: ("f0", 0x40000000),
+        },
+    ],
+    ..MIPS_R6
+};
+
+const LOONG_FLAGS_AND_SIGNS: Isa = Isa {
+    cases: &[
+        Case {
+            name: "movcf2fr_writes_the_whole_register",
+            code: "00d41401",
+            regs: &[("fa0", 0xffffffffffffffff), ("fcc0", 0x0)],
+            mem: 0x0,
+            out: ("fa0", 0x0),
+        },
+        Case {
+            name: "fnmadd_negates_a_zero_sum",
+            code: "2088a108",
+            regs: &[("fa0", 0x3ff0000000000000), ("fa1", 0x0), ("fa2", 0x0)],
+            mem: 0x0,
+            out: ("fa0", 0x8000000000000000),
+        },
+        Case {
+            name: "fnmadd_leaves_a_nan_unnegated",
+            code: "2088a108",
+            regs: &[("fa1", 0x7ff8000000000001)],
+            mem: 0x0,
+            out: ("fa0", 0x7ff8000000000001),
+        },
+    ],
+    ..LOONG
+};
+
+#[test]
+fn mips64_reciprocals_negated_sums_and_word_results() {
+    check(&MIPS_FP_WORDS);
+}
+
+/// Fails on a Release 6 language decoded with `REL6` clear, too.
+#[test]
+fn mips32_release_6_fused_and_select_with_any_source() {
+    check(&MIPS32_R6);
+}
+
+#[test]
+fn loongarch_condition_move_and_negated_fused_nan() {
+    check(&LOONG_FLAGS_AND_SIGNS);
+}

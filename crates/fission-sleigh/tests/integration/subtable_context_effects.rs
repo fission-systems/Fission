@@ -630,3 +630,29 @@ fn parisc_shift_cond_nullify_subtable_globalset_guards_next_instruction() {
         "PA-RISC inst_next under nullifyEnable=0 control must not emit CBranch guard; ops={ops_plain:#?}"
     );
 }
+
+/// GSU branches leave the ALT, TO, FROM and WITH prefixes in force: they commit the prefix state
+/// to `inst_next`, which is their delay slot. The state is `noflow`, so nothing else carries it
+/// there.
+#[test]
+fn superfx_branch_commits_reach_its_delay_slot() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("SuperFX:LE:24:default").expect("SuperFX runtime");
+    // ALT1; BRA +4; $51, which is ADD R1, or ADC R1 after ALT1.
+    let code = [0x3d, 0x05, 0x04, 0x51, 0x01, 0x01, 0x01, 0x01];
+    let decoded = frontend.decode_window(&code, 0x1000, 1).expect("decode");
+    let alt1 = override_from_commits(&decoded[0].pending_context_commits, 0x1001)
+        .expect("ALT1 commits its state to the branch");
+    for (context, adds_carry) in [(None, false), (Some(alt1), true)] {
+        let (_, ops, length, _) = frontend
+            .decode_instruction_and_lift_with_context_override(&code[1..], 0x1001, context)
+            .expect("lift BRA and its delay slot");
+        assert_eq!(length, 2);
+        assert_eq!(
+            ops.iter()
+                .any(|op| op.opcode == PcodeOpcode::IntZExt && op.inputs[0].size == 1),
+            adds_carry,
+            "{ops:#?}"
+        );
+    }
+}

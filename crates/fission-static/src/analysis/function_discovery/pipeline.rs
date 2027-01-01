@@ -5,7 +5,7 @@ use fission_sleigh::runtime::{DecodeContract, RuntimeFrontendStatus, RuntimeSlei
 use rayon::prelude::*;
 
 use super::candidate_validation::{
-    validate_subroutine_candidate, validate_subroutine_candidate_in_context,
+    is_padded_leaf, validate_subroutine_candidate, validate_subroutine_candidate_in_context,
 };
 use super::control_flow_scan::{ControlFlowReferences, scan_executable_sections};
 use super::coverage_decode::DecodeCache;
@@ -59,6 +59,7 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
     let ControlFlowReferences {
         decoded_instruction_count: total_decoded,
         call_targets,
+        direct_call_targets,
         jump_targets,
         jump_edges,
         decodes,
@@ -193,8 +194,12 @@ fn discover_functions_uncached(binary: &mut LoadedBinary) -> FunctionDiscoveryRe
             // thunk is one instruction, below the minimum a routine needs, and
             // an ARM PLT entry in a Thumb image does not decode in its mode.
             // It is a start because the loader names its slot.
-            (valid || import_thunk_slot(binary, &frontend, &thunk_abi, addr, &decodes).is_some())
-                .then_some(addr)
+            (valid
+                || (direct_call_targets.binary_search(&addr).is_ok()
+                    && !is_strictly_inside_sized_function(addr, &sized_function_ranges)
+                    && is_padded_leaf(binary, &frontend, addr, &all_references, &decodes))
+                || import_thunk_slot(binary, &frontend, &thunk_abi, addr, &decodes).is_some())
+            .then_some(addr)
         })
         .collect();
     if discovery_diag_enabled() {

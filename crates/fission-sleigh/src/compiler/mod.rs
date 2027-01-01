@@ -544,7 +544,7 @@ fn discover_all_entry_specs_uncached() -> Result<Vec<EntrySpec>> {
 ///
 /// The runtime's frontend artifact (`runtime::frontend_artifact`) holds the
 /// same bincode data and keys itself by this constant too.
-pub const FRONTEND_CACHE_LAYOUT: u32 = 14;
+pub const FRONTEND_CACHE_LAYOUT: u32 = 15;
 
 pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFrontend> {
     let sla = discovery::require_packaged_sla_image_for_entry_spec(entry_spec)?;
@@ -976,6 +976,17 @@ fn compile_frontend_uncached(
     )
     .with_context(|| format!("compile frontend {}", entry_spec.display()))?;
     overlay(&mut compiled)?;
+    // The overlay moved the context fields to the `.sla`'s packed positions,
+    // which differ from the source's where a language leaves a gap (MIPS), so
+    // the `.pspec` values placed by the source's positions are stale.
+    let pspec = processor_spec.unwrap_or_else(|| entry_spec.with_extension("pspec"));
+    let context = ir::default_context_from_layout_and_pspec(
+        entry_spec,
+        &pspec,
+        &compiled.language_layout.context_fields,
+    )?;
+    compiled.default_context = context.context();
+    compiled.default_context_known_mask = context.mask();
     Ok(compiled)
 }
 

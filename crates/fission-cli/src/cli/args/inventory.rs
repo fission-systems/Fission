@@ -1,4 +1,4 @@
-use super::parse_hex_address;
+use super::{OneShotArgs, parse_hex_address};
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
@@ -22,6 +22,55 @@ pub enum InventoryCommand {
     PreviewCandidates(InventoryPreviewCandidatesArgs),
 }
 
+impl InventoryCommand {
+    pub(super) fn into_oneshot(self) -> OneShotArgs {
+        match self {
+            Self::ProgramMetadata(metadata) => {
+                let mut args = OneShotArgs::with_binary(metadata.binary);
+                args.emit_program_metadata = true;
+                args.reconstruction = metadata.reconstruction;
+                args.output = metadata.output;
+                args.json = true;
+                args
+            }
+            Self::FunctionFacts(facts) => {
+                let mut args = OneShotArgs::with_binary(facts.binary);
+                args.emit_function_facts_inventory = true;
+                args.address = facts.addr;
+                args.addresses_file = facts.addresses_file;
+                args.functions_limit = facts.functions_limit;
+                args.include_nonuser_functions = facts.include_nonuser_functions;
+                args.chunk_size = facts.chunk_size;
+                args.output_jsonl = facts.output_jsonl;
+                args.summary_json = facts.summary_json;
+                args.resume_from = facts.resume_from;
+                args.quiet_batch_errors = facts.quiet_batch_errors;
+                args.timeout_ms = facts.timeout_ms;
+                args.verbose = facts.verbose;
+                args
+            }
+            Self::PreviewCandidates(preview) => {
+                let mut args = OneShotArgs::with_binary(preview.binary);
+                args.preview_candidate_inventory = preview.inventory || !preview.batch;
+                args.preview_candidate_scan_batch = preview.batch;
+                args.address = preview.addr;
+                args.preview_candidate_limit = preview.preview_candidate_limit;
+                args.include_nonuser_functions = preview.include_nonuser_functions;
+                args.addresses_file = preview.addresses_file;
+                args.functions_limit = preview.functions_limit;
+                args.chunk_size = preview.chunk_size;
+                args.output_jsonl = preview.output_jsonl;
+                args.summary_json = preview.summary_json;
+                args.resume_from = preview.resume_from;
+                args.quiet_batch_errors = preview.quiet_batch_errors;
+                args.timeout_ms = preview.timeout_ms;
+                args.verbose = preview.verbose;
+                args
+            }
+        }
+    }
+}
+
 #[derive(Args, Debug)]
 #[command(
     long_about = "Emit Fission's canonical typed program metadata snapshot.\n\nThe snapshot contains deterministic memory-block, function, symbol, and relocation tables with provenance. It is intended for analysis tooling and direct reference comparison.",
@@ -35,6 +84,10 @@ pub struct InventoryProgramMetadataArgs {
     /// Write JSON to a file instead of stdout
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
+
+    /// Include address-based reconstruction evidence and coverage gaps
+    #[arg(long)]
+    pub reconstruction: bool,
 
     /// The snapshot is always JSON; accepted so the command runs under
     /// `--contract v1`, which needs every command's own `--json`

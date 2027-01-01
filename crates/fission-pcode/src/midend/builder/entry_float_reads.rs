@@ -25,6 +25,16 @@ pub(crate) struct EntryFloatRegister {
     replaced_before: Vec<bool>,
 }
 
+/// What an instruction does with a number it copied out of a floating-point
+/// register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CopiedFloatUse {
+    /// A floating-point operation computes with it.
+    Operand,
+    /// It goes to another floating-point register or to memory, unchanged.
+    Move,
+}
+
 /// How deep a copy into an instruction-local temporary is followed.
 const TEMPORARY_COPY_DEPTH: u32 = 4;
 
@@ -100,6 +110,7 @@ impl<'a> PreviewBuilder<'a> {
             self.options.cspec_float_param_offsets.clone(),
             self.options.cspec_float_shares_int_slots,
         )
+        .with_float_param_regs(self.options.cspec_float_param_regs.clone())
     }
 
     fn entry_float_register(&self, vn: &Varnode) -> Option<std::rc::Rc<EntryFloatRegister>> {
@@ -143,6 +154,88 @@ impl<'a> PreviewBuilder<'a> {
         reached
     }
 
+    /// Whether `expr` is the variable of a floating-point register and not
+    /// bound at another width than `bits`. A register nothing binds, as in a
+    /// raw image, has the width it is read at.
+    pub(super) fn names_float_register_of_width(&self, expr: &PreHirExpr, bits: u32) -> bool {
+        let of_width = match self.lookup_expr_source_type(expr) {
+            NirType::Int { bits: bound, .. } | NirType::Float { bits: bound } => bound == bits,
+            NirType::Unknown => true,
+            _ => false,
+        };
+        of_width
+            && matches!(expr, PreHirExpr::Var(name)
+                if self.float_bank_abi().is_float_register(name))
+    }
+
+    /// What becomes of the number that `copy`, the operation at the current
+    /// site, reads from a floating-point register, or `None` when it does not
+    /// stay one. RV64 reads the operands of `flt.s` and `fsw` through copies
+    /// into temporaries, `fmv.s` is two copies, and `fmin.s` makes several of
+    /// one operand.
+    pub(super) fn copied_float_use(&self, copy: &PcodeOp) -> Option<CopiedFloatUse> {
+        let output = copy.output.as_ref()?;
+        if self.is_float_register_storage(output) {
+            return Some(CopiedFloatUse::Move);
+        }
+        if !is_unique_space_id(output.space_id) {
+            return None;
+        }
+        let site = self.current_lowering_site?;
+        let block_idx = self.pcode_block_idx(site.block_idx);
+        let blocks = &self.pcode.blocks;
+        let [at_site, rest @ ..] = blocks[block_idx].ops.get(site.op_idx..)? else {
+            return None;
+        };
+        if at_site.seq_num != copy.seq_num || at_site.output != copy.output {
+            return None;
+        }
+        // The blocks of a split instruction follow each other.
+        let instruction = rest
+            .iter()
+            .chain(blocks[block_idx + 1..].iter().flat_map(|block| &block.ops))
+            .take_while(|op| op.address == copy.address);
+        let mut copies = vec![VarnodeKey::from(output)];
+        let (mut moved, mut read_as_bits) = (false, false);
+        for op in instruction {
+            let is_copy = |input: &Varnode| copies.contains(&VarnodeKey::from(input));
+            let reads_copy = op.inputs.iter().any(is_copy);
+            if reads_copy && is_float_operation(op.opcode) {
+                return Some(CopiedFloatUse::Operand);
+            }
+            let copied_to = (op.output.as_ref()).filter(|_| op.opcode == PcodeOpcode::Copy);
+            if reads_copy {
+                match copied_to {
+                    Some(to) if self.is_float_register_storage(to) => moved = true,
+                    Some(to) if is_unique_space_id(to.space_id) => {}
+                    None if op.opcode == PcodeOpcode::Store
+                        && !op.inputs.iter().take(2).any(is_copy) =>
+                    {
+                        moved = true;
+                    }
+                    _ => read_as_bits = true,
+                }
+            }
+            if let Some(written) = op.output.as_ref().map(VarnodeKey::from) {
+                copies.retain(|copy| *copy != written);
+                if reads_copy && copied_to.is_some() {
+                    copies.push(written);
+                }
+            }
+        }
+        (moved && !read_as_bits).then_some(CopiedFloatUse::Move)
+    }
+
+    /// Whether `vn` is a floating-point register or starts one.
+    fn is_float_register_storage(&self, vn: &Varnode) -> bool {
+        let names_float_register = |size| {
+            self.sla_hw_name(vn.offset, size)
+                .is_some_and(|name| self.float_bank_abi().is_float_register(&name))
+        };
+        is_register_space_id(vn.space_id)
+            && (names_float_register(vn.size) || names_float_register(self.options.pointer_size))
+    }
+
     /// Whether `op` uses the bits of `vn` rather than its value: it computes
     /// with them as an integer, or moves them out of the float registers.
     fn reads_as_bits(
@@ -158,26 +251,37 @@ impl<'a> PreviewBuilder<'a> {
                 let Some(output) = op.output.as_ref() else {
                     return false;
                 };
-                if is_register_space_id(output.space_id) {
-                    return !self
+                let into_register = is_register_space_id(output.space_id);
+                if into_register
+                    && self
                         .sla_hw_name(output.offset, output.size)
-                        .is_some_and(|name| self.float_bank_abi().is_float_register(&name));
+                        .is_some_and(|name| self.float_bank_abi().is_float_register(&name))
+                {
+                    return false;
                 }
-                // A temporary lives within its instruction.
+                let mut readers = ops
+                    .iter()
+                    .enumerate()
+                    .skip(op_idx + 1)
+                    .take_while(|(_, later)| later.address == op.address)
+                    .filter(|(_, later)| {
+                        later
+                            .inputs
+                            .iter()
+                            .any(|input| VarnodeKey::from(input) == VarnodeKey::from(output))
+                    })
+                    .peekable();
+                if into_register && readers.peek().is_none() {
+                    return true;
+                }
+                // A temporary lives within its instruction, and so do the registers
+                // some instructions work on (LoongArch's `fcmp` compares `dcmp1` with
+                // `dcmp2`): what reads the copy there says what it is.
                 depth > 0
-                    && is_unique_space_id(output.space_id)
-                    && ops
-                        .iter()
-                        .enumerate()
-                        .skip(op_idx + 1)
-                        .take_while(|(_, later)| later.address == op.address)
-                        .any(|(later_idx, later)| {
-                            later
-                                .inputs
-                                .iter()
-                                .any(|input| VarnodeKey::from(input) == VarnodeKey::from(output))
-                                && self.reads_as_bits(ops, later_idx, later, output, depth - 1)
-                        })
+                    && (into_register || is_unique_space_id(output.space_id))
+                    && readers.any(|(later_idx, later)| {
+                        self.reads_as_bits(ops, later_idx, later, output, depth - 1)
+                    })
             }
             PcodeOpcode::Store
             | PcodeOpcode::Call
@@ -405,6 +509,25 @@ mod tests {
         assert_eq!(ty(copied_to(reg(xmm0, 4))), Some(FLOAT));
     }
 
+    /// LoongArch's `fcmp` copies its operands to registers that are neither float nor
+    /// general-purpose ones, and compares those.
+    #[test]
+    fn a_copy_to_a_register_the_instruction_compares_is_a_number() {
+        let (options, xmm0, _, rbx) = sysv();
+        let read_by = |opcode| {
+            let pcode = function(vec![(
+                vec![],
+                vec![
+                    op(PcodeOpcode::Copy, Some(reg(rbx, 4)), vec![reg(xmm0, 4)]),
+                    op(opcode, Some(reg(0x200, 1)), vec![reg(rbx, 4), reg(rbx, 4)]),
+                ],
+            )]);
+            read_at(&pcode, &options, (0, 0)).map(|(_, ty)| ty)
+        };
+        assert_eq!(read_by(PcodeOpcode::FloatLess), Some(FLOAT));
+        assert_eq!(read_by(PcodeOpcode::IntLess), Some(UINT));
+    }
+
     #[test]
     fn a_register_written_or_clobbered_on_some_path_is_not_the_argument() {
         let (options, xmm0, xmm1, _) = sysv();
@@ -497,6 +620,89 @@ mod tests {
         let xmm8 = xmm0 + 8 * (xmm1 - xmm0);
         assert!(read_at(&read(xmm8), &sysv, (0, 0)).is_none());
     }
+
+    /// `fmv.s` and `fsw` read the register through a temporary, as `flt.s` does.
+    #[test]
+    fn a_temporary_keeps_the_number_on_its_way_to_a_float_register_or_memory() {
+        let (options, xmm0, xmm1, rbx) = sysv();
+        let temporary = varnode(UNIQUE_SPACE_ID, 0x100, 4);
+        let used_by = |uses: Vec<PcodeOp>| {
+            let mut ops = vec![op(
+                PcodeOpcode::Copy,
+                Some(temporary.clone()),
+                vec![reg(xmm0, 4)],
+            )];
+            ops.extend(uses);
+            let pcode = function(vec![(vec![], ops)]);
+            let mut builder = PreviewBuilder::new(&pcode, &options, None);
+            let site = LoweringSite {
+                block_idx: 0,
+                op_idx: 0,
+            };
+            builder.with_lowering_site(site, |builder| {
+                builder.copied_float_use(&pcode.blocks[0].ops[0])
+            })
+        };
+        let copied_to = |sink| op(PcodeOpcode::Copy, Some(sink), vec![temporary.clone()]);
+        let store = |address, value| {
+            op(
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(0, 8), address, value],
+            )
+        };
+        let to_float_register = copied_to(reg(xmm1, 4));
+        let to_integer_register = copied_to(reg(rbx, 4));
+        let compared = op(
+            PcodeOpcode::FloatLess,
+            Some(reg(0x200, 1)),
+            vec![temporary.clone(), reg(xmm1, 4)],
+        );
+        let moved = Some(CopiedFloatUse::Move);
+        let last_copy = |sink| {
+            let pcode = function(vec![(vec![], vec![copied_to(sink)])]);
+            PreviewBuilder::new(&pcode, &options, None).copied_float_use(&pcode.blocks[0].ops[0])
+        };
+        assert_eq!(last_copy(reg(xmm1, 4)), moved);
+        assert_eq!(last_copy(reg(rbx, 4)), None);
+        assert_eq!(used_by(vec![to_float_register.clone()]), moved);
+        assert_eq!(used_by(vec![store(reg(rbx, 8), temporary.clone())]), moved);
+        assert_eq!(used_by(vec![compared]), Some(CopiedFloatUse::Operand));
+        assert_eq!(used_by(vec![to_integer_register.clone()]), None);
+        assert_eq!(used_by(vec![store(temporary.clone(), reg(rbx, 4))]), None);
+        assert_eq!(used_by(vec![to_float_register, to_integer_register]), None);
+        assert_eq!(used_by(vec![]), None);
+    }
+
+    /// The low half of a `double` is not a number, so that read keeps its view.
+    #[test]
+    fn a_float_register_is_a_number_at_the_width_it_is_bound_at() {
+        let pcode = function(vec![(vec![], vec![])]);
+        let options = options(CallingConvention::SystemVAmd64);
+        let named = |name: &str, bound: Option<NirType>| {
+            let mut builder = PreviewBuilder::new(&pcode, &options, None);
+            if let Some(ty) = bound {
+                builder.temps.insert(
+                    name.to_string(),
+                    PreHirBinding {
+                        name: name.to_string(),
+                        ty,
+                        surface_type_name: None,
+                        origin: None,
+                        initializer: None,
+                    },
+                );
+            }
+            builder.names_float_register_of_width(&PreHirExpr::Var(name.to_string()), 32)
+        };
+        assert!(named("xmm0", None));
+        assert!(named("xmm0", Some(FLOAT)));
+        assert!(named("xmm0", Some(UINT)));
+        assert!(!named("xmm0", Some(NirType::Float { bits: 64 })));
+        assert!(!named("rbx", None));
+        assert!(!named("rbx", Some(UINT)));
+    }
+
     /// Nothing in the function assigns the argument, so the check that every
     /// read has a definition used to refuse the plan of the whole function,
     /// and unrelated registers lost the assignments their joins need.

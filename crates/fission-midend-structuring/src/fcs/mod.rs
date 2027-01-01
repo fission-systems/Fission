@@ -25,6 +25,8 @@
 //! - [`census`]: every decline reason of a function (diagnostics only);
 //! - [`dispatch`]: the blocks that choose one way by one value (ADR 0038, P2);
 //! - [`view`]: the abstract graph and every question put to the host (ADR 0038);
+//! - [`flat_adapter`]: direct adapter over an immutable `FlatPreHirFunction`
+//!   with zero `StructuringHost` callbacks or builder cloning (ADR 0046, NB-02);
 //! - [`host`]: the standalone adapter over a real `StructuringHost`, emitting
 //!   `PreHirStmt` (admission A2/A4-A6, one observed read, one isolated commit).
 
@@ -39,6 +41,7 @@ mod check_dispatch;
 pub mod check_view;
 pub mod dispatch;
 pub mod emit;
+pub mod flat_adapter;
 pub mod host;
 pub mod oracle;
 pub mod planner;
@@ -54,6 +57,10 @@ pub use cfg::{Cfg, Decline, Term};
 pub use chart::{Config, Family, Label, Mode, Outcome, Plan, plan};
 pub use check::{CheckError, Clause, check};
 pub use emit::{Case, CaseTable, LoopTest, Stmt, Tables, materialize};
+pub use flat_adapter::{
+    FlatFcsConfig, FlatFcsDecline, FlatFcsOutcome, structure_flat_prehir_by_fcs,
+    structure_flat_prehir_by_fcs_detailed,
+};
 pub use oracle::{OracleResult, oracle};
 pub use rules::Scope;
 

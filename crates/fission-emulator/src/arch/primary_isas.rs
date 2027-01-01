@@ -1,6 +1,34 @@
 use super::*;
 
 impl ArchInfo {
+    // ── Motorola 68000 ───────────────────────────────────────────────────────
+
+    /// m68k Linux (68020 and later with 68881/68040 FPU).
+    pub fn m68k() -> Self {
+        Self {
+            name: "68000:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            // M68000 PRM, "Not-a-Numbers": of two NaN operands the destination
+            // one is returned (p-code's first operand), and a created NaN has
+            // an all-ones mantissa. qemu-m68k 8.2.2 returns the source NaN of
+            // two instead.
+            nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::AllOnes,
+            // M68000 PRM 1.6.2: an out-of-range or infinite integer conversion
+            // stores the largest integer of the sign.
+            trunc_overflow: TruncOverflow::SaturateSigned,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "A0", "A1", "A2", "A3", "A4", "A5",
+                "A6",
+            ],
+            cc: Box::new(M68kCc),
+        }
+    }
+
     // ── x86 ──────────────────────────────────────────────────────────────────
 
     /// x86-64, Windows (Win64 ABI)
@@ -177,8 +205,8 @@ impl ArchInfo {
             name: "MIPS:BE:32:default",
             pointer_size: 4,
             endian: Endianness::Big,
-            nan_policy: NanPolicy::FirstOperand,
-            default_nan: DefaultNan::Positive,
+            nan_policy: NanPolicy::LegacyMips,
+            default_nan: MipsNanMode::Legacy.default_nan(),
             trunc_overflow: MipsNanMode::Legacy.trunc_overflow(),
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
@@ -197,8 +225,8 @@ impl ArchInfo {
             name: "MIPS:LE:32:default",
             pointer_size: 4,
             endian: Endianness::Little,
-            nan_policy: NanPolicy::FirstOperand,
-            default_nan: DefaultNan::Positive,
+            nan_policy: NanPolicy::LegacyMips,
+            default_nan: MipsNanMode::Legacy.default_nan(),
             trunc_overflow: MipsNanMode::Legacy.trunc_overflow(),
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
@@ -217,8 +245,8 @@ impl ArchInfo {
             name: "MIPS:BE:64:default",
             pointer_size: 8,
             endian: Endianness::Big,
-            nan_policy: NanPolicy::Unverified,
-            default_nan: DefaultNan::Unverified,
+            nan_policy: NanPolicy::LegacyMips,
+            default_nan: MipsNanMode::Legacy.default_nan(),
             trunc_overflow: MipsNanMode::Legacy.trunc_overflow(),
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
@@ -246,9 +274,10 @@ impl ArchInfo {
             name: "Loongarch:LE:64:lp64d",
             pointer_size: 8,
             endian: Endianness::Little,
-            nan_policy: NanPolicy::Unverified,
-            default_nan: DefaultNan::Unverified,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            // FTINT: saturate, NaN to 0 (LoongArch Reference Manual Vol. 1).
+            nan_policy: NanPolicy::SignalingFirstAddendLeads,
+            default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::SaturateSigned,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
@@ -267,11 +296,9 @@ impl ArchInfo {
             name: "Loongarch:LE:32:ilp32d",
             pointer_size: 4,
             endian: Endianness::Little,
-            // No float rule checked against this ISA's manual yet: fail closed.
-            nan_policy: NanPolicy::Unverified,
-            default_nan: DefaultNan::Unverified,
-            // The evaluator's pre-rule default; none checked for this ISA.
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            nan_policy: NanPolicy::SignalingFirstAddendLeads,
+            default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::SaturateSigned,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
@@ -313,14 +340,13 @@ impl ArchInfo {
     /// SPARC 64-bit big-endian (V9)
     pub fn sparc64() -> Self {
         Self {
+            // NaN and integer-conversion rules: SPARC V9 appendix B.2 and B.5.
             name: "sparc:BE:64:default",
             pointer_size: 8,
             endian: Endianness::Big,
-            // No float rule checked against this ISA's manual yet: fail closed.
-            nan_policy: NanPolicy::Unverified,
-            default_nan: DefaultNan::Unverified,
-            // The evaluator's pre-rule default; none checked for this ISA.
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            nan_policy: NanPolicy::SignalingSecondOperand,
+            default_nan: DefaultNan::AllOnes,
+            trunc_overflow: TruncOverflow::SaturateBySign,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "PC",
             sp_reg: "sp",
@@ -339,11 +365,9 @@ impl ArchInfo {
             name: "sparc:BE:32:default",
             pointer_size: 4,
             endian: Endianness::Big,
-            // No float rule checked against this ISA's manual yet: fail closed.
-            nan_policy: NanPolicy::Unverified,
-            default_nan: DefaultNan::Unverified,
-            // The evaluator's pre-rule default; none checked for this ISA.
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            nan_policy: NanPolicy::SignalingSecondOperand,
+            default_nan: DefaultNan::AllOnes,
+            trunc_overflow: TruncOverflow::SaturateBySign,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "PC",
             sp_reg: "sp",
@@ -353,6 +377,30 @@ impl ArchInfo {
                 "FP", "I7",
             ],
             cc: Box::new(Sparc32Cc),
+        }
+    }
+
+    // ── PA-RISC ──────────────────────────────────────────────────────────────
+
+    /// PA-RISC 32-bit (the 32-bit runtime convention Linux uses).
+    pub fn parisc32() -> Self {
+        Self {
+            name: "pa-risc:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            // Which operand's payload propagates has not been checked: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::PaRisc,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r1", "rp", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+                "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
+                "r26", "dp", "r28", "r29", "sp", "r31",
+            ],
+            cc: Box::new(PaRiscCc),
         }
     }
 
@@ -440,7 +488,7 @@ impl ArchInfo {
             name: "RISCV:LE:64:default",
             pointer_size: 8,
             endian: Endianness::Little,
-            nan_policy: NanPolicy::Unverified,
+            nan_policy: NanPolicy::Canonical,
             // RISC-V produces a canonical quiet NaN rather than propagating
             // an input NaN payload; fail closed on NaN propagation until
             // canonical-NaN mode is wired into the float evaluator.
@@ -464,7 +512,7 @@ impl ArchInfo {
             name: "RISCV:LE:32:default",
             pointer_size: 4,
             endian: Endianness::Little,
-            nan_policy: NanPolicy::Unverified,
+            nan_policy: NanPolicy::Canonical,
             default_nan: DefaultNan::Positive,
             trunc_overflow: TruncOverflow::SaturateNanMaximum,
             float_arithmetic: FloatArithmetic::Ieee754,

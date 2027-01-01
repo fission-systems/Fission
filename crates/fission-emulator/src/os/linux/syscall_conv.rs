@@ -66,8 +66,14 @@ pub enum SyscallTable {
     Sparc32,
     /// SPARC 64-bit (`asm/unistd_64.h`).
     Sparc64,
+    /// PA-RISC 32-bit (`asm/unistd_32.h`).
+    PaRisc32,
     /// Alpha, OSF/1 numbering (`asm/unistd_32.h`).
     Alpha,
+    /// SuperH 32-bit (`asm/unistd_32.h`).
+    SuperH,
+    /// m68k (`asm/unistd_32.h`).
+    M68k,
 }
 
 /// The registers a syscall is made with.
@@ -246,6 +252,22 @@ const SPARC64: SyscallAbi = SyscallAbi {
     generic_numbers: false,
 };
 
+/// PA-RISC 32-bit Linux ABI: a branch to the gateway page address 0x100 with
+/// the number in `r20`, arguments in `r26` down to `r21` and `-errno` in `r28`
+/// ([`super::parisc`]).
+const PARISC32: SyscallAbi = SyscallAbi {
+    abi_name: "linux_parisc32",
+    table: SyscallTable::PaRisc32,
+    error_convention: SyscallErrorConvention::NegativeErrno,
+    number: "r20",
+    args: ["r26", "r25", "r24", "r23", "r22", "r21"],
+    result: "r28",
+    generic_numbers: false,
+};
+
+/// Generic errno -> PA-RISC errno for the same four (`asm/errno.h`).
+const PARISC_ERRNO: [(u64, u64); 4] = [(36, 248), (38, 251), (95, 223), (110, 238)];
+
 /// Alpha Linux (`callsys`): `v0` holds the number, `a0..a5` the arguments,
 /// `v0` receives the result and a nonzero `a3` marks an error.
 const ALPHA: SyscallAbi = SyscallAbi {
@@ -277,6 +299,30 @@ const ALPHA_ERRNO: [(u64, u64); 93] = [
     (133, 139),
 ];
 
+/// SuperH Linux ABI (`trapa #0x1N`): `r3` holds the number, `r4..r7`, `r0`
+/// and `r1` the arguments, `r0` receives the result with negative errno.
+const SUPERH: SyscallAbi = SyscallAbi {
+    abi_name: "linux_sh",
+    table: SyscallTable::SuperH,
+    error_convention: SyscallErrorConvention::NegativeErrno,
+    number: "r3",
+    args: ["r4", "r5", "r6", "r7", "r0", "r1"],
+    result: "r0",
+    generic_numbers: false,
+};
+
+/// m68k Linux ABI (`trap #0`): `d0` holds the number, `d1..d5` and `a0` hold
+/// arguments, `d0` receives the result (`arch/m68k/kernel/entry.S`).
+const M68K: SyscallAbi = SyscallAbi {
+    abi_name: "linux_m68k",
+    table: SyscallTable::M68k,
+    error_convention: SyscallErrorConvention::NegativeErrno,
+    number: "D0",
+    args: ["D1", "D2", "D3", "D4", "D5", "A0"],
+    result: "D0",
+    generic_numbers: false,
+};
+
 /// Generic errno -> MIPS errno for the values above 34 the emulator can raise
 /// (`ENAMETOOLONG`, `ENOSYS`, `EOPNOTSUPP`, `ETIMEDOUT`).
 const MIPS_ERRNO: [(u64, u64); 4] = [(36, 78), (38, 89), (95, 122), (110, 145)];
@@ -299,8 +345,12 @@ impl SyscallAbi {
             Some(LOONGARCH)
         } else if arch.name.starts_with("ARM") {
             Some(ARM32)
+        } else if arch.name.starts_with("68000") {
+            Some(M68K)
         } else if arch.name.starts_with("s390x") {
             Some(S390X)
+        } else if arch.name.starts_with("SuperH4:") {
+            Some(SUPERH)
         } else if arch.name.starts_with("PowerPC") {
             Some(if arch.pointer_size == 8 { PPC64 } else { PPC32 })
         } else if arch.name.starts_with("MIPS") {
@@ -309,6 +359,8 @@ impl SyscallAbi {
             } else {
                 MIPS_O32
             })
+        } else if arch.name.starts_with("pa-risc") {
+            Some(PARISC32)
         } else if arch.name.starts_with("sparc") {
             Some(if arch.pointer_size == 8 {
                 SPARC64
@@ -350,9 +402,14 @@ impl SyscallAbi {
     /// 4 KiB pages rather than bytes.
     pub fn is_mmap2(&self, raw: u64) -> bool {
         match self.table {
-            SyscallTable::X86_32 | SyscallTable::Arm32 | SyscallTable::PowerPc32 => raw == 192,
+            SyscallTable::X86_32
+            | SyscallTable::Arm32
+            | SyscallTable::PowerPc32
+            | SyscallTable::M68k => raw == 192,
             SyscallTable::MipsO32 => raw == 4210,
+            SyscallTable::SuperH => raw == 192,
             SyscallTable::Sparc32 => raw == 56,
+            SyscallTable::PaRisc32 => raw == 89,
             _ => false,
         }
     }
@@ -380,6 +437,22 @@ impl SyscallAbi {
                 }
                 if flags & MIPS_NORESERVE != 0 {
                     generic |= GENERIC_NORESERVE;
+                }
+                Some(generic)
+            }
+            // `arch/parisc/include/uapi/asm/mman.h`: MAP_FIXED 0x04,
+            // MAP_ANONYMOUS 0x10, MAP_NORESERVE 0x4000.
+            SyscallTable::PaRisc32 => {
+                const SHARED_PRIVATE: u64 = 0x03;
+                if flags & !(SHARED_PRIVATE | 0x04 | 0x10 | GENERIC_NORESERVE) != 0 {
+                    return None;
+                }
+                let mut generic = flags & (SHARED_PRIVATE | GENERIC_NORESERVE);
+                if flags & 0x04 != 0 {
+                    generic |= 0x10;
+                }
+                if flags & 0x10 != 0 {
+                    generic |= GENERIC_ANONYMOUS;
                 }
                 Some(generic)
             }
@@ -413,6 +486,12 @@ impl SyscallAbi {
             (SyscallTable::Alpha, 0x8004_7476) => 0x5410, // TIOCSPGRP
             (SyscallTable::Alpha, 0x4008_7468) => 0x5413, // TIOCGWINSZ
             (SyscallTable::Alpha, 0x8008_7467) => 0x5414, // TIOCSWINSZ
+            (SyscallTable::PaRisc32, 0x4024_5410) => 0x5401, // TCGETS
+            (SyscallTable::PaRisc32, 0x8024_5411) => 0x5402, // TCSETS
+            (SyscallTable::PaRisc32, 0x8024_5412) => 0x5403, // TCSETSW
+            (SyscallTable::PaRisc32, 0x8024_5413) => 0x5404, // TCSETSF
+            (SyscallTable::PaRisc32, 0x4004_541e) => 0x540f, // TIOCGPGRP
+            (SyscallTable::PaRisc32, 0x8004_541d) => 0x5410, // TIOCSPGRP
             _ => request,
         }
     }
@@ -445,6 +524,10 @@ impl SyscallAbi {
                 .iter()
                 .find(|(generic, _)| *generic == errno)
                 .map(|&(_, guest)| guest),
+            SyscallTable::PaRisc32 if errno > 34 => PARISC_ERRNO
+                .iter()
+                .find(|(generic, _)| *generic == errno)
+                .map(|&(_, guest)| guest),
             // 41 and 58 are unassigned in the generic numbering.
             SyscallTable::Alpha if errno <= 133 && !matches!(errno, 41 | 58) => Some(
                 ALPHA_ERRNO
@@ -462,6 +545,7 @@ impl SyscallAbi {
         let table: &[(u64, u64)] = match self.table {
             SyscallTable::MipsO32 | SyscallTable::MipsN64 => &MIPS_ERRNO,
             SyscallTable::Sparc32 | SyscallTable::Sparc64 => &SPARC_ERRNO,
+            SyscallTable::PaRisc32 => &PARISC_ERRNO,
             SyscallTable::Alpha => &ALPHA_ERRNO,
             _ => return guest as i64,
         };
@@ -498,9 +582,64 @@ impl SyscallAbi {
             SyscallTable::MipsN64 => mips_n64_to_x86_64(number),
             SyscallTable::Sparc32 => sparc32_to_x86_64(number),
             SyscallTable::Sparc64 => sparc64_to_x86_64(number),
+            SyscallTable::PaRisc32 => parisc32_to_x86_64(number),
             SyscallTable::Alpha => alpha_to_x86_64(number),
+            SyscallTable::SuperH => superh_to_x86_64(number),
+            SyscallTable::M68k => m68k_to_x86_64(number),
         }
     }
+}
+
+/// PA-RISC 32-bit (`arch/parisc/kernel/syscalls/syscall.tbl`) → x86-64 number.
+fn parisc32_to_x86_64(number: u64) -> Option<u64> {
+    Some(match number {
+        1 => 60,
+        3 => 0,
+        4 => 1,
+        5 => 2,
+        6 => 3,
+        13 => 201,
+        19 => 8,
+        20 => 39,
+        24 => 102,
+        33 => 21,
+        37 => 62,
+        45 => 12,
+        47 => 104,
+        49 => 107,
+        50 => 108,
+        54 => 16,
+        59 => 63,
+        64 => 110,
+        65 => 111,
+        78 => 96,
+        89 | 90 => 9,
+        91 => 11,
+        28 | 112 => 5,
+        116 => 99,
+        120 => 56,
+        125 => 10,
+        132 => 121,
+        146 => 20,
+        147 => 124,
+        158 => 24,
+        173 => 15,
+        174 => 13,
+        175 => 14,
+        206 => 186,
+        208 => 200,
+        210 => 202,
+        222 => 231,
+        237 => 218,
+        256 => 228,
+        259 => 234,
+        275 => 257,
+        280 => 262,
+        285 => 267,
+        321 => 302,
+        339 => 318,
+        _ => return None,
+    })
 }
 
 /// Alpha `mmap` flags (`asm/mman.h`) in the generic numbering. Alpha numbers
@@ -622,6 +761,19 @@ fn x86_32_to_x86_64(number: u64) -> Option<u64> {
     })
 }
 
+/// SuperH (`arch/sh/kernel/syscalls/syscall.tbl`) → x86-64 number. Most
+/// numbers are i386's; the ones that are not are listed or refused.
+fn superh_to_x86_64(number: u64) -> Option<u64> {
+    match number {
+        // 90 is `old_mmap` (a pointer to the arguments); 243, 244, 340 and 355
+        // are not i386's `set_thread_area`, `prlimit64` and `getrandom` here.
+        90 | 243 | 244 | 340 | 355 => None,
+        339 => Some(302), // prlimit64
+        373 => Some(318), // getrandom
+        _ => x86_32_to_x86_64(number),
+    }
+}
+
 /// 32-bit ARM EABI (`arch/arm/tools/syscall.tbl`) → x86-64 number.
 fn arm32_to_x86_64(number: u64) -> Option<u64> {
     Some(match number {
@@ -670,6 +822,57 @@ fn arm32_to_x86_64(number: u64) -> Option<u64> {
         332 => 267,      // readlinkat
         369 => 302,      // prlimit64
         384 => 318,      // getrandom
+        _ => return None,
+    })
+}
+
+/// m68k (`asm/unistd_32.h`) → x86-64 canonical number.
+///
+/// Absent on purpose: the old `mmap` (90, arguments in a guest struct), the
+/// `stat64` family and the signal calls, whose m68k layouts are not modelled.
+fn m68k_to_x86_64(number: u64) -> Option<u64> {
+    Some(match number {
+        1 => 60,    // exit
+        3 => 0,     // read
+        4 => 1,     // write
+        5 => 2,     // open
+        6 => 3,     // close
+        13 => 201,  // time
+        19 => 8,    // lseek
+        20 => 39,   // getpid
+        33 => 21,   // access
+        37 => 62,   // kill
+        45 => 12,   // brk
+        54 => 16,   // ioctl
+        64 => 110,  // getppid
+        65 => 111,  // getpgrp
+        78 => 96,   // gettimeofday
+        91 => 11,   // munmap
+        122 => 63,  // uname
+        125 => 10,  // mprotect
+        132 => 121, // getpgid
+        146 => 20,  // writev
+        147 => 124, // getsid
+        158 => 24,  // sched_yield
+        192 => 9,   // mmap2
+        199 => 102, // getuid32
+        200 => 104, // getgid32
+        201 => 107, // geteuid32
+        202 => 108, // getegid32
+        221 => 186, // gettid
+        222 => 200, // tkill
+        235 => 202, // futex
+        247 => 231, // exit_group
+        253 => 218, // set_tid_address
+        260 => 228, // clock_gettime
+        265 => 234, // tgkill
+        288 => 257, // openat
+        298 => 267, // readlinkat
+        // get_thread_area, set_thread_area, atomic_cmpxchg_32, atomic_barrier:
+        // the m68k thread-pointer and atomic calls, answered with arch_prctl.
+        333..=336 => 158,
+        339 => 302, // prlimit64
+        352 => 318, // getrandom
         _ => return None,
     })
 }
@@ -1015,6 +1218,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn superh_takes_the_i386_numbers_only_where_the_tables_agree() {
+        let sh = SyscallAbi::try_for_arch(&ArchInfo::superh4("SuperH4:LE:32:default")).unwrap();
+        assert_eq!(sh.abi_name(), "linux_sh");
+        assert_eq!(sh.number, "r3");
+        assert_eq!(sh.args, ["r4", "r5", "r6", "r7", "r0", "r1"]);
+        assert_eq!(sh.canonical_number(4), Some(1)); // write
+        assert_eq!(sh.canonical_number(339), Some(302)); // prlimit64
+        assert_eq!(sh.canonical_number(373), Some(318)); // getrandom
+        for number in [90, 243, 244, 340, 355] {
+            assert_eq!(sh.canonical_number(number), None, "{number}");
+        }
+        assert!(sh.is_mmap2(192));
+    }
+
+    #[test]
     fn each_architecture_gets_its_own_registers() {
         let x64 = SyscallAbi::try_for_arch(&ArchInfo::x86_64_sysv()).unwrap();
         assert_eq!(x64.number, "RAX");
@@ -1206,6 +1424,13 @@ mod tests {
                 "Alpha mmap flag {alpha:#x}"
             );
         }
+    }
+
+    #[test]
+    fn pa_risc_has_its_own_terminal_requests() {
+        let abi = SyscallAbi::try_for_arch(&ArchInfo::parisc32()).unwrap();
+        assert_eq!(abi.ioctl_to_generic(0x4024_5410), 0x5401); // TCGETS
+        assert_eq!(abi.ioctl_to_generic(0x5413), 0x5413); // TIOCGWINSZ
     }
 
     #[test]

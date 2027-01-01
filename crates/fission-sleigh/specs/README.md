@@ -175,7 +175,50 @@ and logged here.
 | 2026-12-25 | `x86/x86`, `x86/x86-64` | VEX.256 `VAES*` and `VPCLMULQDQ` and AVX-IFMA `VPMADD52LUQ`/`VPMADD52HUQ`, which did not decode (`scripts/sleigh/apply_x86_vex_wide_crypto_ifma.py`); control: the preceding change's source reproduced both pinned x86 digests first, and no other digest moved | `apply_x86_vex_wide_crypto_ifma.py` |
 | 2026-12-25 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `fclass.{s,d,q}` and `fcvt.d.q` write their destination; `vsetvli`, `vsetivli` and `vsetvl` write `rd`, `vl`, `vtype` and `vstart` instead of being `unimpl` or undecoded; control: unchanged source reproduced all 381 digests first, and no other digest moved | `apply_riscv_fclass_and_vector_config.py` |
 | 2026-12-29 | `MIPS/mips64be`, `MIPS/mips64le` | `dsllv`/`dsrlv`/`dsrav` shift by the low 6 bits of rs (MIPS64 Vol. II), not by the whole register; control: the unchanged source reproduced both pinned digests first, and only these two include the edited file | `apply_mips64_variable_shift_amount.py` |
+| 2026-12-29 | `PA-RISC/pa-risc32be` | Delay-slot nullification reaches a taken branch target; `BV (RB)`/`BE`/`B,GATE` with `,N` no longer nullify the next address; add, `sub,b`, `add,c`, `ds` and signed-overflow conditions and carries (PA-RISC 1.1 Tables 5-3, 5-4); `movib`; FP base modification, indexed scaling, `fcpy`/unary precision, conversion widths, `fcmp` unordered; format 0x0E conversions to and from a double; `stbys`; writes to `r0` (`LDIL` included); 11-bit immediate without the trap-on-overflow opcode bit; `add,co` overflow and aliasing; digit, byte and halfword unit conditions; `uaddcm,tc` tests its result; cspec caller-saved registers and `r28:r29` return (`scripts/sleigh/apply_pa_risc_semantics.py`); executed against `qemu-hppa` (`fission-emulator` `parisc_linux`); control: the unchanged source reproduced the previous digest | #3208 |
 | 2026-12-29 | `Alpha/*` (15) | `STL_C`/`STQ_C` write the lock flag (1) into `Ra`, per the Alpha Architecture Handbook; an `stq_c; beq` loop storing zero never exited. Control: unchanged source reproduced all 15 Alpha digests first. Re-apply with `scripts/sleigh/apply_alpha_store_conditional.py` | #3187 follow-up |
+| 2026-12-30 | `ARC/arcompact_{be,le}`, `ARC/arcv2_{be,le}` | Delayed calls link to the address after the delay slot (`inst_next2` → `inst_next`); ARCv2 also gains `mpyd`/`mpydu` and `ldd`/`std` (not `std` of an immediate, which stays undecodable); control: unchanged source reproduced all four pinned digests first | `apply_arc_delayed_link_and_64bit.py` |
+| 2026-12-30 | `AMDGPU/amdgcn_gfx*` (9), `sBPF/sbpf_v{1,2}`, `Hexagon/hexagon` | p-code for userops that had none: bit reverse (`lane_bit_reverse`) and find-first/last-bit (AMDGPU), `be64` (sBPF), `swiz` (Hexagon); control: unchanged source reproduced the twelve pinned digests first | `apply_byte_and_bit_userops.py` |
+| 2026-12-30 | `ARM/*` (16) | M-profile: `LSR.W #32` shifted by 0, `MSR APSR_nzcvq` ORed the flags, `PRIMASK`/`FAULTMASK` read and wrote the inverted sense; `VFMA`/`VFMS`/`VFNMA`/`VFNMS` rounded twice; `VMLS`/`VNMLS` NaN sign; `VCVTR` truncated; only Thumb `LDREX` opened the exclusive monitor; `STLEX*` stored without checking or clearing it; little-endian `STLEXD` and big-endian `LDAEXD` swapped the register pair. Control: the unchanged source reproduced all 381 digests first | `apply_arm_mprofile_and_vfp.py` |
+| 2026-12-30 | `RISCV/riscv.lp64d`, `RISCV/riscv.ilp32d`, `RISCV/andestar_v5` | `FMIN`/`FMAX`: canonical NaN for two NaNs, -0.0 below +0.0 (unprivileged ISA, "F"); same control | `apply_riscv_fmin_fmax.py` |
+| 2026-12-30 | `Xtensa/xtensa_le`, `Xtensa/xtensa_be` | B4CONSTU entry 1 is 65536; `NSA` counts redundant sign bits; `RSR`/`WSR`/`XSR` of `SAR` and the loop registers reach the registers; same control | `apply_xtensa_constants_and_special_registers.py` |
+| 2026-12-29 | `SuperH4/SuperH4_le`, `SuperH4/SuperH4_be` | Little-endian XF layout and `fipr`/`ftrv` element order, `frchg` bank exchange, `fschg`/`fpchg` pseudo bytes, fused `fmac`, `ldc Rm,SR` order, `mac.l`/`mac.w` operands, order and S=1 saturation, `mov` post-increment/pre-decrement with m == n, `lds`/`lds.l` to `FPSCR` exchanging the banks when FR changes (SH-4 Software Manual rev. 5.0); control: unchanged source reproduced both pinned digests first, and only these two include the edited file | `apply_superh4_fp_and_mac_semantics.py` |
+| 2026-12-31 | `SuperH4/SuperH4_le`, `SuperH4/SuperH4_be` | `lds`/`lds.l` to `FPSCR` exchange the banks through the user operation `exchangeFPRbanks`, which the `.cspec` files make a decompiler no-op (the ABI keeps `FPSCR.FR` 0): with the exchange in the p-code every float register after a precision change was a choice of two banks. `mov.x @Rm+,Rn` and `mov.x Rm,@-Rn` keep the upstream p-code, with a constructor of their own for one register. No other digest moved | `apply_superh4_fp_and_mac_semantics.py`, `apply_superh4_fpr_bank_exchange_noop.py` |
+| 2026-12-29 | `68000/68020`, `68000/68030`, `68000/68040`, `68000/CPU32`, `68000/coldfire` | Integer condition codes (CMP and X, shifts, rotates, ADDX/SUBX/NEGX, MUL.L and divide overflow), bit fields, the swapped memory indirect forms, BCD as p-code, FPU conditions and condition codes, FDSUB, FMOVE rounding, FINT and FINTRZ (including the sign of a zero result) and the 96-bit extended format (M68000 PRM; observed on qemu-m68k); control: the unchanged source reproduced all five pinned digests first, and no other digest moved | `apply_68000_integer_and_fpu_semantics.py` |
+| 2026-12-31 | `68000/68020`, `68000/68030`, `68000/68040`, `68000/CPU32`, `68000/coldfire` | Same semantics in p-code a decompiler can read: the FPU condition codes are registers, `FINT`/`FINTRZ`/`FMOVE` round through `round_to_integral`, a divide's result goes through `division_result`, the 96-bit format through `m68k_memory_from_extended`/`m68k_extended_from_memory`, and a bit field with a constant offset and width is one shift and mask. No other digest moved | `apply_68000_integer_and_fpu_semantics.py` |
+| 2026-12-29 | `MIPS/*` (6) | `recip`/`rsqrt` divide 1.0, `nmadd.s`/`nmsub.s` negate the sum, and the MIPS64 `ext`/`ins`/`wsbh` sign-extend their word; control: CI on the unchanged source passed all 381 digests, and only these 6 and the 4 below moved | `apply_mips_reciprocal_negation_word_results.py` |
+| 2026-12-29 | `Loongarch/*` (4) | `movcf2fr` writes the whole register; control: as above | `apply_loongarch_movcf2fr.py` |
+| 2026-12-29 | `MIPS/*` (6) | R6 `maddf`/`msubf`/`seleqz`/`selnez` decode with any `ft`, and `maddf`/`msubf` are fused; control: no digest outside these 6 moved | `apply_mips_r6_fp_ternary.py` |
+| 2026-12-29 | `Loongarch/*` (4) | `fnmadd`/`fnmsub` and `vf`/`xvf` forms leave a NaN result unnegated; control: no digest outside these 4 moved | `apply_loongarch_fnmadd_nan.py` |
+| 2026-12-30 | `STM8/STM8_{large,medium}`, `HCS08/{HC05,HC08,HCS08}`, `8051/{8051,80251,80390,cip-51,mx51}` | STM8 SBC carry, SUBW H, JRH/JRNH, indexed and indirect JP/CALL; HC08 BGE, CPHX direct, DAA, TPA; MCS-51 MOVX @Ri page from P2 direct 0x81 as SP and direct 0-7 as R0-R7. `HC05`, `80251`, `80390`, `cip-51` and `mx51` change only because lines moved (the unchanged source with blank lines at the same places gives the same digests); control: unchanged source reproduced all ten pinned digests first | `apply_stm8_carry_halfcarry_indirect_flow.py`, `apply_hcs08_branch_compare_adjust.py`, `apply_mcs51_movx_page.py` |
+| 2026-12-30 | `Atmel/avr8`, `Atmel/avr8e`, `Atmel/avr8eind`, `Atmel/avr8xmega` | AVR8 return addresses are big-endian in data memory; `H` is computed; `ADIW` V uses the old pair; `LDS`/`STS` of the SPL, SPH and SREG data addresses reach them; `FMUL`/`FMULS`/`FMULSU` compute (and lose the `fracmul` name); `ELPM` decodes with a 2-byte PC, so `codebyte` is 3 bytes wide; control: the unchanged source reproduced the four pinned digests first, and only these four include the edited file | `apply_avr8_flags_stack_and_fmul.py` |
+| 2026-12-30 | `6502/6502`, `6502/65c02`, `65816/65816`, `HuC6280/huc6280` | MOS 6502 family: ADC/SBC carry, overflow and decimal mode; JSR/RTS return address; TSB/TRB and BIT #imm flags; NMOS pointer wraps; 65816 compare carry, XBA, long and absolute jump targets, program bank (including the one native BRK/COP push), pushed M/X; control: unchanged source reproduced all four pinned digests first | #3306 |
+| 2026-12-31 | `PowerPC/ppc_*` (18) | The negation of the scalar fused multiply-adds is the user operation `negate_unless_nan`, with the same results: spelled in p-code, C got an integer XOR of a float; control: the unchanged source reproduced these digests first, and no other digest moved | `apply_ppc_fused_negation_userop.py` |
+| 2026-12-31 | `Sparc/SparcV9_{32,64}` | The saturated quotient of the 32-bit divides is the user operation `[signed_]saturating_divide`, with the same results: with branches inside the instruction, C got the overflow flag for a quotient; same control | `apply_sparc_saturating_divide.py` |
+| 2026-12-31 | `Loongarch/*` (4), `MIPS/*` (6) | The negated fused forms (`fnmadd`, `fnmsub`, `vf`/`xvf`, `nmadd`, `nmsub`, `msubf`) name their sign change `negate_unless_nan` instead of testing for a NaN and flipping the sign bit, so the decompiler reads `-(a * b + c)`; control: the unchanged source reproduced these digests first | `apply_fused_negation_userop.py` |
+| 2026-12-31 | `PA-RISC/pa-risc32be` | `FTEST` in the delay slot of a taken branch nullifies the branch target; same control | `apply_pa_risc_ftest_nullify.py` |
+| 2026-12-31 | `ARM/*` (12, all but `ARM4_*` and `ARM5_*`) | `VCVT.U32.F32`, `VCVT.{S32,U32}.F64` and `VCVTR.{S32,U32}.F64` compute their result instead of calling a user op; `msr primask` and `msr faultmask` end at a label of the instruction; same control | `apply_arm_vfp_integer_conversions.py`, `apply_cortex_m_mask_exit_label.py` |
+| 2026-12-31 | `PA-RISC/pa-risc32be` | An instruction that branches ends with its branch: the conditional branch of a delay slot, and `B`, `BV`, `BE` and `B,GATE` with `,N`; before, the lift read on after them and lost targets nothing else reached. A nullified branch sets `branchExecuted` to 0, and a nullified instruction skips to the next address instead of to its own end; same control | `apply_pa_risc_branch_is_last.py` |
+| 2026-12-30 | `Atmel/avr8`, `Atmel/avr8e`, `Atmel/avr8eind`, `Atmel/avr8xmega` | A call pushes its return address one byte at a time instead of storing a byte-swapped 2- or 3-byte value, whose shifts and masks were printed before every call; the bytes stored are the same. Control: the unchanged source reproduced the pinned digests first, and no other digest moved | `apply_avr8_push_return_address_by_byte.py` |
+| 2026-12-30 | `JVM/JVM` | `f2i`/`f2l`/`d2i`/`d2l` truncate toward zero instead of `round` to a float, and `fcmpg`/`dcmpg` give 1 on NaN (JVMS 6.5); control: the unchanged source reproduced the pinned digest first | `apply_jvm_float_semantics.py` |
+| 2026-12-30 | `Dalvik/*` (11) | Shift counts masked to 5 or 6 bits, `neg-double` negates the register pair, `rem-float`/`rem-double` are the floating-point remainder, `cmpg-*` give 1 on NaN; control: the unchanged source reproduced all 11 pinned digests first | `apply_dalvik_arithmetic_semantics.py` |
+| 2026-12-30 | `Z80/z80`, `Z80/z180` | `ADC HL` takes the carry-in and sets P/V; `ADC A,(IX/IY+d)` no longer reads `(HL)`; `INC r` keeps C; `CCF` sets H; `DAA` covers every input; `CPIR`/`CPDR` stop on a match; `RLC (IX+d)` sets P/V; `ADD IY,IY` adds IY, not IX; control: the unchanged source reproduced the pinned digests first | `apply_z80_carry_daa_cpir.py` |
+| 2026-12-30 | `8085/8085` | `ADC`/`SBB` take the carry-in; P and AC are computed; `PUSH PSW`/`POP PSW` carry the flags; `DAA` is p-code; `STC` and the rotates keep AC; control: the unchanged source reproduced the pinned digests first | `apply_8085_flags_psw_daa.py` |
+| 2026-12-30 | `Rabbit/rabbit{2000,3000,4000,6000}` | `PUSH AF` keeps the F bits no flag models; control: the unchanged source reproduced the pinned digests first | `apply_rabbit_f_register.py` |
+| 2026-12-30 | `Z380/z380` | `JR cc` no longer takes opcodes `20`-`3F`; the missing base IX/IY instructions; `ADC`/`SBC` carry, half-carry and overflow; `RLC` clears H; `PUSH AF` keeps F bits 3 and 5; `DAA` is p-code; control: the unchanged source reproduced the pinned digests first | `apply_z380_decode_flags.py` |
+| 2026-12-30 | `eZ80/ez80` | `ADC HL`/`SBC HL` take H from bit 11; `DAA` is p-code; control: the unchanged source reproduced the pinned digests first | `apply_ez80_hl_half_carry_daa.py` |
+| 2026-12-30 | `M6800/*` (4) | `LSRD` shifts right, `ROR` is a logical rotate, shifts and rotates set V, `TST` clears C, `DAA` keeps a carry, `ABA` sets H, `TAP`/`TPA` condition-code bits, `MUL` carry, 68HC11 `BRSET` and `BSET`/`BCLR` flags; control: the unchanged source reproduced the pinned digests of every edited entry, and no other digest moved | `apply_m6800_family_flags_and_shifts.py` |
+| 2026-12-30 | `FRV/frv` | A destination of `gr0` (and of its pair) is discarded; control as above | `apply_frv_gr0.py` |
+| 2026-12-30 | `FRV/frv` | The nine condition-register logic operations compute in p-code; control as above | `apply_frv_cr_logic.py` |
+| 2026-12-31 | `8085/8085` | The borrow of `SUB`/`SBB`/`CMP` is a comparison again, with the same values; control as above | `apply_8085_borrow_compare.py` |
+| 2026-12-31 | `M6800/mc68hc11` | `BRSET` tests `(M & mask) == mask`, with the same values; control as above | `apply_m68hc11_brset_compare.py` |
+| 2026-12-31 | `FRV/frv` | `movgs`/`movsg` of `ccr` and `cccr` reach the `icc`, `fcc` and `cc` registers; control as above | `apply_frv_ccr_moves.py` |
+| 2026-12-30 | `6502/6502`, `6502/65c02`, `65816/65816`, `HuC6280/huc6280` | MOS 6502 family: ADC/SBC carry, overflow and decimal mode; JSR/RTS return address; TSB/TRB and BIT #imm flags; NMOS pointer wraps; 65816 compare carry, XBA, long and absolute jump targets, program bank, pushed M/X; control: unchanged source reproduced all four pinned digests first | #3306 |
+| 2026-12-30 | `tricore/tricore` | 64-bit products (`mul`, `madd`, `msub` and their `.u`, `.q`, `.h` forms), 32-bit halfword products and rounding addends of the `.q` and `.h` forms, `msubms.h` wrote its accumulator, `or.{ge,lt,lt.u,ne}` RR compared D[a] with itself, `shuffle`; control: unchanged source reproduced the pinned digest first | `apply_tricore_wide_products_and_or_compare.py` |
+| 2026-12-30 | `68000/*` (5; semantics change in `68000/coldfire` only) | ColdFire `rems.l`/`remu.l` leave Dx, `mvs`/`mvz`/`mov3q` set N and Z, `sats` picks by sign; control: unchanged source reproduced all five digests first | `apply_coldfire_rem_flags_sats.py` |
+| 2026-12-30 | `SuperH/sh-{1,2,2a}` | `shad`/`shld` by zero, `shld` by -33 and below, `mac.w`/`mac.l` accumulate; control: unchanged source reproduced all three digests first | `apply_sh2_shift_and_mac.py` |
+| 2026-12-30 | `PowerPC/ppc_*` (18 of 21; the three `isa_altivec` entries do not move) | SPE word lanes, `evcmp*`, `evmwsmi*`, `efscfui`/`evfscfui`, `brinc` on e500; 4xx 16x16 multiply and MAC semantics; control: unchanged source reproduced all 21 digests first | `apply_ppc_spe_lanes_and_compares.py`, `apply_ppc_halfword_multiply.py` |
+| 2026-12-31 | `PowerPC/ppc_32_{be,le}` | Power ISA `isel`, which `gcc -mcpu=e500mc`, `e5500` and `e6500` emit in objects that load as `PowerPC:BE:32:default` | `apply_ppc32_isel.py` |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -653,7 +696,8 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   `ppc_64_isa_*`) so default 64-bit PowerPC ELF selection decodes `clang -O2` `iselgt`
   instructions instead of failing with `DecodeNoMatch`. Evidence: Fission's emulator on a raw
   `cmpd r4, r5; iselgt r3, r4, r5; blr` blob returns the larger of `r4` and `r5` (7 for 7/3,
-  9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
+  9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`. The default 32-bit specs
+  `ppc_32_{be,le}.slaspec` have it too (`scripts/sleigh/apply_ppc32_isel.py`).
 - `ARM/ARMv8.sinc` and `ARM/ARMneon.sinc` (and the eight `ARM6`/`ARM7`/`ARM8`/`ARM8m` digests in
   `compiled.sha256`; `ARM4`/`ARM5` have no VFP): the `vcvt.{u32,s32}.{f32,f64}` constructors
   (`ARMv8.sinc`) and `vcvt<r>.s32.{f16,f32}` (`ARMneon.sinc`) select the result of Arm ARM F6.1.61
@@ -841,8 +885,82 @@ deviation below but have no constructor text of their own: `apply_aarch64_fpmula
   does not compile with `FPSIZE` 128, so the two Q constructors are unchecked in context; only
   `fclass.s` among the single-precision instructions reads NaN boxing. Re-apply with
   `scripts/sleigh/apply_riscv_fclass_and_vector_config.py`.
+- `PowerPC/ppc_64_le.cspec`: the ELFv2 stack arguments start at `r1+96` (32-byte linkage area
+  plus the 64-byte parameter save area), not at the ELFv1 `r1+112`, so the ninth and later
+  arguments are recovered. Checked against GCC 13 `powerpc64le` output run under QEMU. Re-apply
+  with `scripts/sleigh/apply_ppc64le_elfv2_stack_args.py`.
+- `MIPS/mipsfloat.sinc`, `MIPS/mipsmicro.sinc`: `recip`/`rsqrt` divide 1.0, not the integer 1;
+  `nmadd.s`/`nmsub.s` negate the whole sum. `MIPS/mips32Instructions.sinc`: `ext`, `ins` and
+  `wsbh` sign-extend their word on MIPS64. Re-apply with
+  `scripts/sleigh/apply_mips_reciprocal_negation_word_results.py`.
+- `MIPS/mipsfloat.sinc`: Release 6 `maddf`, `msubf`, `seleqz` and `selnez` no longer require
+  `ft = $f0`, and `maddf`/`msubf` round once. Re-apply with
+  `scripts/sleigh/apply_mips_r6_fp_ternary.py`.
+- `Loongarch/{loongarch_float,loongarch_double,lsx,lasx}.sinc`: the negated fused multiply-adds
+  do not flip the sign of a NaN result. Re-apply with
+  `scripts/sleigh/apply_loongarch_fnmadd_nan.py`.
+- `Loongarch/loongarch_float.sinc`: `movcf2fr` writes the whole register. Re-apply with
+  `scripts/sleigh/apply_loongarch_movcf2fr.py`.
+- `STM8/STM8.opinion`: written by Fission; `EM_STM8` (186, binutils `include/elf/common.h`)
+  selects the medium model.
+- `STM8/STM8.sinc`: `SBC` keeps the incoming carry, `SUBW` sets H from bit 7, `JRH`/`JRNH` test H,
+  and indexed and indirect `JP`/`CALL` branch to the effective address instead of through the byte
+  stored there. Checked against uCsim 4.2.0 (`sstm8`). Re-apply with
+  `scripts/sleigh/apply_stm8_carry_halfcarry_indirect_flow.py`.
+- `HCS08/HCS_HC.sinc`: `BGE` is no longer `BLT`, `CPHX opr8a` reads its operand once, `DAA` is
+  p-code instead of two user operations, and `TPA` reads CCR bits 6 and 5 as 1. Re-apply with
+  `scripts/sleigh/apply_hcs08_branch_compare_adjust.py`.
+- `8051/8051_main.sinc`: in the MCS51 build, `MOVX @Ri` takes the high address byte from P2; in
+  the one-byte-SP builds (MCS51, CIP51, 80390), direct address 0x81 is the `SP` register and direct
+  addresses 0-7 are `R0`-`R7` (register bank 0).
+  Re-apply with `scripts/sleigh/apply_mcs51_movx_page.py`.
+- `6502/`, `65816/658xx*.sinc` and `HuC6280/huc6280.slaspec`
+  (`scripts/sleigh/apply_mos6502_family.py`): upstream's 6502 `ADC` dropped the carry-in from
+  C and copied C into V, `SBC` left C inverted, and `JSR` pushed the next instruction's
+  address. Now C/V follow the manual, decimal mode is modelled (NMOS and 65C02 flags; the
+  algorithms of B. Clark, "Decimal Mode"), `JSR`/`RTS` use the pushed `PC+2`, `PHP`/`BRK` push
+  B, NMOS `JMP ($xxFF)` and zero-page pointers at `$FF` wrap, and 65C02 `TSB`/`TRB`/`BIT #`
+  set the documented flags. The 65816 compares set carry unsigned, `XBA` swaps, direct
+  `JMP`/`JML`/`JSR`/`JSL` branch to a constant target (not the offset of a temporary), and
+  `PHP` pushes M/X as decoded. A native `PLP`/`RTI` that changes M or X still calls the
+  unmodelled `unknown_native_status_pull`: the decoder cannot follow it. Evidence: cc65's
+  `sim65` for 6502/65C02 arithmetic, the WDC manual for the rest; the HuC6280's V flag in
+  decimal mode and the 65816 were not checked against a simulator.
+  Tests: `crates/fission-emulator/tests/integration/mos6502_semantics.rs`.
+- `6502/6502.cspec` and `HuC6280/huc6280.cspec`: a `<fission_register_state>` says that `D` is
+  0 on entry and after a call, as every calling convention for these processors has it, so the
+  decompiler does not print the decimal path of each `ADC` and `SBC`. A function that sets `D`
+  itself keeps it. Re-apply with `scripts/sleigh/apply_mos6502_decimal_mode_facts.py`.
+- `Atmel/avr8.sinc`: a return address is big-endian in data memory, and `CALL`, `RCALL`,
+  `ICALL` and `EICALL` push it byte by byte, as the hardware does; `H`, the `V` of `ADIW`,
+  `LDS`/`STS` of SPL, SPH and SREG, `FMUL*` and `ELPM` follow the AVR Instruction Set Manual.
+  Re-apply with `scripts/sleigh/apply_avr8_flags_stack_and_fmul.py`, then
+  `scripts/sleigh/apply_avr8_push_return_address_by_byte.py`. Checked with a program built by
+  avr-gcc for a 2-byte and a 3-byte program counter: 1200 results of its lifted p-code equal
+  those of simavr.
+- `ARC/`: delayed calls link to the address after the delay slot, and ARCv2 has `mpyd`, `mpydu`,
+  `ldd` and `std`. Re-apply with `scripts/sleigh/apply_arc_delayed_link_and_64bit.py`.
+- `AMDGPU/amdgcn_gfx*`, `sBPF/sbpf_v{1,2}.slaspec` and `Hexagon/hexagon.sinc`: the bit reversals,
+  the first-bit searches, `be64` and `swiz` are p-code instead of user operations without a
+  meaning. `v_perm_b32` stays opaque. Re-apply with
+  `scripts/sleigh/apply_byte_and_bit_userops.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 
 Regenerate `ghidra_language_manifest.json` with
 `cargo run --release -p fission-sleigh --example generate_sleigh_frontends`.
+- PowerPC, RISC-V and SPARC float and integer results, checked against QEMU 8.2.2
+  (`qemu_differential`). `scripts/sleigh/apply_ppc_fnm_nan_and_single_format.py`: the negated
+  multiply-adds leave a QNaN result's sign (Power ISA 4.6.6.2, 7.6.3), and `lfs*`, `stfs*`,
+  `lxssp*`, `stxssp*` move the single format through the user operations
+  `ppc_double_from_single` and `ppc_single_from_double` instead of converting (4.6.2, 4.6.3).
+  `scripts/sleigh/apply_riscv_fmin_fmax.py`: `fmin`/`fmax` order -0.0 below +0.0 and
+  return the canonical NaN for two NaNs. `scripts/sleigh/apply_sparc_muldiv32_and_fsr.py`:
+  `umulcc`/`smulcc` set xcc from the 64-bit product, the 32-bit divides saturate on overflow
+  (V9 A.10), and `%fsr` loads and stores move 4 or 8 bytes, so `FSR.RD` can be set.
+  On PowerPC `mtfsfi` also read its U field one bit off, and `mffscrni` swapped the two bits
+  of RM, so neither set `FPSCR.RN`.
+  `scripts/sleigh/apply_ppc_fused_negation_userop.py` and
+  `scripts/sleigh/apply_sparc_saturating_divide.py` then state the NaN-preserving negation and
+  the saturating quotient as the user operations `negate_unless_nan`, `saturating_divide` and
+  `signed_saturating_divide`, which are `-x` and `a / b` to the decompiler.

@@ -543,6 +543,9 @@ impl CallingConvention for Si4440Cc {
     fn return_addr_reg(&self) -> Option<&'static str> {
         None
     }
+    fn models_call_frame(&self) -> bool {
+        false
+    }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         2 + n as u64 * 2
     }

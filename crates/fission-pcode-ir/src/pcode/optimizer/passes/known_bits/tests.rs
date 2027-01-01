@@ -583,6 +583,52 @@ fn a_known_block_terminator_is_left_to_the_cfg_owners() {
     assert!(fold_proven_local_branches(&f, &facts).is_none());
 }
 
+fn jump(opcode: PcodeOpcode, target: u64) -> Vec<PcodeOp> {
+    let mut inputs = vec![Varnode {
+        space_id: RAM,
+        offset: target,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    }];
+    if opcode == PcodeOpcode::CBranch {
+        inputs.push(reg(R9, 1));
+    }
+    vec![op(opcode, None, inputs)]
+}
+
+#[test]
+fn a_tail_call_keeps_the_proof() {
+    let f = func(vec![vec![
+        instr(Asm::push),
+        jump(PcodeOpcode::Branch, 0x9000),
+    ]]);
+    assert_eq!(
+        facts_of(&f, config(empty_stack(), vec![])),
+        vec![BranchFact::NeverTaken]
+    );
+}
+
+#[test]
+fn a_jump_the_blocks_do_not_explain_proves_nothing() {
+    // Into the middle of block 0, whose state there is not enumerated.
+    let inward = func(vec![
+        vec![instr(Asm::push), ret()],
+        vec![jump(PcodeOpcode::Branch, block_addr(0) + 8)],
+    ]);
+    // Conditionally out: the code there may be this function's own.
+    let outlined = func(vec![
+        vec![instr(Asm::push), jump(PcodeOpcode::CBranch, 0x9000)],
+        vec![ret()],
+    ]);
+    for f in [inward, outlined] {
+        assert_eq!(
+            facts_of(&f, config(empty_stack(), vec![])),
+            vec![BranchFact::Unknown]
+        );
+    }
+}
+
 #[test]
 fn a_user_op_forgets_the_entry_state() {
     let userop = vec![op(PcodeOpcode::CallOther, None, vec![c(7, 4)])];
@@ -851,4 +897,49 @@ fn the_soundness_check_catches_a_wrong_transfer() {
         }
     }
     assert!(caught);
+}
+
+/// A user operation reads its control word through the known bits: `or 0x10`
+/// and `and ~0x20` fix two bits of an unknown one, and where two paths meet
+/// only the bits both agree on are left.
+#[test]
+fn the_control_word_of_a_value_userop_has_its_known_bits() {
+    use PcodeOpcode::*;
+    let word = || reg(R8, 4);
+    let rounds = |asm: &mut Asm| {
+        asm.calc(4, ValueUserOp, vec![c(7, 4), reg(R9, 4), word()]);
+    };
+    let f = func(vec![vec![
+        instr(rounds),
+        instr(|asm| {
+            let set = asm.calc(4, IntOr, vec![word(), c(0x10, 4)]);
+            asm.set(word(), IntAnd, vec![set, c(!0x20, 4)]);
+        }),
+        instr(rounds),
+        instr(|asm| {
+            let other = asm.calc(1, IntEqual, vec![reg(R9, 4), c(0, 4)]);
+            asm.items.push(Item::CBranch("done", other));
+            asm.set(word(), Copy, vec![c(0x11, 4)]);
+            asm.items.push(Item::Label("done"));
+            rounds(asm);
+        }),
+        instr(|asm| {
+            asm.set(word(), Copy, vec![c(0x20, 4)]);
+        }),
+        instr(rounds),
+        ret(),
+    ]]);
+    let facts = KnownBitsAnalysis::new(config(vec![], vec![])).analyze(&f);
+    let ops = f.blocks[0].ops.iter().enumerate();
+    let bits: Vec<_> = ops
+        .filter(|(_, op)| op.opcode == ValueUserOp)
+        .map(|(at, _)| facts.last_operand_bits(0, at))
+        .collect();
+    let all = 0xffff_ffff;
+    assert_eq!(bits, [(0, 0), (0x30, 0x10), (0x30, 0x10), (all, 0x20)]);
+    assert_eq!(
+        facts.last_operand_bits(0, 1),
+        (0, 0),
+        "not a user operation"
+    );
 }

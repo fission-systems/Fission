@@ -35,6 +35,13 @@ pub fn is_pure_intrinsic_call(target: &str) -> bool {
     )
 }
 
+/// Whether the user operation `name` rounds its operand to an integral value
+/// of the same float format. It has no other effect, but a program's function
+/// may have its name: only a call without an origin is the user operation.
+pub fn rounds_to_integral(name: &str) -> bool {
+    matches!(name, "roundeven" | "round_to_integral")
+}
+
 pub fn expr_has_side_effecting_call(expr: &HirExpr) -> bool {
     match expr {
         HirExpr::Call { target, args, .. } => {

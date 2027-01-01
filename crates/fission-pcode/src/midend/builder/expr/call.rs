@@ -403,7 +403,7 @@ impl<'a> PreviewBuilder<'a> {
                 ty,
             });
         }
-        let rounds = crate::midend::pure_userops::rounds_to_integral(&target);
+        let rounds = fission_midend_core::rounds_to_integral(&target);
         if rounds && let Some(value) = args.first() {
             self.note_operand_metatypes(PcodeOpcode::FloatFloor, &[value]);
         }

@@ -1130,7 +1130,7 @@ fn sla_context_bit_ranges_match_the_compiled_frontend() {
 
     let mut compared = 0usize;
     let mut fields_checked = 0usize;
-    for entry_id in ["x86-64", "ARM8_le", "ARM7_le", "8051"] {
+    for entry_id in ["x86-64", "ARM8_le", "ARM7_le", "8051", "mips32R6le"] {
         let Some(entry) = specs.iter().find(|e| e.entry_id == entry_id) else {
             continue;
         };
@@ -1230,4 +1230,57 @@ fn parsing_without_an_id_drops_those_subtrees_and_keeps_the_rest() {
     let mut broken = bytes;
     broken[3] = end(2);
     assert!(PackedParser::new(&broken).parse_root_without(2).is_err());
+}
+
+/// MIPS leaves context bits 28 and 29 unnamed in one place, so the `.sla`'s
+/// packed layout puts `REL6` and `RELP` elsewhere than the source does. The
+/// `.pspec` defaults must land on the `.sla`'s bits, or Release 6 decodes as
+/// Release 2 (`balc` as `swc2`).
+#[test]
+fn mips_pspec_defaults_land_on_the_compiled_context_fields() {
+    use crate::compiler::{
+        compile_frontend_for_entry_spec, default_context_from_layout_and_pspec,
+        discover_all_entry_specs, packaged_sla_for_entry_spec,
+    };
+
+    let specs = discover_all_entry_specs().expect("entry specs from the committed spec tree");
+    // `mips32le` serves two `.pspec`s, so its languages take their defaults
+    // through the variant path; `mips32R6le` has one of its own.
+    for (entry_id, pspec, set) in [
+        ("mips32R6le", "mips32R6.pspec", "REL6"),
+        ("mips32le", "mips32.pspec", "RELP"),
+    ] {
+        let entry = specs
+            .iter()
+            .find(|e| e.entry_id == entry_id)
+            .expect("MIPS entry");
+        let compiled = compile_frontend_for_entry_spec(&entry.path).expect("MIPS frontend");
+        let sla = packaged_sla_for_entry_spec(&entry.path)
+            .expect("MIPS image")
+            .expect("MIPS image");
+        let library = super::load_construct_templates_from_sla(&sla).expect("MIPS library");
+        // The `.sla`'s own position, not the frontend's: a frontend that kept
+        // the source's would agree with itself.
+        let (bit_offset, _) = library
+            .native
+            .context_fields
+            .iter()
+            .find(|f| f.name == set)
+            .and_then(|f| f.bit_range())
+            .expect("context field");
+        let fields = &compiled.language_layout.context_fields;
+        let pspec = entry.path.with_file_name(pspec);
+        let context = default_context_from_layout_and_pspec(&entry.path, &pspec, fields)
+            .expect("pspec defaults")
+            .context();
+        let word = context.word(bit_offset / 32).expect("word");
+        assert_eq!(
+            word >> (31 - bit_offset % 32) & 1,
+            1,
+            "{entry_id}: {set} at bit {bit_offset} is clear"
+        );
+        if entry_id == "mips32R6le" {
+            assert_eq!(compiled.default_context, context);
+        }
+    }
 }

@@ -703,6 +703,9 @@ pub struct EmulatorHarness {
     /// The PowerPC64 TOC base (`.TOC.` symbol), used to seed r2/r12 per the
     /// ELFv1/ELFv2 entry conventions.
     ppc64_toc: Option<u64>,
+    /// The data pointer register the ABI fixes, and its value from the
+    /// image's symbols (loader address).
+    global_pointer: Option<(&'static str, u64)>,
     /// Runtime load bias applied to a PIE ELF (`guest_va - loader_va`): zero
     /// unless it was built with [`PiePlacement::Process`].
     image_bias: u64,
@@ -983,6 +986,16 @@ fn link_reg_call_frame_sp(sp: u64, ptr_size: u64, base_offset: u64, stack_args: 
     sp.saturating_sub(frame)
 }
 
+/// Stack pointer at the callee's entry where the stack grows up (PA-RISC):
+/// above baseline `sp` by the frame marker, the register arguments' home slots
+/// and the stack arguments. `base_offset` is the first stack argument's
+/// (negative) offset. The ABI keeps the stack pointer 64-byte aligned.
+fn upward_call_frame_sp(sp: u64, ptr_size: u64, base_offset: u64, stack_args: u64) -> u64 {
+    let below_the_arguments = base_offset.wrapping_neg().saturating_sub(ptr_size);
+    let outgoing = below_the_arguments + stack_args * ptr_size;
+    (sp + outgoing).next_multiple_of(64)
+}
+
 fn encode_word(value: u64, ptr_size: u8, endian: Endianness) -> Vec<u8> {
     let size = usize::from(ptr_size).min(8);
     match endian {
@@ -1042,8 +1055,26 @@ impl EmulatorHarness {
     /// A position-independent image is mapped at its link-time addresses
     /// ([`PiePlacement::LinkTime`]): a decompiled tree names those, so what
     /// the machine computes from an address is what the tree computes (#3172).
+    ///
+    /// A target whose stack grows up is refused, for its frame cannot be
+    /// audited (see [`Self::ensure_the_frame_is_below_entry`]).
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
-        Self::from_binary_with_placement(binary, max_inst, PiePlacement::LinkTime)
+        let harness = Self::from_binary_with_placement(binary, max_inst, PiePlacement::LinkTime)?;
+        harness.ensure_the_frame_is_below_entry()?;
+        Ok(harness)
+    }
+
+    /// The frame audit ([`FrameExclusionSpec`], [`Self::frame_range`]) places a
+    /// function's locals below its entry stack pointer and its caller's
+    /// storage above. On PA-RISC they are the other way round, so it would
+    /// call the function's stores observable and the caller's private.
+    fn ensure_the_frame_is_below_entry(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.emu.arch.cc.stack_grows_up(),
+            "unsupported architecture: {}: a frame on a stack that grows up is not audited",
+            self.emu.arch.name
+        );
+        Ok(())
     }
 
     /// [`EmulatorHarness::from_binary`] with a position-independent image
@@ -1094,6 +1125,10 @@ impl EmulatorHarness {
         let lang_id = load_spec.pair.language_id.as_str();
         let arch = ArchInfo::from_language_id(lang_id, Some(&binary))
             .with_context(|| format!("unsupported architecture: {lang_id}"))?;
+        // Everything this harness does is call functions.
+        if !arch.cc.models_call_frame() {
+            bail!("unsupported architecture for calls: {lang_id} (its call frame is not modelled)");
+        }
 
         let os: Box<dyn OsEnvironment> = match binary.format.as_str() {
             "PE" => Box::new(WindowsEnv::new()),
@@ -1136,6 +1171,12 @@ impl EmulatorHarness {
 
         fission_emulator::os::linux::irelative::fill_irelative_slots(&mut emu)?;
 
+        let global_pointer = emu.arch.cc.global_pointer().and_then(|(register, symbol)| {
+            let symbols = &emu.binary.inner().global_symbols;
+            let value = symbols.iter().find(|(_, name)| *name == symbol)?.0;
+            Some((register, *value))
+        });
+
         let baseline_state = emu.state.clone();
         let baseline_pc = emu.pc;
         let baseline_process = ProcessBaseline::capture(&emu);
@@ -1155,6 +1196,7 @@ impl EmulatorHarness {
             zero_init_unseeded,
             seeded: None,
             ppc64_toc,
+            global_pointer,
             image_bias,
             image_end,
         })
@@ -1390,6 +1432,63 @@ impl EmulatorHarness {
             .collect()
     }
 
+    /// What `run` (one or more calls, each from the baseline) reports, with
+    /// the operations it ran past that nothing answers: userops, HLE stubs and
+    /// syscalls nothing implements, and p-code opcodes the evaluator does not
+    /// execute.
+    ///
+    /// Each of those gave a zero nothing vouches for, so with any the run is
+    /// repeated with other answers in their place, and this is an error unless
+    /// it reports the same every time. That is a test, not a proof: a run that
+    /// compares an answer with one particular value passes it, and so does one
+    /// that depends on a side effect the operation should have had, except
+    /// where the operation has no value to vary or was handed memory it could
+    /// have written. The operations are returned for the caller to report.
+    pub fn run_past_unanswered<T: PartialEq>(
+        &mut self,
+        run: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<(T, Vec<String>)> {
+        const OTHER_ANSWERS: [u64; 4] = [1, 2, u64::MAX, 0x5a5a_5a5a_5a5a_5a5a];
+        let before = self.unanswered_operations();
+        let reported = run(self);
+        let unanswered = unanswered_since(&before, &self.unanswered_operations());
+        let names: Vec<String> = unanswered.into_keys().collect();
+        if names.is_empty() {
+            return Ok((reported?, names));
+        }
+        let reached = || {
+            format!(
+                "the call reached operations the emulator does not answer ({})",
+                names.join(", ")
+            )
+        };
+        let reported = reported.with_context(reached)?;
+        for answer in OTHER_ANSWERS {
+            let before = self.emu.metrics.unanswered_total();
+            self.emu.set_made_up_answer(Some(answer));
+            let other = run(self);
+            let varied = self.emu.varied_answers();
+            self.emu.set_made_up_answer(None);
+            if varied != self.emu.metrics.unanswered_total() - before {
+                bail!("{}; what they would have done is unknown", reached());
+            }
+            if other.ok().as_ref() != Some(&reported) {
+                bail!("{}; its result depends on their values", reached());
+            }
+        }
+        Ok((reported, names))
+    }
+
+    /// Everything the machine has run past without an answer since it was
+    /// built.
+    fn unanswered_operations(&self) -> BTreeMap<String, u64> {
+        let mut all = unanswered_counts(&self.emu.metrics);
+        for (opcode, &count) in &self.emu.metrics.unimplemented_opcodes {
+            all.insert(format!("{opcode} (unimplemented p-code opcode)"), count);
+        }
+        all
+    }
+
     /// Call `address` with `args` (in declared-parameter order, restricted
     /// by the caller to `Bool`/`Int`-typed parameters -- see this crate's
     /// scope notes), and read back the real return value. Restores the
@@ -1399,8 +1498,10 @@ impl EmulatorHarness {
     pub fn call(&mut self, address: u64, args: &[u64]) -> Result<CallOutcome> {
         self.emu.clear_all_breakpoints();
         self.prepare_call(address, args)?;
-        let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
-        self.finish_outcome(outcome)
+        let before = unanswered_counts(&self.emu.metrics);
+        let outcome = self.emu.run_until_pc(SENTINEL_RET);
+        self.last_unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        self.finish_outcome(outcome?)
     }
 
     /// Execute a call with an independently known fixed prototype.
@@ -2026,7 +2127,7 @@ impl EmulatorHarness {
         })
     }
 
-    /// What the last [`Self::run_prepared`] ran past with a value nothing
+    /// What the last [`Self::call`] or [`Self::run_prepared`] ran past with a value nothing
     /// answered, whether or not the run finished.
     pub fn last_run_unanswered(&self) -> &BTreeMap<String, u64> {
         &self.last_unanswered
@@ -2047,6 +2148,7 @@ impl EmulatorHarness {
         calls: &mut Vec<ObservedCall>,
         calls_before_unanswered: &mut Option<usize>,
     ) -> Result<StubbedRun> {
+        self.ensure_the_frame_is_below_entry()?;
         let unanswered_total_before: u64 = unanswered_before.values().sum();
         let sp_reg = self.emu.arch.sp_reg;
         let pc_reg = self.emu.arch.pc_reg;
@@ -2605,6 +2707,12 @@ impl EmulatorHarness {
     /// Set up a call of `address` with `args` on the current state, stopped
     /// at its first instruction.
     fn setup_call(&mut self, address: u64, args: &[u64]) -> Result<()> {
+        if !args.is_empty() && !self.emu.arch.cc.takes_call_arguments() {
+            bail!(
+                "passing arguments is not modeled for {}: the method would not see them",
+                self.emu.arch.name
+            );
+        }
         let normalized = self.emu.normalize_low_bit_code_entry(address);
         let address = self.guest_addr(normalized);
         self.last_call_args = args.to_vec();
@@ -2621,6 +2729,9 @@ impl EmulatorHarness {
         let stack_args = (args.len().saturating_sub(arg_regs.len())) as u64;
 
         self.emu.pc = address;
+        for &(register, value) in self.emu.arch.cc.entry_registers().to_vec().iter() {
+            self.emu.write_register_u64(register, value)?;
+        }
         // ELFv2 PowerPC64 global entry points expect r12 to hold the entry
         // address so they can materialize the TOC pointer from it.
         if let Some(toc) = self.ppc64_toc {
@@ -2631,13 +2742,21 @@ impl EmulatorHarness {
                 }
             }
         }
+        if let Some((register, value)) = self.global_pointer {
+            self.emu
+                .write_register_u64(register, self.guest_addr(value))?;
+        }
         if let Some(lr) = self.emu.arch.cc.return_addr_reg() {
             // The callee returns to the link plus the ABI's offset
             // (MicroBlaze `rtsd r15, 8`).
             let link = SENTINEL_RET.wrapping_sub(self.emu.arch.cc.return_addr_offset());
             self.emu.write_register_u64(lr, link)?;
             let base_offset = self.emu.arch.cc.stack_arg_offset(0);
-            let new_sp = link_reg_call_frame_sp(sp, ptr_size, base_offset, stack_args);
+            let new_sp = if self.emu.arch.cc.stack_grows_up() {
+                upward_call_frame_sp(sp, ptr_size, base_offset, stack_args)
+            } else {
+                link_reg_call_frame_sp(sp, ptr_size, base_offset, stack_args)
+            };
             if new_sp != sp {
                 self.emu.write_register_u64(sp_reg, new_sp)?;
             }
@@ -2684,7 +2803,9 @@ impl EmulatorHarness {
                 let sp = self.emu.read_register_u64(sp_reg)?;
                 let ram = self.emu.state.ram_space();
                 let bytes = encode_word(value, ptr_size_u8, endian);
-                self.emu.state.write_space(ram, sp + stack_off, &bytes)?;
+                self.emu
+                    .state
+                    .write_space(ram, sp.wrapping_add(stack_off), &bytes)?;
             }
         }
 

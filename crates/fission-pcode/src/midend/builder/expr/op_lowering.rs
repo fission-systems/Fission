@@ -1,4 +1,5 @@
 use super::*;
+use crate::midend::builder::entry_float_reads::CopiedFloatUse;
 
 impl<'a> PreviewBuilder<'a> {
     /// Load element type: float when same-block non-copy consumers are
@@ -124,6 +125,17 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::Copy => {
                 let input = &op.inputs[0];
                 let expr = self.lower_varnode(input, visiting)?;
+                // An integer view of a `float` converts it; an operand of a
+                // floating-point operation is the number, and so is what one
+                // floating-point register hands to the next.
+                if let Some(number) = self.copied_float_use(op)
+                    && self.names_float_register_of_width(&expr, input.size * 8)
+                {
+                    if number == CopiedFloatUse::Operand {
+                        self.note_operand_metatypes(PcodeOpcode::FloatNeg, &[&expr]);
+                    }
+                    return Ok(expr);
+                }
                 Ok(self.coerce_varnode_storage_view(expr, input, false))
             }
             PcodeOpcode::IntZExt => {
@@ -1113,6 +1125,28 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             (lhs, rhs)
         };
+        // A value equals itself unless it is a NaN. Written as `x == x`, the
+        // test looks like an integer one, which is constant.
+        if let PcodeOpcode::FloatEqual | PcodeOpcode::FloatNotEqual = op.opcode
+            && lhs == rhs
+            && !expr_has_side_effecting_call(&lhs)
+        {
+            let is_nan = PreHirExpr::Call {
+                origin: None,
+                target: "__isnan".to_string(),
+                args: vec![lhs],
+                ty: NirType::Bool,
+            };
+            return Ok(if op.opcode == PcodeOpcode::FloatNotEqual {
+                is_nan
+            } else {
+                PreHirExpr::Unary {
+                    op: PreHirUnaryOp::Not,
+                    expr: Box::new(is_nan),
+                    ty: NirType::Bool,
+                }
+            });
+        }
         let output = op
             .output
             .as_ref()

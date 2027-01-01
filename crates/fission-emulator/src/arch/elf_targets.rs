@@ -92,6 +92,33 @@ impl ArchInfo {
         }
     }
 
+    /// SuperH-4 (`SuperH4:{LE,BE}:32:default`), the Linux `sh4` user ABI.
+    /// Register names are the SuperH4 spec's: lower-case `r0..r15`.
+    pub fn superh4(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 4,
+            endian: if name.contains(":BE:") {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            // No operand payload survives an arithmetic operation
+            // (`DefaultNan::Sh4`), so which operand is picked never shows.
+            nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Sh4,
+            trunc_overflow: TruncOverflow::SaturateNanMinimum,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "r15",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "PR",
+            ],
+            cc: Box::new(SuperH4Cc),
+        }
+    }
+
     /// Renesas RX 32-bit little-endian ELF (`RXv1` / `RXv2` / `RXv3`)
     pub fn rx32() -> Self {
         Self::rx32_variant("RX:LE:32:RXv3")
@@ -253,6 +280,34 @@ impl ArchInfo {
                 "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "RA",
             ],
             cc: Box::new(SbpfCc),
+        }
+    }
+
+    /// eBPF 64-bit, either byte order
+    pub fn ebpf64(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "eBPF:BE:64:default"
+            } else {
+                "eBPF:LE:64:default"
+            },
+            pointer_size: 8,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            // No floating point in the ISA.
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "R10",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10",
+            ],
+            cc: Box::new(EbpfCc),
         }
     }
 

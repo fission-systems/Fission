@@ -173,17 +173,27 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
         "address": hex(address),
         "args": call_args.iter().map(|a| hex(*a)).collect::<Vec<_>>(),
     });
-    let result = match args.stub_calls {
-        None => outcome_json(&harness.call(address, &call_args)?),
-        Some(value) => {
-            let flow = fission_dir::call_sites(&binary, address)
-                .context("failed to decode the function's calls")?;
-            let stubbed = harness.call_stubbed(address, &call_args, &flow, &|_| value)?;
-            let mut result = stubbed_json(&stubbed);
-            result["stub_return"] = hex(value).into();
-            result
-        }
+    let sites = match args.stub_calls {
+        None => None,
+        Some(value) => Some((
+            value,
+            fission_dir::call_sites(&binary, address)
+                .context("failed to decode the function's calls")?,
+        )),
     };
+    // A value computed from one nothing answered is not the function's.
+    let (mut result, unanswered) = harness.run_past_unanswered(|harness| match &sites {
+        None => Ok(outcome_json(&harness.call(address, &call_args)?)),
+        Some((value, flow)) => {
+            let stubbed = harness.call_stubbed(address, &call_args, flow, &|_| *value)?;
+            let mut result = stubbed_json(&stubbed);
+            result["stub_return"] = hex(*value).into();
+            Ok(result)
+        }
+    })?;
+    if !unanswered.is_empty() {
+        result["unanswered"] = unanswered.into();
+    }
     if let (Value::Object(report), Value::Object(result)) = (&mut report, result) {
         report.extend(result);
     }
@@ -211,6 +221,16 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
             for call in calls {
                 println!("  call at {}: {}", call["site"], call["args"]);
             }
+        }
+        if let Some(names) = report["unanswered"].as_array() {
+            println!(
+                "  the emulator does not answer {}; the result was the same for the other values tried in its place",
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
     }
     Ok(())

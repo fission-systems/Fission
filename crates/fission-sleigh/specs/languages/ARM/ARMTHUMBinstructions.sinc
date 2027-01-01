@@ -2144,7 +2144,6 @@ XYZ:  X^Y^Z             is TMode=1 & X & Y & Z  { }
   Rd0002 = sext( *:2 RnRmIndirect);
 }
 
-define pcodeop ExclusiveAccess;
 
 @if defined(VERSION_7)
 
@@ -2580,6 +2579,14 @@ macro th_set_carry_for_lsr(op1,shift_count) {
   build thSBIT_CZN;
 }
 
+:lsr^thSBIT_CZN^ItCond^".w"  Rd0811,Rm0003,"#0x20"  is TMode=1 & ItCond & op11=0x1d & thc0910=1 & sop0508=2 & thSBIT_CZN & sop0003=15; thc1515=0 & Rd0811 & thc0405=1 & imm3_shft=0 & imm2_shft=0 & Rm0003 {
+  build ItCond;
+  th_set_carry_for_lsr(Rm0003,32:4);
+  Rd0811 = 0;
+  resflags(Rd0811);
+  build thSBIT_CZN;
+}
+
 :lsr^thSBIT_CZN^ItCond^".w"  Rd0811,Rm0003,thLsbImm  is TMode=1 & ItCond & op11=0x1d & thc0910=1 & sop0508=2 & thSBIT_CZN & sop0003=15; thc1515=0 & Rd0811 & thc0405=1 & Rm0003 & thLsbImm {
   build ItCond;
   build thLsbImm;
@@ -2833,7 +2840,8 @@ primask: "primask"			is epsilon {}
   Rd0811 = 0;
   b:1 = isCurrentModePrivileged();
   if (!b) goto inst_next; 
-  Rd0811 = isIRQinterruptsEnabled(); # should reflect primask register/bit
+  local enabled:1 = isIRQinterruptsEnabled();
+  Rd0811 = zext(enabled == 0);
 }
 
 basepri: "basepri"			is epsilon {}
@@ -2868,7 +2876,8 @@ faultmask: "faultmask"		is epsilon {}
   Rd0811 = 0;
   b:1 = isCurrentModePrivileged();
   if (!b) goto inst_next;
-  Rd0811 = isFIQinterruptsEnabled(); # should reflect faultmask register/bit
+  local enabled:1 = isFIQinterruptsEnabled();
+  Rd0811 = zext(enabled == 0);
 }
 
 define pcodeop isThreadModePrivileged;
@@ -2945,7 +2954,7 @@ msrepsr: "e"	is Rn0003; thc0101=1 { }
 msrepsr: 		is Rn0003; thc0101=0 { }
 msrapsr: 		is Rn0003; thc0202=1 { }
 msrapsr: "a"	is Rn0003; thc0202=0 {
-	cpsr = cpsr | (Rn0003 & 0xf8000000);
+	cpsr = (cpsr & 0x07ffffff) | (Rn0003 & 0xf8000000);
 	writeAPSR_nzcvq(cpsr);
 }
 
@@ -2987,7 +2996,12 @@ define pcodeop setBasePriority;
   build ItCond;
   b:1 = isCurrentModePrivileged();
   if (!b) goto inst_next;
-  enableIRQinterrupts((Rn0003 & 1) == 1); # should set/clear primask register/bit
+  if ((Rn0003 & 1) == 0) goto <unmask>;
+  disableIRQinterrupts();
+  goto <done>;
+  <unmask>
+  enableIRQinterrupts();
+  <done>
 }
 
 :msr^ItCond basepri,Rn0003 		is TMode=1 & ItCond & op4=0xf38 & Rn0003; op12=0x8 & th_psrmask=8 & sysm=17 & basepri
@@ -3015,7 +3029,12 @@ define pcodeop setBasePriority;
   build ItCond;
   b:1 = isCurrentModePrivileged();
   if (!b) goto inst_next;
-  enableFIQinterrupts((Rn0003 & 1) == 1);
+  if ((Rn0003 & 1) == 0) goto <unmask>;
+  disableFIQinterrupts();
+  goto <done>;
+  <unmask>
+  enableFIQinterrupts();
+  <done>
 }
 
 define pcodeop setStackMode;

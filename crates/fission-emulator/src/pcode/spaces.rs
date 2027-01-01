@@ -22,6 +22,19 @@ pub struct SpaceLayout {
     pub big_endian: bool,
     /// Full name → index map from the SLA.
     pub by_name: BTreeMap<String, u64>,
+    /// The bottom of another space that is the register file, on parts whose
+    /// registers live in data memory.
+    #[serde(default)]
+    pub register_window: Option<RegisterWindow>,
+}
+
+/// Addresses `0..len` of `space` are bytes `0..len` of register space: an
+/// access to either sees the other. p-code addresses a register directly, but
+/// a pointer computed at run time still reaches it through `space`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterWindow {
+    pub space: u64,
+    pub len: u64,
 }
 
 impl Default for SpaceLayout {
@@ -46,6 +59,7 @@ impl SpaceLayout {
             ram: 3,
             big_endian: false,
             by_name,
+            register_window: None,
         }
     }
 
@@ -85,6 +99,7 @@ impl SpaceLayout {
             ram,
             big_endian: false,
             by_name,
+            register_window: None,
         }
     }
 

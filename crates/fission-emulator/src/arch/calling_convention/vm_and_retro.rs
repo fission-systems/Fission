@@ -24,6 +24,9 @@ impl CallingConvention for EvmCc {
 /// callee's locals), not in registers; the result is `cat2_return_value`.
 pub struct JvmCc;
 impl CallingConvention for JvmCc {
+    fn takes_call_arguments(&self) -> bool {
+        false
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["cat2_return_value"]
     }
@@ -46,6 +49,9 @@ impl CallingConvention for JvmCc {
 /// `resultregw`.
 pub struct DalvikCc;
 impl CallingConvention for DalvikCc {
+    fn takes_call_arguments(&self) -> bool {
+        false
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["resultregw"]
     }
@@ -243,6 +249,9 @@ impl CallingConvention for PdkCc {
     fn return_addr_reg(&self) -> Option<&'static str> {
         None
     }
+    fn models_call_frame(&self) -> bool {
+        false
+    }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         2 + n as u64 * 2
     }
@@ -354,6 +363,46 @@ impl CallingConvention for Chip8Cc {
     }
     fn return_reg(&self) -> &'static str {
         "V0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Zilog Z80 family (`z80.cspec`): the return address is on the stack.
+pub struct Z80Cc;
+impl CallingConvention for Z80Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "BC", "DE", "HL", "IX", "IY"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "BC", "HL", "DE", "IY", "IX"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Intel 8085 (`8085.cspec`): the return address is on the stack.
+pub struct I8085Cc;
+impl CallingConvention for I8085Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "BC", "DE", "HL"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
     }
     fn return_addr_reg(&self) -> Option<&'static str> {
         None

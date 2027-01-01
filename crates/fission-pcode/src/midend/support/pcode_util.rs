@@ -233,11 +233,13 @@ pub(crate) fn pcode_input_metatype(opcode: PcodeOpcode) -> Option<InputMetatype>
     })
 }
 
+/// The float type of a value of `size` bytes. The 12-byte one is the m68k's
+/// memory format of its 80-bit real, a C `long double` like the register's.
 pub(crate) fn float_type_from_size(size: u32) -> NirType {
     match size {
         4 => NirType::Float { bits: 32 },
         8 => NirType::Float { bits: 64 },
-        10 => NirType::Float { bits: 80 },
+        10 | 12 => NirType::Float { bits: 80 },
         _ => NirType::Unknown,
     }
 }

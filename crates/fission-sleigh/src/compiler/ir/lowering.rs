@@ -281,6 +281,20 @@ pub fn build_frontend_from_sla_native_model(
             }
         }
     }
+    // The `.sla` is what patterns match against, so its context field
+    // positions replace the ones read off the `.slaspec`.
+    for field in &mut compiled.language_layout.context_fields {
+        if let Some((bit_offset, bit_width)) = library
+            .native
+            .context_fields
+            .iter()
+            .find(|sla| sla.name == field.name)
+            .and_then(|sla| sla.bit_range())
+        {
+            field.bit_offset = bit_offset;
+            field.bit_width = bit_width;
+        }
+    }
     compiled.sla_context_flow_mask = flow_override
         .mask()
         .words()

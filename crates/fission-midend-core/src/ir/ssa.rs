@@ -6,7 +6,7 @@
 //! and conservative out-of-SSA/HighVariable congruence.
 
 use super::CallEffectSummarySource;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SsaValueId(pub u32);
@@ -232,6 +232,35 @@ pub struct SsaOutOfSsaCopy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SsaCallKind {
+    Direct,
+    Indirect,
+    Supervisor { userop: String },
+    UnknownUserop { userop: Option<String> },
+}
+
+/// Explicit per-call-site ABI scalar/memory effect record in `NirScalarSsa`.
+///
+/// Populated only when scalar SSA is built with explicit call effects enabled
+/// (`SsaBuildConfig::with_call_effects`). Legacy `build_scalar_ssa_with_dominators`
+/// leaves `NirScalarSsa::call_effects` empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsaCallSiteEffect {
+    pub site: SsaOpSite,
+    pub kind: SsaCallKind,
+    pub target: Option<String>,
+    /// Implicit ABI/supervisor argument register reads, each as contiguous storage pieces.
+    pub argument_inputs: Vec<Vec<SsaAccessPiece>>,
+    /// Implicit ABI/supervisor return-value register definitions at `site`.
+    pub return_outputs: Vec<Vec<SsaAccessPiece>>,
+    /// Clobbered register definitions at `site` not already covered by `return_outputs`
+    /// or `operation_outputs[site]`, ordered strictly ascending by `storage`.
+    pub clobber_outputs: Vec<SsaValueId>,
+    pub memory_effect: SsaMemoryEffect,
+    pub noreturn: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NirPhiNode {
     pub storage: SsaStorageKey,
     pub output: SsaValueId,
@@ -249,6 +278,9 @@ pub struct NirScalarSsa {
     /// Phi nodes keyed by their dense CFG block index.
     pub phis: BTreeMap<u32, Vec<NirPhiNode>>,
     pub dynamic_guards: BTreeMap<SsaOpSite, SsaDynamicGuard>,
+    /// Explicit per-call-site ABI argument reads, return outputs, and clobber
+    /// definitions. Empty under legacy `build_scalar_ssa_with_dominators`.
+    pub call_effects: BTreeMap<SsaOpSite, SsaCallSiteEffect>,
     /// Promoted exact stack/RAM locations, dense by `SsaMemoryValueId`.
     pub memory_values: Vec<SsaMemoryValue>,
     pub memory_inputs: BTreeMap<SsaMemoryStorageKey, SsaMemoryValueId>,
@@ -321,6 +353,9 @@ pub enum ScalarSsaShapeError {
         output: SsaValueId,
     },
     MalformedDynamicGuard {
+        site: SsaOpSite,
+    },
+    MalformedCallEffect {
         site: SsaOpSite,
     },
     NonDenseMemoryValue {
@@ -466,6 +501,55 @@ impl NirScalarSsa {
         for (site, guard) in &self.dynamic_guards {
             if guard.site != *site || !guard.is_well_formed() {
                 return Err(ScalarSsaShapeError::MalformedDynamicGuard { site: *site });
+            }
+        }
+
+        for (site, effect) in &self.call_effects {
+            if effect.site != *site {
+                return Err(ScalarSsaShapeError::MalformedCallEffect { site: *site });
+            }
+            for pieces in &effect.argument_inputs {
+                if !self.access_pieces_are_well_formed(pieces) {
+                    return Err(ScalarSsaShapeError::MalformedCallEffect { site: *site });
+                }
+                for piece in pieces {
+                    require_value(piece.value)?;
+                }
+            }
+            let mut defined_storages = BTreeSet::new();
+            if let Some(op_pieces) = self.operation_outputs.get(site) {
+                for piece in op_pieces {
+                    defined_storages
+                        .insert(self.value(piece.value).expect("validated value").storage);
+                }
+            }
+            for pieces in &effect.return_outputs {
+                if !self.access_pieces_are_well_formed(pieces) {
+                    return Err(ScalarSsaShapeError::MalformedCallEffect { site: *site });
+                }
+                for piece in pieces {
+                    require_value(piece.value)?;
+                    let value = self.value(piece.value).expect("validated value");
+                    if value.definition != SsaValueDefinition::Operation(*site)
+                        || !defined_storages.insert(value.storage)
+                    {
+                        return Err(ScalarSsaShapeError::MalformedCallEffect { site: *site });
+                    }
+                }
+            }
+            let mut previous_clobber_storage: Option<SsaStorageKey> = None;
+            for &id in &effect.clobber_outputs {
+                require_value(id)?;
+                let value = self.value(id).expect("validated value");
+                if value.definition != SsaValueDefinition::Operation(*site)
+                    || !defined_storages.insert(value.storage)
+                {
+                    return Err(ScalarSsaShapeError::MalformedCallEffect { site: *site });
+                }
+                if previous_clobber_storage.is_some_and(|prev| prev >= value.storage) {
+                    return Err(ScalarSsaShapeError::MalformedCallEffect { site: *site });
+                }
+                previous_clobber_storage = Some(value.storage);
             }
         }
 
@@ -937,6 +1021,133 @@ mod tests {
         assert_eq!(
             missing_member.validate_shape(),
             Err(ScalarSsaShapeError::MalformedMemorySsa)
+        );
+    }
+
+    #[test]
+    fn validate_shape_checks_call_effects_invariants() {
+        let storage = |offset: u64| SsaStorageKey {
+            space_id: 1,
+            offset,
+            size: 8,
+        };
+        let call_site = SsaOpSite { block: 0, op: 1 };
+        let other_site = SsaOpSite { block: 0, op: 0 };
+        let mut ssa = NirScalarSsa::default();
+        ssa.address_spaces.insert(
+            1,
+            SsaAddressSpaceGuard {
+                kind: SsaAddressSpaceKind::Register,
+                observed_start: 0,
+                observed_end_exclusive: 0x30,
+            },
+        );
+        let arg = SsaValue {
+            id: SsaValueId(0),
+            storage: storage(0x00),
+            definition: SsaValueDefinition::Input,
+        };
+        let ret = SsaValue {
+            id: SsaValueId(1),
+            storage: storage(0x08),
+            definition: SsaValueDefinition::Operation(call_site),
+        };
+        let clob0 = SsaValue {
+            id: SsaValueId(2),
+            storage: storage(0x10),
+            definition: SsaValueDefinition::Operation(call_site),
+        };
+        let clob1 = SsaValue {
+            id: SsaValueId(3),
+            storage: storage(0x18),
+            definition: SsaValueDefinition::Operation(call_site),
+        };
+        let wrong_def = SsaValue {
+            id: SsaValueId(4),
+            storage: storage(0x20),
+            definition: SsaValueDefinition::Operation(other_site),
+        };
+        ssa.values = vec![arg, ret, clob0, clob1, wrong_def];
+        ssa.high_variables = (0..5u32)
+            .map(|i| SsaHighVariable {
+                id: SsaHighVariableId(i),
+                members: vec![SsaValueId(i)],
+                storage_family: vec![ssa.values[i as usize].storage],
+                crossing_guards: Vec::new(),
+                cover: vec![SsaCoverBlock {
+                    block: 0,
+                    start: 0,
+                    end_exclusive: 1,
+                }],
+            })
+            .collect();
+        ssa.value_high_variables = (0..5u32).map(SsaHighVariableId).collect();
+        ssa.call_effects.insert(
+            call_site,
+            SsaCallSiteEffect {
+                site: call_site,
+                kind: SsaCallKind::Direct,
+                target: Some("callee".to_string()),
+                argument_inputs: vec![vec![SsaAccessPiece {
+                    byte_offset: 0,
+                    value: SsaValueId(0),
+                }]],
+                return_outputs: vec![vec![SsaAccessPiece {
+                    byte_offset: 0,
+                    value: SsaValueId(1),
+                }]],
+                clobber_outputs: vec![SsaValueId(2), SsaValueId(3)],
+                memory_effect: SsaMemoryEffect::ReadWrite,
+                noreturn: false,
+            },
+        );
+        assert_eq!(ssa.validate_shape(), Ok(()));
+
+        // 1. Site mismatch.
+        let mut bad_site = ssa.clone();
+        bad_site.call_effects.get_mut(&call_site).unwrap().site = other_site;
+        assert_eq!(
+            bad_site.validate_shape(),
+            Err(ScalarSsaShapeError::MalformedCallEffect { site: call_site })
+        );
+
+        // 2. Duplicate storage between return_outputs and clobber_outputs.
+        let mut dup_storage = ssa.clone();
+        dup_storage
+            .call_effects
+            .get_mut(&call_site)
+            .unwrap()
+            .clobber_outputs
+            .insert(0, SsaValueId(1));
+        assert_eq!(
+            dup_storage.validate_shape(),
+            Err(ScalarSsaShapeError::MalformedCallEffect { site: call_site })
+        );
+
+        // 3. Unsorted clobber_outputs.
+        let mut unsorted = ssa.clone();
+        unsorted
+            .call_effects
+            .get_mut(&call_site)
+            .unwrap()
+            .clobber_outputs
+            .swap(0, 1);
+        assert_eq!(
+            unsorted.validate_shape(),
+            Err(ScalarSsaShapeError::MalformedCallEffect { site: call_site })
+        );
+
+        // 4. Wrong definition site on clobber output.
+        let mut bad_def = ssa;
+        bad_def
+            .call_effects
+            .get_mut(&call_site)
+            .unwrap()
+            .clobber_outputs
+            .push(SsaValueId(4));
+        assert_eq!(
+            bad_def.validate_shape(),
+            Err(ScalarSsaShapeError::MalformedCallEffect { site: call_site })
         );
     }
 }

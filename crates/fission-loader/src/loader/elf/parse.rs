@@ -1,3 +1,4 @@
+use super::arm_attributes;
 use super::header_types::generate_elf_header_types;
 use super::headers::{
     assign_relocatable_section_addresses_32, assign_relocatable_section_addresses_64,
@@ -691,7 +692,7 @@ impl ElfLoader {
                 .unwrap_or(0);
         }
         let compiler_hint = Self::has_go_pclntab(&sections_info).then_some("golang");
-        let (architecture, load_spec) = Self::resolve_load_spec(
+        let (architecture, mut load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
@@ -700,6 +701,32 @@ impl ElfLoader {
             compiler_hint,
             language,
         )?;
+
+        // `EM_ARM` covers Cortex-A and Cortex-M; only the build attributes
+        // say which. An explicit language always wins.
+        if language.is_none()
+            && header.machine == EM_ARM
+            && let Some(language_id) = sections_info
+                .iter()
+                .find(|section| section.name == ".ARM.attributes")
+                .and_then(|section| {
+                    let start = usize::try_from(section.file_offset).ok()?;
+                    let end = start.checked_add(usize::try_from(section.file_size).ok()?)?;
+                    data.as_slice().get(start..end)
+                })
+                .and_then(|section| {
+                    let little = matches!(endian, Endian::Little);
+                    arm_attributes::m_profile_language(section, little)
+                })
+        {
+            load_spec = fission_core::architecture::BinaryLoadSpec::new(
+                "ELF",
+                image_base,
+                language_id,
+                load_spec.pair.compiler_spec_id.as_str(),
+                &format!("{}, .ARM.attributes profile M", load_spec.source),
+            );
+        }
 
         // Entry point fallback
         if entry_point != 0 && !functions_info.iter().any(|f| f.address == entry_point) {

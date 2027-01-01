@@ -11,7 +11,7 @@ The mutable flat PreHIR AST used by static normalize and structuring (ADR 0014).
 
 | Module | Path | Purpose |
 |---|---|---|
-| `ir` | `src/ir/` | `PreHir*` types and the `PreHirFunction -> HirFunction` conversion |
+| `ir` | `src/ir/` | `PreHir*` types, `FlatPreHirFunction` contract (`flat.rs`, `flat_verify.rs`; ADR 0046), and the `PreHirFunction -> HirFunction` conversion |
 | `action_pipeline` | `src/action_pipeline/` | Ghidra-style action pipeline framework for the NIR decompiler |
 | `vsa` | `src/vsa/` | PreHIR-typed value-set analysis |
 | `util` | `src/util/` | Pure PreHIR helpers shared by builder / normalize / structuring hosts |

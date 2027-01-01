@@ -55,8 +55,12 @@ pub use entry_arity::{
     infer_x86_32_register_param_offsets,
 };
 pub use entry_fp::{EntryFpEvidence, EntryFpRead, infer_entry_fp_reads};
+mod result_registers;
 mod stack_frame;
-pub use stack_frame::{call_stack_alignment, summarize_callee_stack_frame};
+pub use result_registers::registers_written_for_the_caller;
+pub use stack_frame::{
+    PoppedJump, ReturnAddressSlot, call_stack_alignment, popped_jumps, summarize_callee_stack_frame,
+};
 mod slaspec_cache;
 mod slaspec_parse;
 /// Test helpers that populate the SLA register map and cspec from the
@@ -508,6 +512,11 @@ fn resolve_prototype(
         !grouped_floats.is_empty() && grouped_floats.iter().all(|(g, _, _)| g.is_some());
     if float_shares_int_slots {
         grouped_floats.sort_by_key(|(g, _, _)| g.unwrap_or(usize::MAX));
+    } else {
+        // A register listed once per width (s390x `f0s`, then `f0`) takes one
+        // argument; its entry already knows the other widths as aliases.
+        let mut listed = std::collections::HashSet::new();
+        grouped_floats.retain(|(_, off, _)| listed.insert(*off));
     }
     let mut float_param_offsets = Vec::with_capacity(grouped_floats.len());
     let mut float_param_regs = Vec::with_capacity(grouped_floats.len());
@@ -1393,6 +1402,52 @@ mod tests {
     }
 
     #[test]
+    fn pa_risc_prototype_has_no_preserved_scratch_and_returns_a_pair() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-sleigh/specs/languages/PA-RISC/pa-risc32.cspec");
+        let doc = CspecDocument::parse_file(&path).expect("parse pa-risc32.cspec");
+        let proto = doc.default_proto.expect("default prototype");
+        for scratch in ["r1", "rp", "r19", "r20", "r21", "r22", "r31"] {
+            assert!(
+                !proto.unaffected.iter().any(|name| name == scratch),
+                "{scratch} is caller-saved"
+            );
+        }
+        assert!(proto.output.iter().any(|entry| matches!(
+            entry,
+            CspecPentry::OutputJoin { register_names } if register_names == &["r28", "r29"]
+        )));
+    }
+
+    /// `f0s` and `f0` are one argument register at two widths: `f(double a,
+    /// double b)` has two parameters, not a third between them.
+    #[test]
+    fn a_float_register_listed_at_two_widths_is_one_argument_position() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-sleigh/specs/languages/s390x/s390x.cspec");
+        let doc = CspecDocument::parse_file(&path).expect("parse s390x.cspec");
+        let proto = doc.default_proto.expect("default prototype");
+        let mut registers = SlaRegisterMap::default();
+        for number in 0..8u64 {
+            registers.insert(format!("f{number}"), (0x1000 + 16 * number, 8));
+            registers.insert(format!("f{number}s"), (0x1000 + 16 * number, 4));
+        }
+
+        let resolved = resolve_prototype(&proto, None, None, &registers);
+
+        assert!(!resolved.float_shares_int_slots);
+        assert_eq!(
+            resolved.float_param_offsets,
+            [0x1000, 0x1020, 0x1040, 0x1060]
+        );
+        for (position, widths) in resolved.float_param_regs.iter().enumerate() {
+            let names: Vec<&str> = widths.iter().map(|reg| reg.name.as_str()).collect();
+            let number = 2 * position;
+            assert_eq!(names, [format!("f{number}s"), format!("f{number}")]);
+        }
+    }
+
+    #[test]
     fn upstream_decoder_only_userops_resolve_as_decompiler_noops() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../fission-sleigh/specs/languages");
@@ -1401,6 +1456,8 @@ mod tests {
             ("MIPS", "mips32le.cspec", "setISAMode"),
             ("Xtensa", "xtensa.cspec", "rotateRegWindow"),
             ("Xtensa", "xtensa.cspec", "restoreRegWindow"),
+            ("SuperH4", "SuperH4_le.cspec", "exchangeFPRbanks"),
+            ("SuperH4", "SuperH4_be.cspec", "exchangeFPRbanks"),
         ] {
             let path = root.join(dir).join(file);
             let doc = CspecDocument::parse_file(&path)

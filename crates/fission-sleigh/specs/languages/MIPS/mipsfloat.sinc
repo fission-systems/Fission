@@ -14,6 +14,9 @@
 ############################
 
 define pcodeop mipsFloatPS;
+define pcodeop fused_multiply_add;
+# -x, and a NaN x unchanged, its sign included
+define pcodeop negate_unless_nan;
 
 # 0100 01ff fff0 0000 ssss sddd dd00 0101
 :abs.S fd, fs               is $(AMODE) & prime=17 & fct=5 & fmt1 & format=0x10 & fs & fd {
@@ -269,10 +272,12 @@ define pcodeop mipsFloatPS;
 
 # 0100 01ff fff0 0000 ssss sddd dd01 0101
 :recip.S fd, fs             is $(AMODE) & prime=17 & ft=0 & fct=21 & fmt2 & fd & fs  & format=0x10 {
-    fd[0,32] = 1:4 f/ fs:4;
+    local one:4 = int2float(1:4);
+    fd[0,32] = one f/ fs:4;
 }
 :recip.D fd, fs             is $(AMODE) & prime=17 & ft=0 & fct=21 & fmt2 & fd & fs  & format=0x11 & fdD & fsD {
-    fdD = 1:8 f/ fsD;
+    local one:8 = int2float(1:4);
+    fdD = one f/ fsD;
 }
 
 # 0100 01ff fff0 0000 ssss sddd dd00 1000
@@ -298,10 +303,12 @@ define pcodeop mipsFloatPS;
 
 # 0100 01ff fff0 0000 ssss sddd dd01 0110
 :rsqrt.S fd, fs             is $(AMODE) & prime=17 & ft=0 & fct=22 & fmt2 & fd & fs & format=0x10 {
-    fd[0,32] = 1:4 f/ sqrt(fs:4);
+    local one:4 = int2float(1:4);
+    fd[0,32] = one f/ sqrt(fs:4);
 }
 :rsqrt.D fd, fs             is $(AMODE) & prime=17 & ft=0 & fct=22 & fmt2 & fd & fs & format=0x11 & fdD & fsD {
-    fdD = 1:8 f/ sqrt(fsD);
+    local one:8 = int2float(1:4);
+    fdD = one f/ sqrt(fsD);
 }
 
 # 0100 01ff fff0 0000 ssss sddd dd00 0100
@@ -398,7 +405,7 @@ define pcodeop mipsFloatPS;
 
 # 0100 11rr rrrt tttt ssss sddd dd11 0fff
 :nmadd.S fd, fr, fs, ft     is $(AMODE) & REL6=0 & prime=0x13 & op4=0x06 & fmt5 & fd & fr & fs & ft & format1X=0x0 {
-    fd[0,32] = f- (fs:4 f* ft:4) f+ fr:4; # must do floating arithmetic in 32 bit
+    fd[0,32] = f- ((fs:4 f* ft:4) f+ fr:4); # must do floating arithmetic in 32 bit
 }
 :nmadd.D fd, fr, fs, ft     is $(AMODE) & REL6=0 & prime=0x13 & op4=0x06 & fmt5 & fd & fr & fs & ft &
 				format1X=0x1 & fdD & fsD & ftD & frD {
@@ -410,7 +417,7 @@ define pcodeop mipsFloatPS;
 
 # 0100 11rr rrrt tttt ssss sddd dd11 1fff
 :nmsub.S fd, fr, fs, ft     is $(AMODE) & REL6=0 & prime=0x13 & op4=0x07 & fmt5 & fd & fr & fs & ft & format1X=0x0 {
-    fd[0,32] = f- (fs:4 f* ft:4) f- fr:4; # must do floating arithmetic in 32 bit
+    fd[0,32] = f- ((fs:4 f* ft:4) f- fr:4); # must do floating arithmetic in 32 bit
 }
 :nmsub.D fd, fr, fs, ft     is $(AMODE) & REL6=0 & prime=0x13 & op4=0x07 & fmt5 & fd & fr & fs & ft &
 				format1X=0x1 & fdD & fsD & ftD & frD {
@@ -1179,39 +1186,41 @@ macro trapIfSNaN(x1, x2) { }
     fdD = zext( (fsD * zext(tmp_cond == 1)) | (ftD * zext(tmp_cond == 0) ) );
 }
 
-:maddf.S fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & cop1code=0x0 & fs & fd & ft & fct=0x18 {
+:maddf.S fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & fs & fd & ft & fct=0x18 {
     # set floating point fd = fd + fs * ft, using 32-bit floating values
-    fd[0,32] = fd:4 f+ (fs:4 f* ft:4);
+    fd[0,32] = fused_multiply_add(fs:4, ft:4, fd:4);
 }
-:maddf.D fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & cop1code=0x0 & fs & fd & ft & fct=0x18
+:maddf.D fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & fs & fd & ft & fct=0x18
                                 & fsD & fdD & ftD {
-    fdD = fdD f+ (fsD f* ftD);
+    fdD = fused_multiply_add(fsD, ftD, fdD);
 }
 
-:msubf.S fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & cop1code=0x0 & fs & fd & ft & fct=0x19 {
+:msubf.S fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & fs & fd & ft & fct=0x19 {
     # set floating point fd = fd - fs * ft, using 32-bit floating values
-    fd[0,32] = fd:4 f- (fs:4 f* ft:4);
+    local negated:4 = negate_unless_nan(fs:4);
+    fd[0,32] = fused_multiply_add(negated, ft:4, fd:4);
 }
-:msubf.D fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & cop1code=0x0 & fs & fd & ft & fct=0x19 
+:msubf.D fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & fs & fd & ft & fct=0x19 
                                 & fsD & fdD & ftD {
-    fdD = fdD f- (fsD f* ftD);
+    local negated:8 = negate_unless_nan(fsD);
+    fdD = fused_multiply_add(negated, ftD, fdD);
 }
 
-:seleqz.S fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & cop1code=0x0 & fs & fd & ft & fct=0x14 {
+:seleqz.S fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & fs & fd & ft & fct=0x14 {
     # Set floating point register fd to fs if ft[0] == 0, else if == 1 then set fd to 0, TBD special case for NaN
     # Note that the description of these select instructions in the MIPS manual does not properly use the C conditional operator
     fd = zext(fs * zext(ft[0,1] == 0));
 }
-:seleqz.D fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & cop1code=0x0 & fs & fd & ft & fct=0x14
+:seleqz.D fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & fs & fd & ft & fct=0x14
                                 & fsD & fdD & ftD {
     fdD = zext(fsD * zext(ftD[0,1] == 0));
 }
 
-:selnez.S fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & cop1code=0x0 & fs & fd & ft & fct=0x17 {
+:selnez.S fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x10 & fs & fd & ft & fct=0x17 {
     # set floating point register fd to fs if ft[0] == 1, else if == 0 then set fd to 0, TBD special case for NaN
     fd = zext(fs * zext(ft[0,1] == 1));
 }
-:selnez.D fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & cop1code=0x0 & fs & fd & ft & fct=0x17
+:selnez.D fd, fs, ft       is $(AMODE) & REL6=1 & prime=0x11 & format=0x11 & fs & fd & ft & fct=0x17
                                 & fsD & fdD & ftD {
     fdD = zext(fsD * zext(ftD[0,1] == 1));
 }

@@ -15,7 +15,12 @@
 
 mod aarch64_isa_semantics;
 mod arm_neon_semantics;
+mod m6800_family_semantics;
+mod narrow_stack;
+mod parallel_packets;
+mod raw_image;
 mod runtime_startup_syscalls;
+mod userop_free_semantics;
 // Shared by `corpus_dev_sweep` and `hle_coverage_smoke`; declared once here so
 // the binary loads it once (clippy::duplicate_mod).
 #[path = "../common/hle_coverage.rs"]
@@ -33,6 +38,7 @@ mod cortex_m_system_registers;
 mod coverage_fidelity;
 mod cpool_handle;
 mod cpuid_userop;
+mod cross_isa_semantics;
 mod diag_alloc_meta;
 mod diag_expand_stall;
 mod diag_livelock;
@@ -67,10 +73,15 @@ mod linux_libc_files;
 mod linux_mmap_validation;
 mod linux_process_identity;
 mod linux_signal_syscalls;
+mod m68k_isa_semantics;
+mod m68k_linux;
+mod mcu8_semantics;
 mod metrics_unit;
 mod mini_dynlink_closure;
+mod mos6502_semantics;
 mod observe_coverage;
 mod observe_indirect;
+mod parisc_linux;
 mod qemu_differential;
 mod rdtsc_userop;
 mod reference_conformance;
@@ -91,6 +102,7 @@ mod snapshot_validation;
 mod sparc_window_semantics;
 mod srd_semantic_replay;
 mod static_crt_profile;
+mod superh4_semantics;
 mod symbolic_control_flow;
 mod symbolic_in_place;
 mod taint_flow;
@@ -121,6 +133,7 @@ mod windows_peb_ldr;
 mod windows_seh;
 mod windows_threads;
 mod windows_tls;
+mod z80_family_semantics;
 
 #[test]
 fn every_file_is_a_module() {

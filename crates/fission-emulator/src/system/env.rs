@@ -418,8 +418,8 @@ impl OsEnvironment for SystemEnv {
             }
             "rdmsr" => {
                 let index = arg(0) as u32;
-                let tsc = emu.inst_count.saturating_mul(4);
                 let mut m = self.machine.lock().expect("PcMachine lock poisoned");
+                let tsc = m.tsc_cycles.max(emu.inst_count.saturating_mul(4));
                 if (msr::IA32_X2APIC_BASE..=msr::IA32_X2APIC_END).contains(&index) {
                     let lapic_id = m.lapic;
                     if let Some(val) = m
@@ -564,26 +564,26 @@ impl OsEnvironment for SystemEnv {
             }
             "rdtsc" => {
                 emu.tsc_reads = emu.tsc_reads.wrapping_add(1);
-                emu.callother_result = emu
-                    .inst_count
-                    .saturating_mul(4)
+                let tsc_cycles = self
+                    .machine
+                    .lock()
+                    .expect("PcMachine lock poisoned")
+                    .tsc_cycles;
+                emu.callother_result = tsc_cycles
+                    .max(emu.inst_count.saturating_mul(4))
                     .saturating_add(emu.tsc_reads);
                 Ok(HleResult::Continue)
             }
             "rdtscp" => {
                 emu.tsc_reads = emu.tsc_reads.wrapping_add(1);
-                let tsc = emu
-                    .inst_count
-                    .saturating_mul(4)
+                let (tsc_cycles, tsc_aux) = {
+                    let m = self.machine.lock().expect("PcMachine lock poisoned");
+                    (m.tsc_cycles, m.cpu.msrs.tsc_aux)
+                };
+                let tsc = tsc_cycles
+                    .max(emu.inst_count.saturating_mul(4))
                     .saturating_add(emu.tsc_reads);
                 emu.callother_result = tsc;
-                let tsc_aux = self
-                    .machine
-                    .lock()
-                    .expect("PcMachine lock poisoned")
-                    .cpu
-                    .msrs
-                    .tsc_aux;
                 write_rdtscp_regs(emu, tsc, tsc_aux);
                 Ok(HleResult::Continue)
             }
@@ -1399,6 +1399,75 @@ mod tests {
         assert_eq!(t2 >> 32, 0, "RDTSCP must zero RAX[63:32]");
         assert_eq!(hi, 0, "RDTSCP must zero EDX/RDX");
         assert_eq!(aux, 0x1234, "RDTSCP must write zero-extended IA32_TSC_AUX");
+    }
+
+    #[test]
+    fn x64_rdtsc_and_rdmsr_tsc_track_machine_tsc_cycles_across_jit_bursts() {
+        #[rustfmt::skip]
+        let code: &[u8] = &[
+            0x0F, 0x31,                   // rdtsc -> eax:edx
+            0x48, 0xC1, 0xE2, 0x20,       // shl rdx, 32
+            0x48, 0x09, 0xD0,             // or rax, rdx
+            0x49, 0x89, 0xC0,             // mov r8, rax
+            0xB9, 0x10, 0x00, 0x00, 0x00, // mov ecx, IA32_TIME_STAMP_COUNTER (0x10)
+            0x0F, 0x32,                   // rdmsr
+            0x48, 0xC1, 0xE2, 0x20,       // shl rdx, 32
+            0x48, 0x09, 0xD0,             // or rax, rdx
+            0x49, 0x89, 0xC1,             // mov r9, rax
+        ];
+        let mut machine = PcMachine::new(0x0040_0000).unwrap();
+        machine.cpu.cr0 &= !cr0::PG;
+        // Simulate a 4,000,000-cycle JIT burst ticked into platform devices without
+        // single-step increments to `emu.inst_count`.
+        machine.tick_and_route(4_000_000);
+        let shared = Arc::new(Mutex::new(machine));
+        let env = SystemEnv::from_shared(Arc::clone(&shared));
+        let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+            "tsc.bin".into(),
+            fission_loader::loader::DataBuffer::Heap(code.to_vec()),
+        )
+        .format("raw")
+        .is_64bit(true)
+        .image_base(0x10_0000)
+        .entry_point(0x10_0000)
+        .add_section(fission_loader::loader::SectionInfo {
+            name: ".text".into(),
+            virtual_address: 0x10_0000,
+            virtual_size: code.len() as u64,
+            file_offset: 0,
+            file_size: code.len() as u64,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .arch_spec("x86:LE:64:default")
+        .build()
+        .unwrap();
+        let load_spec = binary.load_spec().unwrap().clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &load_spec,
+            )
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let arch =
+            crate::arch::ArchInfo::from_language_id("x86:LE:64:default", Some(&binary)).unwrap();
+        let mut emu =
+            Emulator::new(MachineState::new(), binary, sleigh, arch, Box::new(env)).unwrap();
+        let ram = emu.state.ram_space();
+        emu.state
+            .page_map
+            .map_region(0x10_0000, 0x1000, crate::pcode::page_map::prot::RWX, true);
+        emu.state.write_space(ram, 0x10_0000, code).unwrap();
+        while emu.pc < 0x10_0000 + code.len() as u64 {
+            assert!(emu.step_single_instruction().unwrap());
+        }
+        let rdtsc_val = emu.read_register_u64("R8").unwrap();
+        let rdmsr_val = emu.read_register_u64("R9").unwrap();
+        assert!(rdtsc_val >= 4_000_000, "rdtsc={rdtsc_val}");
+        assert!(rdmsr_val >= 4_000_000, "rdmsr={rdmsr_val}");
     }
 
     #[test]

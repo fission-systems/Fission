@@ -34,6 +34,13 @@ pub trait CallingConvention: Send + Sync {
     /// Name of the register that holds the integer return value.
     fn return_reg(&self) -> &'static str;
 
+    /// Other registers an integer result is also returned in. m68k Linux GCC
+    /// returns a pointer in `A0` and an integer in `D0`, and a stand-in does
+    /// not know which its caller reads.
+    fn return_reg_mirrors(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Name of the register that holds the return address, if the architecture
     /// stores it in a link register (ARM lr, MIPS ra). Returns `None` for
     /// stack-based return (x86 call/ret).
@@ -45,7 +52,22 @@ pub trait CallingConvention: Send + Sync {
     ///
     /// x86-64 Win64: offset = 0x28 + n * 8  (4 slots shadow space + retaddr)
     /// x86-64 SysV:  offset = 0x00 + n * 8  (no shadow space)
+    ///
+    /// Where [`Self::stack_grows_up`], the argument is below the stack pointer
+    /// and this is its negative offset in two's complement: add it wrapping.
     fn stack_arg_offset(&self, n: usize) -> u64;
+
+    /// Whether a function's frame lies above the stack pointer it is entered
+    /// with, and the caller's frame and stack arguments below it (PA-RISC).
+    fn stack_grows_up(&self) -> bool {
+        false
+    }
+
+    /// The register that holds the image's data pointer in every function,
+    /// and the linker symbol of its value.
+    fn global_pointer(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
 
     /// The callee returns to `return_addr_reg() + return_addr_offset()`.
     /// MicroBlaze `brlid r15` leaves the call's own address in r15 and
@@ -54,6 +76,40 @@ pub trait CallingConvention: Send + Sync {
     /// ABIs that hold the return address itself, and stack-return ones, use 0.
     fn return_addr_offset(&self) -> u64 {
         0
+    }
+
+    /// Where a stack-return ABI keeps the return address at a function's entry,
+    /// in bytes above the stack pointer. A push that stores and then decrements
+    /// (HC05/HC08/HCS08, STM8) leaves the stack pointer on the next free byte,
+    /// one below the address.
+    fn return_slot_offset(&self) -> u64 {
+        0
+    }
+
+    /// Whether [`Self::arg_regs`], [`Self::stack_arg_offset`] and
+    /// [`Self::return_addr_reg`] are enough to call a function: every argument
+    /// takes one pointer-sized slot, in order. Not so on the 8-bit parts whose
+    /// compilers pick a register by the argument's width (STM8 `A` or `X`), pass
+    /// the rest in single stack bytes or in fixed memory, or whose stack is
+    /// outside data memory (MCS-51) or one page with an address stored one short
+    /// of the return (6502). A frame built there gives a function arguments it was
+    /// never passed.
+    fn models_call_frame(&self) -> bool {
+        true
+    }
+
+    /// Registers the ABI gives a fixed value at every function entry, beyond
+    /// the stack pointer, the return address and the arguments.
+    fn entry_registers(&self) -> &[(&'static str, u64)] {
+        &[]
+    }
+
+    /// Whether a caller passes arguments where [`Self::arg_regs`] and
+    /// [`Self::stack_arg_offset`] say. `false` for a virtual machine whose
+    /// parameters live in the callee's frame (JVM locals, Dalvik input
+    /// registers): writing them elsewhere would run the method on zeros.
+    fn takes_call_arguments(&self) -> bool {
+        true
     }
 
     /// The register pair that carries a return value twice the register width,
@@ -65,6 +121,12 @@ pub trait CallingConvention: Send + Sync {
     /// of reading one register.
     fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
         None
+    }
+
+    /// The registers a floating-point or vector result can come back in, `None` where this table
+    /// does not know them.
+    fn fp_return_regs(&self) -> Option<&'static [&'static str]> {
+        self.typed_abi().map(TypedAbi::fp_return_registers)
     }
 
     /// The integer registers a callee may leave holding anything: the ABI's
