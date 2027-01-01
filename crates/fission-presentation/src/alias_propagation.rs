@@ -255,10 +255,24 @@ fn collect_pure_var_copies(
                 && !used_before.contains(name.as_str())
                 && (formal.contains(source.as_str()) || out.contains_key(source.as_str()))
                 && def_counts.get(name.as_str()).copied().unwrap_or(0) == 1
-                && match binding_types.get(name.as_str()).copied() {
-                    Some(ty) if is_scalar_int_or_bool(ty) => {
-                        binding_types.get(source.as_str()).copied() == Some(ty)
+                && match (
+                    binding_types.get(name.as_str()).copied(),
+                    binding_types.get(source.as_str()).copied(),
+                ) {
+                    (Some(dst_ty), Some(src_ty)) if is_scalar_int_or_bool(dst_ty) => {
+                        dst_ty == src_ty
+                            || matches!(
+                                (src_ty, dst_ty),
+                                (
+                                    NirType::Int {
+                                        bits: sb,
+                                        signed: false,
+                                    },
+                                    NirType::Int { bits: db, .. },
+                                ) if *sb < *db
+                            )
                     }
+                    (Some(dst_ty), None) if is_scalar_int_or_bool(dst_ty) => false,
                     _ => true,
                 } =>
             {

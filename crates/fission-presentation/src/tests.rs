@@ -97,7 +97,7 @@ fn return_folds_keep_a_store_to_a_global() {
     ];
     let globals: HashSet<String> = ["g".to_string()].into_iter().collect();
     let mut collapsed = body.clone();
-    collapse_trivial_assign_returns(&mut collapsed, &globals, &HashMap::new());
+    collapse_trivial_assign_returns(&mut collapsed, &globals, &HashMap::new(), None);
     assert_eq!(collapsed, body, "collapse_trivial_assign_returns");
     let mut joined = body.clone();
     fold_redundant_select_return_join(&mut joined, &globals);
@@ -108,7 +108,8 @@ fn return_folds_keep_a_store_to_a_global() {
     assert!(collapse_trivial_assign_returns(
         &mut local_fold,
         &none,
-        &HashMap::new()
+        &HashMap::new(),
+        None,
     ));
     let mut local_join = body;
     assert!(fold_redundant_select_return_join(&mut local_join, &none));
@@ -999,7 +1000,7 @@ fn trivial_assign_return_and_seed_if_do_not_fold_across_labels() {
         HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
     ];
     assert!(
-        !collapse_trivial_assign_returns(&mut ret_stmts, &HashSet::new(), &HashMap::new()),
+        !collapse_trivial_assign_returns(&mut ret_stmts, &HashSet::new(), &HashMap::new(), None),
         "return x must not fold across Label(L_ret): {ret_stmts:?}"
     );
     assert!(
@@ -2826,7 +2827,8 @@ fn collapse_trivial_assign_return_preserves_narrow_local_type() {
     assert!(collapse_trivial_assign_returns(
         &mut func.body,
         &HashSet::new(),
-        &binding_types
+        &binding_types,
+        Some(&func.return_type),
     ));
     assert_eq!(
         func.body,

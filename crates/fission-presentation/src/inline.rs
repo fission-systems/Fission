@@ -39,6 +39,26 @@ fn expr_declared_scalar_type<'a>(
     }
 }
 
+fn const_fits_in_type(value: i64, ty: &NirType) -> bool {
+    match *ty {
+        NirType::Bool => value == 0 || value == 1,
+        NirType::Int { bits: 64, .. } => true,
+        NirType::Int {
+            bits: bits @ 1..=63,
+            signed: false,
+        } => value >= 0 && (value as u64) <= (1u64 << bits) - 1,
+        NirType::Int {
+            bits: bits @ 1..=63,
+            signed: true,
+        } => {
+            let min = -(1i64 << (bits - 1));
+            let max = (1i64 << (bits - 1)) - 1;
+            value >= min && value <= max
+        }
+        _ => false,
+    }
+}
+
 fn preserve_local_type(
     rhs: HirExpr,
     local_ty: Option<&NirType>,
@@ -46,15 +66,22 @@ fn preserve_local_type(
 ) -> HirExpr {
     if let Some(ty) = local_ty
         && is_scalar_int_or_bool(ty)
-        && expr_declared_scalar_type(&rhs, binding_types) != Some(ty)
     {
-        HirExpr::Cast {
+        if expr_declared_scalar_type(&rhs, binding_types) == Some(ty) {
+            return rhs;
+        }
+        // Re-type a literal that already fits losslessly instead of emitting `(uint)7`.
+        if let HirExpr::Const(v, _) = rhs
+            && const_fits_in_type(v, ty)
+        {
+            return HirExpr::Const(v, ty.clone());
+        }
+        return HirExpr::Cast {
             ty: ty.clone(),
             expr: Box::new(rhs),
-        }
-    } else {
-        rhs
+        };
     }
+    rhs
 }
 
 /// Collapse `x = rhs; return x` → `return rhs` (labels between are skipped).
@@ -66,6 +93,7 @@ pub(super) fn collapse_trivial_assign_returns(
     stmts: &mut Vec<HirStmt>,
     globals: &HashSet<String>,
     binding_types: &HashMap<&str, &NirType>,
+    return_type: Option<&NirType>,
 ) -> bool {
     let mut changed = false;
     let mut i = 0;
@@ -91,11 +119,14 @@ pub(super) fn collapse_trivial_assign_returns(
         if j < stmts.len() {
             if let HirStmt::Return(Some(HirExpr::Var(ret)), _) = &stmts[j] {
                 if ret == &name {
-                    let typed_rhs = preserve_local_type(
-                        rhs,
-                        binding_types.get(name.as_str()).copied(),
-                        binding_types,
-                    );
+                    let local_ty = binding_types.get(name.as_str()).copied();
+                    // When the local has the function's own return type, the
+                    // `return` statement performs the exact same conversion.
+                    let typed_rhs = if local_ty.is_some() && local_ty == return_type {
+                        rhs
+                    } else {
+                        preserve_local_type(rhs, local_ty, binding_types)
+                    };
                     stmts[j] = HirStmt::Return(Some(typed_rhs), stmts[j].origin());
                     stmts.remove(i);
                     changed = true;
@@ -108,37 +139,48 @@ pub(super) fn collapse_trivial_assign_returns(
     for stmt in stmts.iter_mut() {
         match stmt {
             HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-                changed |= collapse_trivial_assign_returns(body, globals, binding_types);
+                changed |=
+                    collapse_trivial_assign_returns(body, globals, binding_types, return_type);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= collapse_trivial_assign_returns(then_body, globals, binding_types);
-                changed |= collapse_trivial_assign_returns(else_body, globals, binding_types);
+                changed |=
+                    collapse_trivial_assign_returns(then_body, globals, binding_types, return_type);
+                changed |=
+                    collapse_trivial_assign_returns(else_body, globals, binding_types, return_type);
             }
             HirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init_stmt) = init {
                     if let HirStmt::Block(b) = init_stmt.as_mut() {
-                        changed |= collapse_trivial_assign_returns(b, globals, binding_types);
+                        changed |=
+                            collapse_trivial_assign_returns(b, globals, binding_types, return_type);
                     }
                 }
                 if let Some(upd) = update {
                     if let HirStmt::Block(b) = upd.as_mut() {
-                        changed |= collapse_trivial_assign_returns(b, globals, binding_types);
+                        changed |=
+                            collapse_trivial_assign_returns(b, globals, binding_types, return_type);
                     }
                 }
-                changed |= collapse_trivial_assign_returns(body, globals, binding_types);
+                changed |=
+                    collapse_trivial_assign_returns(body, globals, binding_types, return_type);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |=
-                        collapse_trivial_assign_returns(&mut case.body, globals, binding_types);
+                    changed |= collapse_trivial_assign_returns(
+                        &mut case.body,
+                        globals,
+                        binding_types,
+                        return_type,
+                    );
                 }
-                changed |= collapse_trivial_assign_returns(default, globals, binding_types);
+                changed |=
+                    collapse_trivial_assign_returns(default, globals, binding_types, return_type);
             }
             _ => {}
         }
