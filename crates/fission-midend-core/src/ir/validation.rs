@@ -536,7 +536,8 @@ pub fn scalar_ssa_shape_error_to_violation(
             IrInvariant::PhiEdgeCoverage,
             ValidationSite::Block { block: *block },
         ),
-        ScalarSsaShapeError::MalformedDynamicGuard { site } => (
+        ScalarSsaShapeError::MalformedDynamicGuard { site }
+        | ScalarSsaShapeError::MalformedCallEffect { site } => (
             IrInvariant::EffectRepresentation,
             ValidationSite::SsaOp(*site),
         ),

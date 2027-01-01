@@ -7,10 +7,16 @@ them can see the NIR builder (`PreviewBuilder`), normalize or the printer.
 
 ## What it owns
 
-- `scalar_ssa`: SSA construction (`build_scalar_ssa_with_dominators`, with its
-  own single-root dominance), memory SSA over promoted stack and RAM cells,
-  high variables and out-of-SSA copies, and the validator
-  (`validate_scalar_ssa_with_context`).
+- `scalar_ssa`: SSA construction (`build_scalar_ssa_with_dominators`, plus opt-in
+  `build_scalar_ssa_with_call_effects` / `build_scalar_ssa_with_config` with
+  `SsaBuildConfig` for explicit call effects and multi-entry roots), memory SSA
+  over promoted stack and RAM cells, high variables and out-of-SSA copies, and
+  validators (`validate_scalar_ssa_with_context`,
+  `validate_scalar_ssa_with_call_effects`, `validate_scalar_ssa_with_config`,
+  `validate_scalar_ssa_report_with_config`).
+- `call_effects`: ISA-agnostic per-call-site ABI and supervisor-call effect
+  derivation (`derive_call_site_specs`, `is_storage_preserved_at_call`) over
+  `fission-cspec` and `fission-pcode-ir`.
 - `dynamic_guards`: bounded pointer provenance and memory-effect guards that
   memory SSA consumes, and direct call-target resolution for lifted calls
   (`resolve_lifted_direct_call_target`).
