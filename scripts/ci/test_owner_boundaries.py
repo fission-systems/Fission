@@ -18,6 +18,7 @@ SCRIPT = REPO / "scripts/check/owner_boundaries.sh"
 DIRS = [
     "crates/fission-pcode/src/render",
     "crates/fission-pcode/src/midend/builder",
+    "crates/fission-pcode/src/midend/builder_v2",
     "crates/fission-pcode/src/midend/structuring",
     "crates/fission-midend-normalize/src",
     "crates/fission-midend-structuring/src",
@@ -75,6 +76,10 @@ class OwnerBoundaryScan(unittest.TestCase):
             ("crates/fission-midend-normalize/src", "fn f() { apply_hir_presentation(); }\n"),
             ("crates/fission-midend-structuring/src", "fn f() { apply_hir_presentation(); }\n"),
             ("crates/fission-pcode/src/midend/builder", "fn f() { apply_hir_presentation(); }\n"),
+            ("crates/fission-pcode/src/midend/builder_v2", "type X = PreviewBuilder;\n"),
+            ("crates/fission-pcode/src/midend/builder_v2", "use fission_midend_structuring::x;\n"),
+            ("crates/fission-pcode/src/midend/builder_v2", "fn f() { let _ = REGISTER_ORIGINS; }\n"),
+            ("crates/fission-pcode/src/midend/builder_v2", "fn f() { apply_hir_presentation(); }\n"),
             ("crates/fission-midend-normalize/src", "use fission_presentation::x;\n"),
             ("crates/fission-presentation/src", "use fission_midend_normalize::x;\n"),
             ("crates/fission-presentation/src", "use fission_pcode::render::y;\n"),
