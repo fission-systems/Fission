@@ -201,7 +201,13 @@ fn apply_hir_presentation_passes(
         // Shared `goto L; ... L: return e` → direct returns (enables if-else recovery).
         changed |= goto_recovery::expand_goto_shared_returns(&mut func.body);
         changed |= goto_recovery::expand_loop_exit_goto_to_known_branch(&mut func.body, globals);
-        changed |= collapse_trivial_assign_returns(&mut func.body, globals);
+        let binding_types = build_binding_types(&func.params, &func.locals);
+        changed |= collapse_trivial_assign_returns(
+            &mut func.body,
+            globals,
+            &binding_types,
+            Some(&func.return_type),
+        );
         // `if (c1) { if (c2) { goto L; } }` → `if (c1 && c2) { goto L; }`
         // so goto-based if/else recovery folds FCS guard nests into `if (!c1 || !c2)`.
         changed |= goto_recovery::collapse_nested_if_goto(&mut func.body);
