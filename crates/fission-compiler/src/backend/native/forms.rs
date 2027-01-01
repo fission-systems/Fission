@@ -58,17 +58,7 @@ fn every_form(mut asm: impl Assembler) -> Vec<u32> {
         }
         asm.extend_for_abi(Arg(2), bits);
     }
-    let operations = [
-        Alu::Add,
-        Alu::Sub,
-        Alu::And,
-        Alu::Or,
-        Alu::Xor,
-        Alu::Shl,
-        Alu::Shr,
-        Alu::Sar,
-    ];
-    for operation in operations {
+    for operation in Alu::ALL {
         asm.alu(operation, T0, T1, T2);
         asm.alu(operation, Arg(0), Arg(1), Arg(0));
     }

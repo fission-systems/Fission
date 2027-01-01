@@ -50,6 +50,10 @@ fn register(number: u32) -> Operand {
     Operand::Register(NAMES[number as usize].to_string())
 }
 
+pub(super) fn alu_operand(reg: Reg) -> Operand {
+    register(number(reg))
+}
+
 fn immediate(value: i64) -> Operand {
     Operand::Immediate(value)
 }
@@ -363,17 +367,7 @@ impl Assembler for Riscv64 {
     }
 
     fn alu(&mut self, op: Alu, rd: Reg, lhs: Reg, rhs: Reg) {
-        let form = match op {
-            Alu::Add => Rv64::Add,
-            Alu::Sub => Rv64::Sub,
-            Alu::Shl => Rv64::Sll,
-            Alu::Xor => Rv64::Xor,
-            Alu::Shr => Rv64::Srl,
-            Alu::Sar => Rv64::Sra,
-            Alu::Or => Rv64::Or,
-            Alu::And => Rv64::And,
-        };
-        self.registers(form, number(rd), number(lhs), number(rhs));
+        self.emit(Rv64::alu(op), &[rd, lhs, rhs].map(alu_operand));
     }
 
     fn multiply(&mut self, rd: Reg, lhs: Reg, rhs: Reg) {

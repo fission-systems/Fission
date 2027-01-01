@@ -12,6 +12,7 @@ mod elf;
 mod forms;
 mod lower;
 mod riscv64;
+mod selection;
 mod tables;
 mod target;
 #[cfg(test)]

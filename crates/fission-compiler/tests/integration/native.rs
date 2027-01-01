@@ -196,21 +196,34 @@ uint32_t udivide(uint32_t a, uint32_t b) { return a / b; }
     }
 }
 
-/// Rust's integer arithmetic is the oracle for multiplication and division at
-/// the operands where software routines go wrong.
+/// An oracle independent of the SLEIGH lifter used to choose the ALU forms.
+/// Include the shift-count boundary, wraparound and both signs.
 #[test]
-fn native_multiply_and_divide_match_rust_at_boundary_operands() {
-    let source = "uint64_t mul(uint64_t a, uint64_t b) { return a * b; }\n\
-                  uint64_t udiv(uint64_t a, uint64_t b) { return a / b; }\n\
-                  uint64_t urem(uint64_t a, uint64_t b) { return a % b; }\n\
-                  int64_t sdiv(int64_t a, int64_t b) { return a / b; }\n\
-                  int64_t srem(int64_t a, int64_t b) { return a % b; }\n";
-    const OPERANDS: [u64; 15] = [
+fn native_integer_operations_match_rust_at_boundary_operands() {
+    let source = r#"
+uint64_t add(uint64_t a, uint64_t b) { return a + b; }
+uint64_t sub(uint64_t a, uint64_t b) { return a - b; }
+uint64_t band(uint64_t a, uint64_t b) { return a & b; }
+uint64_t bor(uint64_t a, uint64_t b) { return a | b; }
+uint64_t bxor(uint64_t a, uint64_t b) { return a ^ b; }
+uint64_t shl(uint64_t a, uint64_t b) { return a << (b & 63); }
+uint64_t shr(uint64_t a, uint64_t b) { return a >> (b & 63); }
+int64_t sar(int64_t a, uint64_t b) { return a >> (b & 63); }
+uint64_t mul(uint64_t a, uint64_t b) { return a * b; }
+uint64_t udiv(uint64_t a, uint64_t b) { return a / b; }
+uint64_t urem(uint64_t a, uint64_t b) { return a % b; }
+int64_t sdiv(int64_t a, int64_t b) { return a / b; }
+int64_t srem(int64_t a, int64_t b) { return a % b; }
+"#;
+    const OPERANDS: [u64; 18] = [
         0,
         1,
         2,
         3,
         7,
+        63,
+        64,
+        65,
         0x7FFF_FFFF,
         0x8000_0000,
         0xFFFF_FFFF,
@@ -232,6 +245,14 @@ fn native_multiply_and_divide_match_rust_at_boundary_operands() {
         };
         for a in OPERANDS {
             for b in OPERANDS {
+                check("add", a, b, a.wrapping_add(b));
+                check("sub", a, b, a.wrapping_sub(b));
+                check("band", a, b, a & b);
+                check("bor", a, b, a | b);
+                check("bxor", a, b, a ^ b);
+                check("shl", a, b, a.wrapping_shl(b as u32));
+                check("shr", a, b, a.wrapping_shr(b as u32));
+                check("sar", a, b, (a as i64).wrapping_shr(b as u32) as u64);
                 check("mul", a, b, a.wrapping_mul(b));
                 if b == 0 {
                     continue;
