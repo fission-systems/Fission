@@ -165,6 +165,7 @@ fn convert_blocks(func: &FlatPreHirFunction) -> Result<ConvertedGraph, FlatFcsDe
     let mut host_terms: Vec<Option<HostTerm>> = Vec::with_capacity(n);
     let mut cases: Vec<Option<CaseTable>> = Vec::with_capacity(n);
     let mut empty = Vec::with_capacity(n);
+    let mut can_leave = Vec::with_capacity(n);
     let mut computes_only = Vec::with_capacity(n);
 
     for block in &func.blocks {
@@ -252,7 +253,13 @@ fn convert_blocks(func: &FlatPreHirFunction) -> Result<ConvertedGraph, FlatFcsDe
             }
         };
 
-        empty.push(stmts.is_empty());
+        let is_empty = stmts.is_empty();
+        empty.push(is_empty);
+        can_leave.push(
+            cfg_term == Term::Ret
+                && is_empty
+                && super::view::is_pure_return_term(host_term.as_ref()),
+        );
         bodies.push(stmts);
         cfg_terms.push(cfg_term);
         host_terms.push(host_term);
@@ -267,6 +274,7 @@ fn convert_blocks(func: &FlatPreHirFunction) -> Result<ConvertedGraph, FlatFcsDe
             terms: host_terms,
             cases,
             empty,
+            can_leave,
         },
         computes_only,
     ))

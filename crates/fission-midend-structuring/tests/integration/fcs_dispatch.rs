@@ -269,6 +269,18 @@ impl Run {
                 rhs,
                 ..
             } => self.eval(lhs).wrapping_add(self.eval(rhs)),
+            PreHirExpr::Binary {
+                op: Op::LogicalAnd,
+                lhs,
+                rhs,
+                ..
+            } => u32::from(self.eval(lhs) != 0 && self.eval(rhs) != 0),
+            PreHirExpr::Binary {
+                op: Op::LogicalOr,
+                lhs,
+                rhs,
+                ..
+            } => u32::from(self.eval(lhs) != 0 || self.eval(rhs) != 0),
             PreHirExpr::Binary { op, lhs, rhs, .. } => {
                 u32::from(compare(*op, self.eval(lhs), self.eval(rhs)))
             }
@@ -743,6 +755,7 @@ fn fixture() -> Fixture {
             ],
             cases: vec![None; 6],
             empty: vec![true, false, true, false, false, false],
+            can_leave: vec![false; 6],
         },
         own: EdgeReturns::new(),
         widths: declared(&[("x", 32)]),
@@ -936,6 +949,7 @@ fn numbered(terms: Vec<Term>) -> Fixture {
             terms: (0..n).map(term).collect(),
             cases: vec![None; n],
             empty: (0..n).map(is_test).collect(),
+            can_leave: vec![false; n],
         },
         cfg: Cfg::whole(terms, vec![0]).unwrap(),
         own: EdgeReturns::new(),
@@ -954,6 +968,7 @@ fn view_of(from: &Fixture, blocks: &[usize], terms: Vec<Term>) -> View {
             terms: blocks.iter().map(|&b| of.terms[b].clone()).collect(),
             cases: vec![None; blocks.len()],
             empty: blocks.iter().map(|&b| of.empty[b]).collect(),
+            can_leave: blocks.iter().map(|&b| of.can_leave[b]).collect(),
         },
     }
 }
@@ -1606,6 +1621,7 @@ fn a_view_that_misstates_an_open_table_is_rejected() {
         terms: vec![Some(open), Some(ret.clone()), Some(ret)],
         cases: vec![None; 3],
         empty: vec![true; 3],
+        can_leave: vec![false, true, true],
     };
     let (own, widths) = (EdgeReturns::new(), Widths::default());
     let from = Original {

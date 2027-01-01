@@ -14,7 +14,7 @@ use fission_midend_core::ir::{
     ProofFailureFamily, SelectorNormalization, StmtOrigin, UnsupportedControlEvidence,
     UnsupportedControlFamily,
 };
-use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp};
 use fission_midend_structuring::fcs::census::decline_reasons;
 use fission_midend_structuring::fcs::cfg::Decline;
 use fission_midend_structuring::fcs::check_view::check_view;
@@ -124,6 +124,18 @@ fn eval(e: &PreHirExpr, vals: &mut HashMap<String, bool>) -> bool {
             expr,
             ..
         } => !eval(expr, vals),
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs,
+            rhs,
+            ..
+        } => eval(lhs, vals) && eval(rhs, vals),
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalOr,
+            lhs,
+            rhs,
+            ..
+        } => eval(lhs, vals) || eval(rhs, vals),
         other => panic!("unexpected condition {other:?}"),
     }
 }
@@ -988,6 +1000,7 @@ fn joined_return() -> (Cfg, HostTables) {
         terms: vec![test(0), test(1), None, None, Some(returning("r"))],
         cases: vec![None; 5],
         empty: vec![false; 5],
+        can_leave: vec![false; 5],
     };
     (Cfg::new(terms).unwrap(), tables)
 }
@@ -1087,6 +1100,7 @@ fn view_of(terms: &[Term], own: &EdgeReturns, change: fn(&mut View)) -> (View, R
         terms: (0..n).map(leaf).collect(),
         cases: vec![None; n],
         empty: vec![false; n],
+        can_leave: vec![false; n],
     };
     let from = Original {
         cfg: &Cfg::new(terms.to_vec()).unwrap(),
@@ -1438,4 +1452,383 @@ fn an_incomplete_table_that_cannot_be_stated_is_declined() {
             other => panic!("expected a decline, got {other:?}"),
         }
     }
+}
+
+// ---- NB-07: short-circuit folding and check_view ---------------------------
+
+fn logical(op: PreHirBinaryOp, lhs: PreHirExpr, rhs: PreHirExpr) -> PreHirExpr {
+    PreHirExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: fission_midend_core::ir::NirType::Bool,
+    }
+}
+
+fn not(expr: PreHirExpr) -> PreHirExpr {
+    PreHirExpr::Unary {
+        op: PreHirUnaryOp::Not,
+        expr: Box::new(expr),
+        ty: fission_midend_core::ir::NirType::Bool,
+    }
+}
+
+fn cond_tables(
+    terms: &[Term],
+    conds: &[(usize, PreHirExpr)],
+    empty_blocks: &[usize],
+) -> HostTables {
+    let n = terms.len();
+    let mut bodies: Vec<Vec<PreHirStmt>> =
+        (0..n).map(|b| vec![assign_const("b", b as i64)]).collect();
+    for &b in empty_blocks {
+        bodies[b].clear();
+    }
+    let mut host_terms = vec![None; n];
+    for (b, t) in terms.iter().enumerate() {
+        if *t == Term::Ret {
+            host_terms[b] = Some(returning("r"));
+        }
+    }
+    for &(b, ref expr) in conds {
+        host_terms[b] = Some(HostTerm::Cond(expr.clone(), StmtOrigin::NONE));
+    }
+    let empty: Vec<bool> = bodies.iter().map(Vec::is_empty).collect();
+    let can_leave: Vec<bool> = (0..n).map(|b| terms[b] == Term::Ret && empty[b]).collect();
+    Tables {
+        bodies,
+        terms: host_terms,
+        cases: vec![None; n],
+        empty,
+        can_leave,
+    }
+}
+
+#[test]
+fn short_circuit_folds_all_four_polarities_and_double_negation() {
+    let cases = [
+        (
+            "a && b",
+            vec![Term::Cond(1, 3), Term::Cond(2, 3), Term::Ret, Term::Ret],
+            cond_var(1),
+            logical(PreHirBinaryOp::LogicalAnd, cond_var(0), cond_var(1)),
+            (2usize, 3usize),
+        ),
+        (
+            "a && !b",
+            vec![Term::Cond(1, 3), Term::Cond(3, 2), Term::Ret, Term::Ret],
+            cond_var(1),
+            logical(PreHirBinaryOp::LogicalAnd, cond_var(0), not(cond_var(1))),
+            (2, 3),
+        ),
+        (
+            "a && !(!b)",
+            vec![Term::Cond(1, 3), Term::Cond(3, 2), Term::Ret, Term::Ret],
+            not(cond_var(1)),
+            logical(PreHirBinaryOp::LogicalAnd, cond_var(0), cond_var(1)),
+            (2, 3),
+        ),
+        (
+            "a || b",
+            vec![Term::Cond(2, 1), Term::Cond(2, 3), Term::Ret, Term::Ret],
+            cond_var(1),
+            logical(PreHirBinaryOp::LogicalOr, cond_var(0), cond_var(1)),
+            (2, 3),
+        ),
+        (
+            "a || !b",
+            vec![Term::Cond(2, 1), Term::Cond(3, 2), Term::Ret, Term::Ret],
+            cond_var(1),
+            logical(PreHirBinaryOp::LogicalOr, cond_var(0), not(cond_var(1))),
+            (2, 3),
+        ),
+    ];
+    let own = EdgeReturns::new();
+    let widths = Default::default();
+    for (name, terms, b_cond, want_expr, (want_t, want_f)) in cases {
+        let cfg = Cfg::new(terms.clone()).unwrap();
+        let tables = cond_tables(&terms, &[(0, cond_var(0)), (1, b_cond)], &[1, 2, 3]);
+        let computes_only = vec![false; terms.len()];
+        let from = Original {
+            cfg: &cfg,
+            tables: &tables,
+            own: &own,
+            computes_only: &computes_only,
+            widths: &widths,
+        };
+        let view = rewrite(from).expect("rewrite");
+        assert_eq!(check_view(from, &view), Ok(()), "{name}");
+        assert_eq!(view.blocks, [0, 2, 3], "{name}");
+        assert_eq!(
+            view.tables.terms[0],
+            Some(HostTerm::Cond(want_expr, StmtOrigin::NONE)),
+            "{name}"
+        );
+        let Term::Cond(vt, vf) = view.cfg.term(0) else {
+            panic!("{name}: expected Cond");
+        };
+        assert_eq!(
+            (view.blocks[vt], view.blocks[vf]),
+            (want_t, want_f),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn short_circuit_chains_and_shared_own_returns() {
+    // (a || b) && c with empty b and c.
+    let terms = vec![
+        Term::Cond(2, 1),
+        Term::Cond(2, 4),
+        Term::Cond(3, 4),
+        Term::Ret,
+        Term::Ret,
+    ];
+    let cfg = Cfg::new(terms.clone()).unwrap();
+    let tables = cond_tables(
+        &terms,
+        &[(0, cond_var(0)), (1, cond_var(1)), (2, cond_var(2))],
+        &[1, 2, 3, 4],
+    );
+    let own = EdgeReturns::new();
+    let widths = Default::default();
+    let from = Original {
+        cfg: &cfg,
+        tables: &tables,
+        own: &own,
+        computes_only: &[false; 5],
+        widths: &widths,
+    };
+    let view = rewrite(from).expect("rewrite");
+    assert_eq!(check_view(from, &view), Ok(()));
+    assert_eq!(view.blocks, [0, 3, 4]);
+    let want = logical(
+        PreHirBinaryOp::LogicalAnd,
+        logical(PreHirBinaryOp::LogicalOr, cond_var(0), cond_var(1)),
+        cond_var(2),
+    );
+    assert_eq!(
+        view.tables.terms[0],
+        Some(HostTerm::Cond(want, StmtOrigin::NONE))
+    );
+
+    // if (a || b) return v; with shared pure own return on (0, 2) and (1, 2).
+    let own_terms = vec![Term::Cond(2, 1), Term::Cond(2, 3), Term::Ret, Term::Ret];
+    let own_cfg = Cfg::new(own_terms.clone()).unwrap();
+    let own_tables = cond_tables(&own_terms, &[(0, cond_var(0)), (1, cond_var(1))], &[1, 3]);
+    let shared_own = EdgeReturns::from([((0, 2), returning("v")), ((1, 2), returning("v"))]);
+    let own_from = Original {
+        cfg: &own_cfg,
+        tables: &own_tables,
+        own: &shared_own,
+        computes_only: &[false; 4],
+        widths: &widths,
+    };
+    let own_view = rewrite(own_from).expect("rewrite own");
+    assert_eq!(check_view(own_from, &own_view), Ok(()));
+    assert_eq!(own_view.blocks, [0, 3]);
+    assert_eq!(
+        own_view.tables.terms[0],
+        Some(HostTerm::Cond(
+            logical(PreHirBinaryOp::LogicalOr, cond_var(0), cond_var(1)),
+            StmtOrigin::NONE,
+        ))
+    );
+    let Term::Cond(vt, vf) = own_view.cfg.term(0) else {
+        panic!("expected Cond");
+    };
+    assert_eq!(own_view.tables.terms[vt], Some(returning("v")));
+    assert_eq!(own_view.blocks[vf], 3);
+}
+
+#[test]
+fn short_circuit_respects_non_empty_and_multi_pred_and_call_guards() {
+    let terms = vec![Term::Cond(1, 3), Term::Cond(2, 3), Term::Ret, Term::Ret];
+    let cfg = Cfg::new(terms.clone()).unwrap();
+    let non_empty = cond_tables(&terms, &[(0, cond_var(0)), (1, cond_var(1))], &[2, 3]);
+    let own = EdgeReturns::new();
+    let widths = Default::default();
+    let from = Original {
+        cfg: &cfg,
+        tables: &non_empty,
+        own: &own,
+        computes_only: &[false; 4],
+        widths: &widths,
+    };
+    let view = rewrite(from).unwrap();
+    assert_eq!(check_view(from, &view), Ok(()));
+    assert_eq!(view.blocks, [0, 1, 2, 3]);
+
+    // Multi-pred block 2 cannot be absorbed when block 1 is non-empty so preds[2] stays {0, 1}.
+    let mp_terms = vec![
+        Term::Cond(1, 2),
+        Term::Cond(2, 4),
+        Term::Cond(3, 4),
+        Term::Ret,
+        Term::Ret,
+    ];
+    let mp_cfg = Cfg::new(mp_terms.clone()).unwrap();
+    let mp_tables = cond_tables(
+        &mp_terms,
+        &[(0, cond_var(0)), (1, cond_var(1)), (2, cond_var(2))],
+        &[2, 3, 4],
+    );
+    let mp_from = Original {
+        cfg: &mp_cfg,
+        tables: &mp_tables,
+        own: &own,
+        computes_only: &[false; 5],
+        widths: &widths,
+    };
+    let mp_view = rewrite(mp_from).unwrap();
+    assert_eq!(check_view(mp_from, &mp_view), Ok(()));
+    assert!(mp_view.blocks.contains(&2));
+
+    // When block 1 IS empty, 0 folds 1 first (c0 && !c1) leaving preds[2] = {0}, then folds 2.
+    let cascade_tables = cond_tables(
+        &mp_terms,
+        &[(0, cond_var(0)), (1, cond_var(1)), (2, cond_var(2))],
+        &[1, 2, 3, 4],
+    );
+    let cascade_from = Original {
+        cfg: &mp_cfg,
+        tables: &cascade_tables,
+        own: &own,
+        computes_only: &[false; 5],
+        widths: &widths,
+    };
+    let cascade_view = rewrite(cascade_from).unwrap();
+    assert_eq!(check_view(cascade_from, &cascade_view), Ok(()));
+    assert_eq!(cascade_view.blocks, [0, 3, 4]);
+    assert_eq!(
+        cascade_view.tables.terms[0],
+        Some(HostTerm::Cond(
+            logical(
+                PreHirBinaryOp::LogicalOr,
+                logical(PreHirBinaryOp::LogicalAnd, cond_var(0), not(cond_var(1))),
+                not(cond_var(2)),
+            ),
+            StmtOrigin::NONE,
+        ))
+    );
+
+    // Shared own returns with a side-effecting call must NOT be merged.
+    let call_ret = HostTerm::Ret(
+        Some(PreHirExpr::Call {
+            origin: None,
+            target: "f".into(),
+            args: vec![],
+            ty: fission_midend_core::ir::NirType::Unknown,
+        }),
+        StmtOrigin::NONE,
+    );
+    let call_terms = vec![Term::Cond(2, 1), Term::Cond(2, 3), Term::Ret, Term::Ret];
+    let call_cfg = Cfg::new(call_terms.clone()).unwrap();
+    let call_tables = cond_tables(&call_terms, &[(0, cond_var(0)), (1, cond_var(1))], &[1, 3]);
+    let call_own = EdgeReturns::from([((0, 2), call_ret.clone()), ((1, 2), call_ret)]);
+    let call_from = Original {
+        cfg: &call_cfg,
+        tables: &call_tables,
+        own: &call_own,
+        computes_only: &[false; 4],
+        widths: &widths,
+    };
+    let call_view = rewrite(call_from).unwrap();
+    assert_eq!(check_view(call_from, &call_view), Ok(()));
+    assert_eq!(call_view.blocks, [0, 1, 3]);
+}
+
+#[test]
+fn check_view_rejects_bad_short_circuits_and_bad_can_leave() {
+    let terms = vec![Term::Cond(1, 3), Term::Cond(2, 3), Term::Ret, Term::Ret];
+    let cfg = Cfg::new(terms.clone()).unwrap();
+    let tables = cond_tables(&terms, &[(0, cond_var(0)), (1, cond_var(1))], &[1, 2, 3]);
+    let own = EdgeReturns::new();
+    let widths = Default::default();
+    let from = Original {
+        cfg: &cfg,
+        tables: &tables,
+        own: &own,
+        computes_only: &[false; 4],
+        widths: &widths,
+    };
+    let good = rewrite(from).unwrap();
+    assert_eq!(check_view(from, &good), Ok(()));
+
+    // Swapped test order: c1 && c0.
+    let mut swapped = good.clone();
+    swapped.tables.terms[0] = Some(HostTerm::Cond(
+        logical(PreHirBinaryOp::LogicalAnd, cond_var(1), cond_var(0)),
+        StmtOrigin::NONE,
+    ));
+    assert_eq!(check_view(from, &swapped).unwrap_err().clause, Clause::Eval);
+
+    // Wrong operator: c0 || c1.
+    let mut wrong_op = good.clone();
+    wrong_op.tables.terms[0] = Some(HostTerm::Cond(
+        logical(PreHirBinaryOp::LogicalOr, cond_var(0), cond_var(1)),
+        StmtOrigin::NONE,
+    ));
+    assert_eq!(
+        check_view(from, &wrong_op).unwrap_err().clause,
+        Clause::Eval
+    );
+
+    // Wrong polarity: c0 && !c1.
+    let mut wrong_pol = good.clone();
+    wrong_pol.tables.terms[0] = Some(HostTerm::Cond(
+        logical(PreHirBinaryOp::LogicalAnd, cond_var(0), not(cond_var(1))),
+        StmtOrigin::NONE,
+    ));
+    assert_eq!(
+        check_view(from, &wrong_pol).unwrap_err().clause,
+        Clause::Edge
+    );
+
+    // Duplicate block: c0 && c0.
+    let mut dup = good.clone();
+    dup.tables.terms[0] = Some(HostTerm::Cond(
+        logical(PreHirBinaryOp::LogicalAnd, cond_var(0), cond_var(0)),
+        StmtOrigin::NONE,
+    ));
+    assert_eq!(check_view(from, &dup).unwrap_err().clause, Clause::Eval);
+
+    // Wrong can_leave flag.
+    let mut bad_leave = good.clone();
+    bad_leave.tables.can_leave[1] = false;
+    assert_eq!(
+        check_view(from, &bad_leave).unwrap_err().clause,
+        Clause::Prov
+    );
+
+    // Absorbing a non-empty block is rejected.
+    let non_empty_tables = cond_tables(&terms, &[(0, cond_var(0)), (1, cond_var(1))], &[2, 3]);
+    let non_empty_from = Original {
+        cfg: &cfg,
+        tables: &non_empty_tables,
+        own: &own,
+        computes_only: &[false; 4],
+        widths: &widths,
+    };
+    assert_eq!(
+        check_view(non_empty_from, &good).unwrap_err().clause,
+        Clause::Own
+    );
+}
+
+#[test]
+fn leave_never_copies_call_bearing_return_or_tail_call() {
+    let call = PreHirExpr::Call {
+        origin: None,
+        target: "side_fx".into(),
+        args: vec![],
+        ty: fission_midend_core::ir::NirType::Unknown,
+    };
+    let terms = [T::Cond(1, 2), T::Br(3), T::Br(3), T::Ret];
+    let mut host = host_of(&terms);
+    host.stmts[3] = vec![];
+    host.replace_terminator(3, LoweredTerminator::Return(Some(call), StmtOrigin::NONE));
+    let body = structure_by_fcs(&mut host, &config()).unwrap().unwrap();
+    assert_eq!(format!("{body:?}").matches("\"side_fx\"").count(), 1);
 }

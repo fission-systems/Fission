@@ -33,6 +33,7 @@ use super::cfg::{Cfg, Term};
 use super::dispatch::{Dispatch, Original, Widths, computed, find};
 use super::emit::{CaseTable, Tables};
 use super::host::HostDecline;
+use super::short_circuit::{self, Dest, FoldedCond};
 use crate::collapse_driver::is_register_moves;
 use crate::guarded_tail_pure::for_each_expr_var_name;
 use crate::helpers::{block_label, recovered_switch_case_values};
@@ -111,6 +112,21 @@ impl Piece {
     }
 }
 
+/// Whether a terminator is a `Ret` whose value makes no side-effecting call.
+/// Tail jumps (`HostTerm::Leave`) are calls and are never copied by `Leave`.
+pub(super) fn is_pure_return_term(term: Option<&HostTerm>) -> bool {
+    matches!(
+        term,
+        Some(HostTerm::Ret(expr, _))
+            if expr.as_ref().is_none_or(|e| !expr_has_side_effecting_call(e))
+    )
+}
+
+/// Whether a node may be copied by `Exit::Leave` / `After::Leave`.
+pub(super) fn can_leave_node(body: &HostBody, term: Option<&HostTerm>) -> bool {
+    body.is_empty() && is_pure_return_term(term)
+}
+
 /// The nodes of a view while they are made.
 struct Rewrite<'a> {
     from: Original<'a>,
@@ -119,6 +135,7 @@ struct Rewrite<'a> {
     /// The node of each block that stays.
     at: Vec<Option<usize>>,
     dispatches: BTreeMap<usize, Dispatch<'a>>,
+    short_circuits: BTreeMap<usize, FoldedCond<'a>>,
     /// The `return`s of their own that arms lead to.
     leaves: Vec<HostTerm>,
 }
@@ -133,6 +150,13 @@ impl Rewrite<'_> {
         }
     }
 
+    fn arm_dest(&mut self, dest: Dest<'_>) -> Option<usize> {
+        match dest {
+            Dest::Block(to) => self.at[to],
+            Dest::Own(leaf) => Some(self.leaf(leaf.clone())),
+        }
+    }
+
     /// A further node, which is `leaf`.
     fn leaf(&mut self, leaf: HostTerm) -> usize {
         self.leaves.push(leaf);
@@ -140,10 +164,23 @@ impl Rewrite<'_> {
     }
 
     /// Block `b` with every edge that leaves by a `return` of its own stated in
-    /// place, and its way out if it dispatches.
+    /// place, and its way out if it dispatches or folds a short-circuit chain.
     fn piece(&mut self, b: usize) -> Option<Piece> {
         if let Some(dispatch) = self.dispatches.get(&b).cloned() {
             return self.dispatching(b, &dispatch);
+        }
+        if let Some((cond, origin, t, f)) = self
+            .short_circuits
+            .get(&b)
+            .map(|sc| (sc.cond.clone(), sc.origin, sc.t, sc.f))
+        {
+            let body = self.from.tables.bodies[b].clone();
+            let (t, f) = (self.arm_dest(t)?, self.arm_dest(f)?);
+            return Some(Piece::new(
+                body,
+                Term::Cond(t, f),
+                Some(HostTerm::Cond(cond, origin)),
+            ));
         }
         let from = self.from;
         let body = from.tables.bodies[b].clone();
@@ -217,8 +254,19 @@ impl Rewrite<'_> {
 /// (landing pads); those stay, and are the view's entries too.
 pub fn rewrite(from: Original) -> Result<View, HostDecline> {
     let Original { cfg, own, .. } = from;
-    let found = find(from, &capture_order(cfg, CaptureOrder::Topological));
-    let folded: BTreeSet<usize> = found.iter().flat_map(|(_, d)| d.folded.clone()).collect();
+    let order = capture_order(cfg, CaptureOrder::Topological);
+    let found = find(from, &order);
+    let dispatches: BTreeMap<usize, Dispatch<'_>> = found.into_iter().collect();
+    let short_circuits = short_circuit::find(from, &order, &dispatches);
+    let folded: BTreeSet<usize> = dispatches
+        .values()
+        .flat_map(|d| d.folded.iter().copied())
+        .chain(
+            short_circuits
+                .values()
+                .flat_map(|sc| sc.absorbed.iter().copied()),
+        )
+        .collect();
     let stays = |&b: &usize| !folded.contains(&b) && is_entered(cfg, own, b);
     let blocks: Vec<usize> = (0..cfg.n()).filter(stays).collect();
     let mut at = vec![None; cfg.n()];
@@ -229,7 +277,8 @@ pub fn rewrite(from: Original) -> Result<View, HostDecline> {
         from,
         named: blocks.len(),
         at,
-        dispatches: found.into_iter().collect(),
+        dispatches,
+        short_circuits,
         leaves: Vec::new(),
     };
     let mut pieces = Vec::with_capacity(blocks.len());
@@ -244,10 +293,15 @@ pub fn rewrite(from: Original) -> Result<View, HostDecline> {
         terms: Vec::with_capacity(pieces.len()),
         cases: Vec::with_capacity(pieces.len()),
         empty: Vec::with_capacity(pieces.len()),
+        can_leave: Vec::with_capacity(pieces.len()),
     };
     for piece in pieces {
+        let is_empty = piece.body.is_empty();
+        let leavable =
+            piece.term == Term::Ret && is_empty && is_pure_return_term(piece.leaf.as_ref());
         terms.push(piece.term);
-        tables.empty.push(piece.body.is_empty());
+        tables.empty.push(is_empty);
+        tables.can_leave.push(leavable);
         tables.bodies.push(piece.body);
         tables.terms.push(piece.leaf);
         tables.cases.push(piece.cases);
@@ -750,10 +804,14 @@ pub(super) fn capture<H: StructuringHost>(
         }
     }
     let bodies: Vec<HostBody> = bodies.into_iter().flatten().collect();
+    let can_leave = (0..n)
+        .map(|b| cfg.term(b) == Term::Ret && can_leave_node(&bodies[b], terms[b].as_ref()))
+        .collect();
     Ok(Capture {
         widths: declared_widths(host, cfg, &bodies, &terms),
         tables: Tables {
             empty: bodies.iter().map(Vec::is_empty).collect(),
+            can_leave,
             bodies,
             terms,
             cases,
@@ -951,6 +1009,7 @@ mod tests {
             let mut captured = Capture {
                 tables: Tables {
                     empty: bodies.iter().map(Vec::is_empty).collect(),
+                    can_leave: (0..4).map(|b| b == 3 && bodies[b].is_empty()).collect(),
                     bodies,
                     terms: vec![
                         None,

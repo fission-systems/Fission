@@ -37,6 +37,7 @@ fn tables_with(n: usize, body: impl Fn(usize) -> u32) -> Tables<u32, u32> {
         terms: (0..n).map(|b| Some(100 + b as u32)).collect(),
         cases: vec![None; n],
         empty: vec![false; n],
+        can_leave: vec![false; n],
     }
 }
 
@@ -869,7 +870,7 @@ fn toggle_exit(exit: &Exit, block: usize, slot: u32) -> Exit {
     match exit {
         Exit::Fallthrough(_) => Exit::Goto(e),
         Exit::Goto(_) => Exit::Fallthrough(e),
-        Exit::Break(_) | Exit::Continue(_) => panic!("no rule leaves a loop"),
+        Exit::Break(_) | Exit::Continue(_) | Exit::Leave(_) => panic!("no rule leaves a loop"),
     }
 }
 

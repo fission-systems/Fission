@@ -51,6 +51,9 @@ pub struct Tables<B, T> {
     /// Whether the body of each block prints nothing. Only then may a `while`
     /// ask the block's condition and leave the body out.
     pub empty: Vec<bool>,
+    /// Whether an edge to this block may be emitted as `Exit::Leave` /
+    /// `After::Leave` (empty body, `Term::Ret`, no side-effecting call).
+    pub can_leave: Vec<bool>,
 }
 
 /// The test of a loop. Its condition says to go on, unless it is `negated`.
@@ -244,6 +247,16 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             .ok_or(EmitError::MissingTerm(b))
     }
 
+    fn leave_target(&self, to: usize) -> Result<T, EmitError> {
+        if to >= self.cfg.n() {
+            return Err(EmitError::MissingBlock(to));
+        }
+        if self.cfg.term(to) != Term::Ret || !self.tables.empty[to] || !self.tables.can_leave[to] {
+            return Err(EmitError::BadBlock(to));
+        }
+        self.term_of(to)
+    }
+
     /// The statement an exit takes, if it takes one.
     fn exit(&self, exit: &Exit) -> Result<Option<Stmt<B, T>>, EmitError> {
         Ok(match exit {
@@ -254,6 +267,10 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             }
             Exit::Break(_) => Some(Stmt::Break),
             Exit::Continue(_) => Some(Stmt::Continue),
+            Exit::Leave(e) => {
+                let target = self.cfg.edge_target(*e).ok_or(EmitError::BadEdge(*e))?;
+                Some(Stmt::Return(self.leave_target(target)?))
+            }
         })
     }
 
@@ -295,6 +312,7 @@ impl<B: Clone, T: Clone> Emitter<'_, B, T> {
             After::Goto(to) => Some(Stmt::Goto(to)),
             After::Break => Some(Stmt::Break),
             After::Continue => Some(Stmt::Continue),
+            After::Leave(to) => Some(Stmt::Return(self.leave_target(to)?)),
         });
         Ok(())
     }

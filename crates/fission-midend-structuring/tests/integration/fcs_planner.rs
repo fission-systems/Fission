@@ -5,10 +5,10 @@
 use std::rc::Rc;
 use std::slice::from_ref;
 
-use fission_midend_structuring::fcs::cert::{After, Arm, Exit, LoopForm, Region};
+use fission_midend_structuring::fcs::cert::{After, Arm, Edge, Exit, LoopForm, Region};
 use fission_midend_structuring::fcs::cfg::{Cfg, Decline, Term};
 use fission_midend_structuring::fcs::chart::{self, Config, Outcome};
-use fission_midend_structuring::fcs::check::check;
+use fission_midend_structuring::fcs::check::{Clause, check};
 use fission_midend_structuring::fcs::emit::{Stmt, materialize};
 use fission_midend_structuring::fcs::oracle::oracle;
 use fission_midend_structuring::fcs::planner::{MAX_DEPTH, Nodes, plan, plan_entries, plan_within};
@@ -17,7 +17,7 @@ use fission_midend_structuring::fcs::rules::Scope;
 use crate::fcs::{Rng, random_cfg_with};
 use crate::fcs_large::on_a_small_stack;
 use crate::fcs_loops::random_graph as random_graph_with_cycles;
-use crate::fcs_run::{St, follows, shape, tables_with_empty};
+use crate::fcs_run::{St, follows, shape, tables_with_empty, tables_with_leave};
 
 /// The plan and its statements, which are the graph's by the checker and by
 /// `runs` runs.
@@ -42,6 +42,7 @@ fn accepted(
     let nodes = Nodes {
         named,
         empty: &tables.empty,
+        can_leave: &tables.can_leave,
     };
     let region = plan(cfg, nodes).expect("planned");
     let stmts = materialize(cfg, from_ref(&region), &tables).expect("materialized");
@@ -937,6 +938,7 @@ fn several_entries_are_declined() {
     let nodes = Nodes {
         named: 2,
         empty: &[false; 2],
+        can_leave: &[false; 2],
     };
     assert_eq!(plan(&cfg, nodes), Err(Decline::BadEntry));
 }
@@ -1149,6 +1151,7 @@ fn planned_from_every_entry(cfg: &Cfg, runs: u64) -> Vec<St> {
     let nodes = Nodes {
         named: cfg.n(),
         empty: &tables.empty,
+        can_leave: &tables.can_leave,
     };
     let regions = plan_entries(cfg, nodes);
     assert_eq!(regions.len(), cfg.entries().len());
@@ -1208,4 +1211,159 @@ fn a_graph_with_several_entries_is_planned_and_is_the_graph() {
         met += usize::from(shape(&stmts).contains("goto"));
     }
     assert!(met > 1_000 && cyclic > 1_000, "{met} {cyclic}");
+}
+
+// ---- NB-07: Leave (empty pure shared returns) ------------------------------
+
+fn planned_with_leave(
+    cfg: &Cfg,
+    empty: &[usize],
+    can_leave: &[usize],
+    runs: u64,
+) -> (Rc<Region>, Vec<St>) {
+    let tables = tables_with_leave(cfg, empty, can_leave);
+    let nodes = Nodes {
+        named: cfg.n(),
+        empty: &tables.empty,
+        can_leave: &tables.can_leave,
+    };
+    let region = plan_entries(cfg, nodes);
+    assert_eq!(region.len(), cfg.entries().len());
+    let stmts = materialize(cfg, &region, &tables).expect("materialized");
+    check(cfg, &tables, &region, &stmts).unwrap_or_else(|e| {
+        panic!("{e:?} in {} for {cfg:?}", shape(&stmts));
+    });
+    assert!(follows(cfg, &stmts, runs), "{} for {cfg:?}", shape(&stmts));
+    (Rc::clone(&region[0]), stmts)
+}
+
+#[test]
+fn leave_eliminates_goto_in_two_joins_and_omits_unentered_return() {
+    // Design §6 Example 1 with F empty and pure: D->F uses Leave, E falls into F.
+    let terms = vec![Cond(1, 2), Cond(3, 4), Br(4), Br(5), Br(5), Ret];
+    let cfg = Cfg::new(terms).unwrap();
+    let (_, without) = planned_with(&cfg, cfg.n(), &[5], 64);
+    assert!(shape(&without).contains("goto 5"));
+    let (_, with_leave) = planned_with_leave(&cfg, &[5], &[5], 64);
+    let text = shape(&with_leave);
+    assert!(!text.contains("goto"), "{text}");
+    assert_eq!(text.matches("return").count(), 2, "{text}");
+
+    // 3-branch shared return where no branch falls into block 4: block 4 is omitted completely.
+    let terms = vec![Cond(1, 2), Br(4), Cond(3, 4), Br(4), Ret];
+    let cfg = Cfg::new(terms).unwrap();
+    let (_, stmts) = planned_with_leave(&cfg, &[4], &[4], 64);
+    let text = shape(&stmts);
+    assert!(!text.contains("goto"), "{text}");
+    assert!(!text.contains("L4:"), "{text}");
+    assert!(text.matches("return").count() >= 1, "{text}");
+}
+
+#[test]
+fn leave_works_after_loop_and_checker_rejects_bad_leaves() {
+    // Loop whose follow is an empty pure return block behind another join.
+    let terms = vec![Br(1), Cond(2, 4), Cond(3, 1), Ret, Ret];
+    let cfg = Cfg::whole(terms, vec![0]).unwrap();
+    let (_, stmts) = planned_with_leave(&cfg, &[1, 3, 4], &[3, 4], 64);
+    let text = shape(&stmts);
+    assert!(!text.contains("goto"), "{text}");
+
+    // Negative checker tests for Exit::Leave.
+    let cfg = Cfg::new(vec![Cond(1, 2), Br(3), Br(3), Ret]).unwrap();
+    let edge_1_3 = Edge { src: 1, slot: 0 };
+    let cert = Rc::new(Region::Sequence(vec![
+        Rc::new(Region::Conditional {
+            block: 0,
+            t: Arm::Nested(Rc::new(Region::Basic {
+                block: 1,
+                exit: Exit::Leave(edge_1_3),
+            })),
+            f: Arm::Transfer(Exit::Fallthrough(Edge { src: 0, slot: 1 })),
+        }),
+        Rc::new(Region::Basic {
+            block: 2,
+            exit: Exit::Fallthrough(Edge { src: 2, slot: 0 }),
+        }),
+        Rc::new(Region::Return(3)),
+    ]));
+    let good_tables = tables_with_leave(&cfg, &[3], &[3]);
+    let stmts = materialize(&cfg, from_ref(&cert), &good_tables).expect("materialized");
+    assert_eq!(check(&cfg, &good_tables, from_ref(&cert), &stmts), Ok(()));
+
+    // Wrong return value in emitted Leave statement.
+    let mut wrong_val = stmts.clone();
+    if let Stmt::If { then_, .. } = &mut wrong_val[1] {
+        then_[1] = Stmt::Return(999);
+    } else {
+        panic!("expected If");
+    }
+    assert_eq!(
+        check(&cfg, &good_tables, from_ref(&cert), &wrong_val)
+            .unwrap_err()
+            .clause,
+        Clause::Own
+    );
+
+    // Non-empty target rejected.
+    let non_empty = tables_with_leave(&cfg, &[], &[]);
+    assert_eq!(
+        check(&cfg, &non_empty, from_ref(&cert), &stmts)
+            .unwrap_err()
+            .clause,
+        Clause::Own
+    );
+
+    // can_leave == false target rejected even when empty.
+    let no_leave = tables_with_leave(&cfg, &[3], &[]);
+    assert_eq!(
+        check(&cfg, &no_leave, from_ref(&cert), &stmts)
+            .unwrap_err()
+            .clause,
+        Clause::Own
+    );
+
+    // Omitting a non-leaveable Ret block is rejected.
+    let omit_cert = Rc::new(Region::Conditional {
+        block: 0,
+        t: Arm::Nested(Rc::new(Region::Basic {
+            block: 1,
+            exit: Exit::Leave(edge_1_3),
+        })),
+        f: Arm::Nested(Rc::new(Region::Basic {
+            block: 2,
+            exit: Exit::Leave(Edge { src: 2, slot: 0 }),
+        })),
+    });
+    let omit_stmts = materialize(&cfg, from_ref(&omit_cert), &good_tables).expect("materialized");
+    assert_eq!(
+        check(&cfg, &good_tables, from_ref(&omit_cert), &omit_stmts),
+        Ok(())
+    );
+    assert_eq!(
+        check(&cfg, &no_leave, from_ref(&omit_cert), &omit_stmts)
+            .unwrap_err()
+            .clause,
+        Clause::Own
+    );
+}
+
+#[test]
+fn random_cyclic_graphs_with_leave_match_the_cfg() {
+    let mut rng = Rng(0x7711_5533_99aa_bbcc);
+    let mut leave_used = 0usize;
+    for round in 0..1_500 {
+        let cfg = random_graph_with_cycles(&mut rng, 4 + round % 10);
+        let empty: Vec<usize> = (0..cfg.n()).filter(|_| rng.below(2) == 0).collect();
+        let can_leave: Vec<usize> = empty
+            .iter()
+            .copied()
+            .filter(|&b| cfg.term(b) == Ret)
+            .collect();
+        let (_, stmts) = planned_with_leave(&cfg, &empty, &can_leave, 24);
+        let text = shape(&stmts);
+        if text.matches("return").count() > can_leave.len() {
+            leave_used += 1;
+        }
+    }
+    assert!(leave_used > 100, "{leave_used}");
 }

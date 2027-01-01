@@ -1,12 +1,19 @@
 //! The check of the view (ADR 0038, stage 1): the graph FCS plans over is the
-//! original function's, but for the edges that leave by a `return` of their own
-//! and the comparisons that became a `switch`.
+//! original function's, but for the edges that leave by a `return` of their own,
+//! the comparisons that became a `switch`, and short-circuit `&&` / `||` folds.
+
+use std::collections::BTreeSet;
+
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirUnaryOp};
 
 use super::cfg::{Cfg, Term};
 use super::check::{CheckError, Clause, err};
 use super::check_dispatch::DispatchCheck;
 use super::dispatch::{Original, Readers};
-use super::view::{EdgeReturns, HostTables, HostTerm, View, ends_in_return};
+use super::short_circuit::{Dest, edge_dest, same_dest};
+use super::view::{EdgeReturns, HostTables, HostTerm, View, can_leave_node, ends_in_return};
+
+const MAX_EVAL_DEPTH: usize = 256;
 
 /// Where each block of the function stands in the view.
 pub(super) struct Places {
@@ -65,6 +72,8 @@ struct Comparison<'a> {
     places: &'a Places,
     readers: &'a Readers<'a>,
     dispatches: Vec<bool>,
+    folded_roots: Vec<bool>,
+    absorbed_by: Vec<Option<usize>>,
 }
 
 impl Comparison<'_> {
@@ -196,10 +205,238 @@ impl Comparison<'_> {
         Ok(())
     }
 
+    fn dest_matches(&self, dest: Dest<'_>, to: usize) -> bool {
+        match dest {
+            Dest::Block(x) => self.view.blocks.get(to) == Some(&x),
+            Dest::Own(leaf) => {
+                to >= self.view.blocks.len() && self.view.tables.terms[to].as_ref() == Some(leaf)
+            }
+        }
+    }
+
+    fn eval_folded_expr<'a>(
+        &'a self,
+        expr: &PreHirExpr,
+        root: usize,
+        cur: usize,
+        visited: &mut BTreeSet<usize>,
+        depth: usize,
+    ) -> Result<(Dest<'a>, Dest<'a>), CheckError> {
+        if depth > MAX_EVAL_DEPTH {
+            return err(Clause::Eval, "short-circuit condition exceeds depth limit");
+        }
+        let Term::Cond(ct, cf) = self.cfg.term(cur) else {
+            return err(
+                Clause::Eval,
+                format!("short-circuit references non-Cond block {cur}"),
+            );
+        };
+        let Some(HostTerm::Cond(orig_cond, _)) = &self.tables.terms[cur] else {
+            return err(
+                Clause::Eval,
+                format!("block {cur} has no Cond host terminator"),
+            );
+        };
+        let direct = expr == orig_cond;
+        let negated_match = !direct
+            && matches!(
+                orig_cond,
+                PreHirExpr::Unary {
+                    op: PreHirUnaryOp::Not,
+                    expr: inner,
+                    ..
+                } if **inner == *expr
+            );
+        if direct || negated_match {
+            if cur != root {
+                if self.cfg.entries().contains(&cur) {
+                    return err(
+                        Clause::Own,
+                        format!("short-circuit absorbs entry block {cur}"),
+                    );
+                }
+                if !self.tables.bodies[cur].is_empty() {
+                    return err(
+                        Clause::Own,
+                        format!("short-circuit absorbs non-empty block {cur}"),
+                    );
+                }
+                if !self.places.is_absent(cur) {
+                    return err(
+                        Clause::Own,
+                        format!("absorbed block {cur} still stands in the view"),
+                    );
+                }
+                if self.dispatches[cur] {
+                    return err(
+                        Clause::Own,
+                        format!("short-circuit absorbs dispatched block {cur}"),
+                    );
+                }
+            }
+            if !visited.insert(cur) {
+                return err(
+                    Clause::Eval,
+                    format!("short-circuit evaluates block {cur} more than once"),
+                );
+            }
+            let t = edge_dest(self.own, cur, ct);
+            let f = edge_dest(self.own, cur, cf);
+            return Ok(if negated_match { (f, t) } else { (t, f) });
+        }
+
+        match expr {
+            PreHirExpr::Unary {
+                op: PreHirUnaryOp::Not,
+                expr: inner,
+                ..
+            } => {
+                let (t, f) = self.eval_folded_expr(inner, root, cur, visited, depth + 1)?;
+                Ok((f, t))
+            }
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::LogicalAnd,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let (lt, lf) = self.eval_folded_expr(lhs, root, cur, visited, depth + 1)?;
+                let Dest::Block(mid) = lt else {
+                    return err(
+                        Clause::Eval,
+                        "short-circuit && left true arm is not a block",
+                    );
+                };
+                let (rt, rf) = self.eval_folded_expr(rhs, root, mid, visited, depth + 1)?;
+                if !same_dest(lf, rf) {
+                    return err(
+                        Clause::Edge,
+                        format!("short-circuit && false arms disagree at block {mid}"),
+                    );
+                }
+                Ok((rt, lf))
+            }
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::LogicalOr,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let (lt, lf) = self.eval_folded_expr(lhs, root, cur, visited, depth + 1)?;
+                let Dest::Block(mid) = lf else {
+                    return err(
+                        Clause::Eval,
+                        "short-circuit || left false arm is not a block",
+                    );
+                };
+                let (rt, rf) = self.eval_folded_expr(rhs, root, mid, visited, depth + 1)?;
+                if !same_dest(lt, rt) {
+                    return err(
+                        Clause::Edge,
+                        format!("short-circuit || true arms disagree at block {mid}"),
+                    );
+                }
+                Ok((lt, rf))
+            }
+            _ => err(
+                Clause::Eval,
+                format!("short-circuit condition at block {root} does not match block {cur}"),
+            ),
+        }
+    }
+
+    fn check_folded_cond(&mut self, at: usize, b: usize) -> Result<(), CheckError> {
+        if !self.same_body(at, b) {
+            return err(
+                Clause::Own,
+                format!("node {at} has not the body of block {b}"),
+            );
+        }
+        let (Some(HostTerm::Cond(_, orig_origin)), Some(HostTerm::Cond(view_expr, view_origin))) =
+            (&self.tables.terms[b], &self.view.tables.terms[at])
+        else {
+            return err(
+                Clause::Edge,
+                format!("node {at} has not a Cond terminator matching block {b}"),
+            );
+        };
+        if view_origin != orig_origin {
+            return err(
+                Clause::Edge,
+                format!("node {at} origin does not match block {b}"),
+            );
+        }
+        let mut visited = BTreeSet::new();
+        let (dest_t, dest_f) = self.eval_folded_expr(view_expr, b, b, &mut visited, 0)?;
+        let absorbed: Vec<usize> = visited.iter().copied().filter(|&x| x != b).collect();
+        if absorbed.is_empty() {
+            return err(
+                Clause::Edge,
+                format!("folded condition at block {b} absorbed no blocks"),
+            );
+        }
+        let Term::Cond(to_t, to_f) = self.view.cfg.term(at) else {
+            return err(Clause::Edge, format!("node {at} is not a Cond"));
+        };
+        if !self.dest_matches(dest_t, to_t) || !self.dest_matches(dest_f, to_f) {
+            return err(
+                Clause::Edge,
+                format!("folded condition at block {b} leads elsewhere than its targets"),
+            );
+        }
+        for &x in &absorbed {
+            if !self.cfg.pred(x).iter().all(|p| visited.contains(p)) {
+                return err(
+                    Clause::Edge,
+                    format!("absorbed block {x} has a predecessor outside folded block {b}"),
+                );
+            }
+            if let Some(other) = self.absorbed_by[x] {
+                return err(
+                    Clause::Own,
+                    format!("block {x} absorbed by both {other} and {b}"),
+                );
+            }
+            self.absorbed_by[x] = Some(b);
+        }
+        self.folded_roots[b] = true;
+        Ok(())
+    }
+
+    fn verify_short_circuits(&mut self) -> Result<(), CheckError> {
+        for b in 0..self.cfg.n() {
+            let Some(at) = self.places.first[b] else {
+                continue;
+            };
+            if self.places.is_repeated[b] {
+                continue;
+            }
+            if !matches!(self.cfg.term(b), Term::Cond(..))
+                || !matches!(self.view.cfg.term(at), Term::Cond(..))
+                || self.is_block(at, b)
+            {
+                continue;
+            }
+            let is_logical = matches!(
+                self.view.tables.terms[at],
+                Some(HostTerm::Cond(
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalAnd | PreHirBinaryOp::LogicalOr,
+                        ..
+                    },
+                    _,
+                ))
+            );
+            if is_logical {
+                self.check_folded_cond(at, b)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Block `b` may be missing only if nothing enters it any more: it is a
-    /// `return` whose every way in has its own, or one of the comparisons that a
-    /// `switch` stands for. The check of that `switch` follows every edge into
-    /// it, so here it is enough that some block leads to it.
+    /// `return` whose every way in has its own, one of the comparisons that a
+    /// `switch` stands for, or a `Cond` absorbed into a short-circuit chain.
     ///
     /// An entry is never missing. A landing pad is entered from calls, which no
     /// edge says, so with one no comparison is missing either: what it computed
@@ -211,7 +448,12 @@ impl Comparison<'_> {
         match self.cfg.term(b) {
             _ if is_entry => false,
             Term::Ret => into.all(is_left_by_returns),
-            Term::Cond(..) | Term::Switch(_) => {
+            Term::Cond(..) => {
+                self.absorbed_by[b].is_some()
+                    || (self.cfg.entries().len() == 1
+                        && into.next().is_some_and(|&p| self.dispatches[p]))
+            }
+            Term::Switch(_) => {
                 self.cfg.entries().len() == 1 && into.next().is_some_and(|&p| self.dispatches[p])
             }
             Term::Br(_) => false,
@@ -230,6 +472,7 @@ impl Comparison<'_> {
             (Some(at), None) if matches!(self.view.cfg.term(at), Term::Switch(_)) => {
                 self.check_dispatch(at, b)
             }
+            (Some(_), None) if self.folded_roots[b] => Ok(()),
             (Some(at), None) if self.is_block(at, b) => Ok(()),
             (Some(at), None) => err(Clause::Edge, format!("node {at} is not block {b}")),
             (None, None) if self.may_be_absent(b) => Ok(()),
@@ -265,8 +508,9 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
         view.tables.terms.len(),
         view.tables.cases.len(),
         view.tables.empty.len(),
+        view.tables.can_leave.len(),
     ];
-    if sizes != [n; 4] || view.blocks.len() > n {
+    if sizes != [n; 5] || view.blocks.len() > n {
         return err(Clause::Prov, "the view's table does not cover every node");
     }
     // `check` takes the table's word for it.
@@ -287,8 +531,18 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
     if !(view.blocks.len()..n).all(|node| is_one_arms_return(view, node)) {
         return err(Clause::Own, "a node stands for no block");
     }
+    let can_leave = (0..n).map(|node| {
+        view.cfg.term(node) == Term::Ret
+            && can_leave_node(&view.tables.bodies[node], view.tables.terms[node].as_ref())
+    });
+    if !can_leave.eq(view.tables.can_leave.iter().copied()) {
+        return err(
+            Clause::Prov,
+            "the view is wrong about which return may be copied by Leave",
+        );
+    }
     let places = Places::new(view, cfg.n());
-    let compared = Comparison {
+    let mut compared = Comparison {
         from,
         view,
         cfg,
@@ -297,6 +551,9 @@ pub fn check_view(from: Original, view: &View) -> Result<(), CheckError> {
         dispatches: dispatching(cfg, view, &places),
         places: &places,
         readers: &Readers::new(from),
+        folded_roots: vec![false; cfg.n()],
+        absorbed_by: vec![None; cfg.n()],
     };
+    compared.verify_short_circuits()?;
     (0..cfg.n()).try_for_each(|b| compared.check_place(b))
 }

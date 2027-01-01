@@ -296,6 +296,7 @@ fn numbered_tables(cfg: &Cfg) -> Tables<usize, usize> {
         terms: (0..cfg.n()).map(Some).collect(),
         cases: (0..cfg.n()).map(cases).collect(),
         empty: vec![false; cfg.n()],
+        can_leave: vec![false; cfg.n()],
     }
 }
 
@@ -312,6 +313,7 @@ fn host_tables(cfg: &Cfg) -> HostTables {
         terms: (0..cfg.n()).map(term).collect(),
         cases: vec![None; cfg.n()],
         empty: vec![true; cfg.n()],
+        can_leave: (0..cfg.n()).map(|b| cfg.term(b) == Term::Ret).collect(),
     }
 }
 
@@ -590,9 +592,11 @@ fn fcs_linear_planning() {
     ];
     let bench = |shape: &str, terms: fn(usize) -> Vec<Term>, n: usize, iters: usize| {
         let cfg = Cfg::whole(terms(n), vec![0]).expect("the shape is admitted");
+        let empty = vec![false; cfg.n()];
         let nodes = Nodes {
             named: cfg.n(),
-            empty: &vec![false; cfg.n()],
+            empty: &empty,
+            can_leave: &empty,
         };
         let plan_once = || {
             black_box(planner::plan(black_box(&cfg), nodes)).expect("planned");

@@ -78,6 +78,8 @@ pub enum Exit {
     /// These two belong to the innermost loop.
     Break(Edge),
     Continue(Edge),
+    /// Copy an empty pure `return` block in place of a jump.
+    Leave(Edge),
 }
 
 impl Exit {
@@ -88,6 +90,7 @@ impl Exit {
             Exit::Goto(_) => b'>',
             Exit::Break(_) => b'b',
             Exit::Continue(_) => b'c',
+            Exit::Leave(_) => b'r',
         }
     }
 
@@ -96,7 +99,7 @@ impl Exit {
         match self {
             Exit::Fallthrough(_) => {}
             Exit::Goto(e) => e.write_canon(s),
-            Exit::Break(e) | Exit::Continue(e) => {
+            Exit::Break(e) | Exit::Continue(e) | Exit::Leave(e) => {
                 s.push(self.canon_tag().into());
                 e.write_canon(s);
             }
@@ -108,7 +111,8 @@ impl Exit {
         match (self, other) {
             (Exit::Goto(x), Exit::Goto(y))
             | (Exit::Break(x), Exit::Break(y))
-            | (Exit::Continue(x), Exit::Continue(y)) => x.cmp_canon(y, next),
+            | (Exit::Continue(x), Exit::Continue(y))
+            | (Exit::Leave(x), Exit::Leave(y)) => x.cmp_canon(y, next),
             _ => self.canon_tag().cmp(&other.canon_tag()),
         }
     }
@@ -124,6 +128,8 @@ pub enum After {
     /// By a `break` or `continue` behind the loop, of the loop around.
     Break,
     Continue,
+    /// Copy this empty pure `return` block behind the loop.
+    Leave(usize),
 }
 
 impl After {
@@ -134,12 +140,13 @@ impl After {
             After::Goto(_) => b'>',
             After::Break => b'b',
             After::Continue => b'c',
+            After::Leave(_) => b'r',
         }
     }
 
     fn write_canon(self, s: &mut String) {
         s.push(self.canon_tag().into());
-        if let After::Goto(to) = self {
+        if let After::Goto(to) | After::Leave(to) = self {
             let _ = write!(s, "{to}");
         }
     }
@@ -147,7 +154,9 @@ impl After {
     /// The order of what [`After::write_canon`] writes, each followed by `next`.
     fn cmp_canon(self, other: After, next: u8) -> Ordering {
         match (self, other) {
-            (After::Goto(x), After::Goto(y)) => cmp_numbers((x, next), (y, next)),
+            (After::Goto(x), After::Goto(y)) | (After::Leave(x), After::Leave(y)) => {
+                cmp_numbers((x, next), (y, next))
+            }
             _ => self.canon_tag().cmp(&other.canon_tag()),
         }
     }

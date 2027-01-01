@@ -416,7 +416,15 @@ pub(super) fn certificate(view: &View, plan: HostPlan) -> Vec<Rc<Region>> {
         HostPlan::AllGotos => all_gotos(&view.cfg, named),
         HostPlan::OnePass => {
             let empty = &view.tables.empty;
-            planner::plan_entries(&view.cfg, Nodes { named, empty })
+            let can_leave = &view.tables.can_leave;
+            planner::plan_entries(
+                &view.cfg,
+                Nodes {
+                    named,
+                    empty,
+                    can_leave,
+                },
+            )
         }
     }
 }

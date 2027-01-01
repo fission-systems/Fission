@@ -1690,6 +1690,7 @@ mod tests {
             ],
             cases: vec![None; 3],
             empty: vec![false, false, true],
+            can_leave: vec![false; 3],
         };
         let own = EdgeReturns::from([((0, 2), end("own"))]);
         let names = |tables: &HostTables| {
@@ -1816,6 +1817,7 @@ mod tests {
             let computes_only: Vec<bool> = (0..n).map(|_| below(8) != 0).collect();
             let tables = HostTables {
                 empty: bodies.iter().map(Vec::is_empty).collect(),
+                can_leave: vec![false; n],
                 bodies,
                 terms,
                 cases: vec![None; n],
@@ -1884,6 +1886,7 @@ mod tests {
         let end = HostTerm::Ret(None, StmtOrigin::NONE);
         let tables = HostTables {
             empty: bodies.iter().map(Vec::is_empty).collect(),
+            can_leave: vec![false; count + 1],
             bodies,
             terms: (0..count).map(asks).chain([end]).map(Some).collect(),
             cases: vec![None; count + 1],
@@ -1930,6 +1933,7 @@ mod tests {
         bodies.push(Vec::new());
         let tables = HostTables {
             empty: bodies.iter().map(Vec::is_empty).collect(),
+            can_leave: vec![false; count + 1],
             bodies,
             terms: vec![None; count + 1],
             cases: vec![None; count + 1],
@@ -1972,6 +1976,7 @@ mod tests {
         let n = bodies.len();
         let tables = HostTables {
             empty: bodies.iter().map(Vec::is_empty).collect(),
+            can_leave: vec![false; n],
             bodies,
             terms: vec![None; n],
             cases: vec![None; n],
@@ -2009,6 +2014,7 @@ mod tests {
                 terms,
                 cases: vec![None; n],
                 empty: vec![true; n],
+                can_leave: vec![false; n],
             };
             let from = Original {
                 cfg: &cfg,
