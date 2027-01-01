@@ -236,7 +236,7 @@ fn apply_hir_presentation_passes(
         // `if (c) { A } if (!c) { B }` → `if (c) { A } else { B }` (pure `c`, unmodified by `A`).
         changed |= fold_complementary_if_pairs(&mut func.body, globals);
         // `if (c) { x = a; } else { x = b; }` → `x = c ? a : b` (pure values only).
-        changed |= fold_if_else_pure_same_var_assign(&mut func.body);
+        changed |= fold_if_else_pure_same_var_assign(&mut func.body, &binding_types);
         // `if (c) { return a; } else { return b; }` is deliberately NOT folded to
         // `return c ? a : b`. The two forms are the same program, but the `if`
         // is the structure the code was written in, and the fold nests into
@@ -255,9 +255,13 @@ fn apply_hir_presentation_passes(
         let mut fallthrough_goto_targets = HashSet::new();
         goto_recovery::collect_goto_targets(&func.body, &mut fallthrough_goto_targets);
         fallthrough_goto_targets.extend(func.protected_labels.iter().cloned());
-        changed |= fold_if_return_fallthrough_return(&mut func.body, &fallthrough_goto_targets);
+        changed |= fold_if_return_fallthrough_return(
+            &mut func.body,
+            &fallthrough_goto_targets,
+            &binding_types,
+        );
         // `x = seed; if (c) { x = a; }` → `x = c ? a : seed` (pure; empty else).
-        changed |= fold_seed_if_overwrite_assign(&mut func.body, globals);
+        changed |= fold_seed_if_overwrite_assign(&mut func.body, globals, &binding_types);
         // Drop empty `else {}` arms after other folds.
         changed |= strip_empty_else_arms(&mut func.body);
         // `if (c) {} else { body }` → `if (!c) { body }`.

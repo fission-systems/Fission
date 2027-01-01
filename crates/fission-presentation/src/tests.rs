@@ -1029,7 +1029,7 @@ fn trivial_assign_return_and_seed_if_do_not_fold_across_labels() {
         },
     ];
     assert!(
-        !fold_seed_if_overwrite_assign(&mut seed_stmts, &HashSet::new()),
+        !fold_seed_if_overwrite_assign(&mut seed_stmts, &HashSet::new(), &HashMap::new()),
         "seed-if must not fold across Label(L_mid): {seed_stmts:?}"
     );
     assert!(
@@ -2888,4 +2888,159 @@ fn propagate_pure_var_aliases_keeps_narrowing_copy() {
             ..
         } if lhs == "x" && rhs == "param_1"
     ));
+}
+
+#[test]
+fn select_folds_do_not_truncate_wider_else_arm() {
+    let u8_ty = int_ty(8, false);
+    let u32_ty = int_ty(32, false);
+    let cond = HirExpr::Var("cond".into());
+    let narrow_then = HirExpr::Const(1, u8_ty.clone());
+    let wide_else = HirExpr::Const(u32::MAX as i64, u32_ty.clone());
+
+    let make_func = |body: Vec<HirStmt>, locals: Vec<NirBinding>| HirFunction {
+        name: "select_width".into(),
+        params: vec![
+            NirBinding {
+                name: "cond".into(),
+                ty: NirType::Bool,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            },
+            NirBinding {
+                name: "wide_param".into(),
+                ty: u32_ty.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(1)),
+                initializer: None,
+            },
+        ],
+        locals,
+        body,
+        return_type: u32_ty.clone(),
+        ..Default::default()
+    };
+
+    // 1. if/else same-variable assign fold
+    let mut if_else = make_func(
+        vec![
+            HirStmt::If {
+                origin: Default::default(),
+                cond: cond.clone(),
+                then_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Var("x".into()),
+                    rhs: narrow_then.clone(),
+                }],
+                else_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Var("x".into()),
+                    rhs: wide_else.clone(),
+                }],
+            },
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
+        ],
+        vec![NirBinding {
+            name: "x".into(),
+            ty: u32_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }],
+    );
+    apply_hir_presentation(&mut if_else);
+    assert!(
+        matches!(
+            if_else.body.as_slice(),
+            [HirStmt::Return(Some(HirExpr::Select { ty, .. }), _)] if *ty == u32_ty
+        ),
+        "if/else select fold should keep wider else-arm type: {:#?}",
+        if_else.body
+    );
+
+    // 2. if-return / fallthrough-return fold (including Var else-arm typed by params)
+    let mut if_ret_stmts = vec![
+        HirStmt::If {
+            origin: Default::default(),
+            cond: cond.clone(),
+            then_body: vec![HirStmt::Return(
+                Some(narrow_then.clone()),
+                Default::default(),
+            )],
+            else_body: vec![],
+        },
+        HirStmt::Return(Some(HirExpr::Var("wide_param".into())), Default::default()),
+    ];
+    let binding_types = HashMap::from([("wide_param", &u32_ty)]);
+    assert!(fold_if_return_fallthrough_return(
+        &mut if_ret_stmts,
+        &HashSet::new(),
+        &binding_types,
+    ));
+    assert!(
+        matches!(
+            if_ret_stmts.as_slice(),
+            [HirStmt::Return(Some(HirExpr::Select { ty, .. }), _)] if *ty == u32_ty
+        ),
+        "if-return select fold should keep wider else-arm type: {:#?}",
+        if_ret_stmts
+    );
+
+    // 3. seed-then-overwrite fold
+    let mut seed_overwrite = make_func(
+        vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("x".into()),
+                rhs: wide_else,
+            },
+            HirStmt::If {
+                origin: Default::default(),
+                cond,
+                then_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Var("x".into()),
+                    rhs: narrow_then,
+                }],
+                else_body: vec![],
+            },
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
+        ],
+        vec![NirBinding {
+            name: "x".into(),
+            ty: u32_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }],
+    );
+    apply_hir_presentation(&mut seed_overwrite);
+    assert!(
+        matches!(
+            seed_overwrite.body.as_slice(),
+            [HirStmt::Return(Some(HirExpr::Select { ty, .. }), _)] if *ty == u32_ty
+        ),
+        "seed-overwrite select fold should keep wider else-arm type: {:#?}",
+        seed_overwrite.body
+    );
+}
+
+#[test]
+fn select_arm_type_join_preserves_signedness_and_unknown_width() {
+    let u8_ty = int_ty(8, false);
+    let i8_ty = int_ty(8, true);
+    let i32_ty = int_ty(32, true);
+    let u32_ty = int_ty(32, false);
+    let i64_ty = int_ty(64, true);
+
+    assert_eq!(join_select_arm_types(u8_ty.clone(), u32_ty.clone()), u32_ty);
+    assert_eq!(join_select_arm_types(u32_ty.clone(), u8_ty.clone()), u32_ty);
+    assert_eq!(join_select_arm_types(u8_ty.clone(), i32_ty.clone()), i32_ty);
+    assert_eq!(join_select_arm_types(i8_ty, u32_ty.clone()), i64_ty);
+    assert_eq!(join_select_arm_types(i32_ty, u32_ty), i64_ty);
+    assert_eq!(
+        join_select_arm_types(u8_ty, NirType::Unknown),
+        NirType::Unknown
+    );
 }
