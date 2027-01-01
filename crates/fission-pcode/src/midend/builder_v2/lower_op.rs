@@ -9,9 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use fission_cspec::RegisterNamer;
 use fission_midend_core::ir::{
     CallOrigin, MlilPreviewError, MlilPreviewOptions, NirScalarSsa, NirType, PreviewTypeContext,
-    SsaAccessPiece, SsaDynamicGuardKind, SsaGuardRangePrecision, SsaMemoryRegion, SsaOpSite,
-    SsaStorageKey, SsaUseSite, SsaValueDefinition, SsaValueId, StmtOrigin,
+    SsaAccessPiece, SsaCallKind, SsaCallSiteEffect, SsaDynamicGuardKind, SsaGuardRangePrecision,
+    SsaMemoryRegion, SsaOpSite, SsaStorageKey, SsaUseSite, SsaValueDefinition, SsaValueId,
+    StmtOrigin,
 };
+use fission_midend_core::labels::{OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT};
 use fission_midend_prehir::{
     FlatTerm, PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
 };
@@ -20,9 +22,13 @@ use fission_pcode_ir::block_cfg::signed_const_displacement;
 use fission_pcode_ir::space::{PcodeSpaceNumbering, is_register_space_id};
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
+use super::calls::{EffectiveCallArg, effective_call_args, is_call_clobber_value};
 use super::cfg_split::SplitTermTarget;
-use super::liveness::{LiveSlice, is_terminal_callother_artifact, resolve_call_ind_target};
-use super::storage::{ControlRegs, V2Tables, register_width_at, sint_type, uint_type};
+use super::literals::LiteralResolver;
+use super::liveness::{
+    LiveSlice, eval_const_value, is_terminal_callother_artifact, resolve_call_ind_target,
+};
+use super::storage::{ControlRegs, V2Tables, float_type, register_width_at, sint_type, uint_type};
 use super::switch::ResolvedBranchInd;
 
 /// Extract the raw unsigned constant value of a constant varnode, masked to `vn.size` bytes.
@@ -124,10 +130,40 @@ pub(super) enum TailCallArg {
     EntryParamSlot(usize),
 }
 
+fn coerce_float_operand(expr: PreHirExpr, vn: &Varnode) -> PreHirExpr {
+    let fty = float_type(vn.size);
+    if !matches!(fty, NirType::Unknown)
+        && let PreHirExpr::Const(bits, NirType::Int { .. } | NirType::Unknown) = expr
+    {
+        return PreHirExpr::Const(bits, fty);
+    }
+    expr
+}
+
+fn expr_contains_call(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Call { .. } => true,
+        PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } => expr_contains_call(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => expr_contains_call(lhs) || expr_contains_call(rhs),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_contains_call(cond)
+                || expr_contains_call(then_expr)
+                || expr_contains_call(else_expr)
+        }
+        PreHirExpr::Load { ptr, .. } => expr_contains_call(ptr),
+        _ => false,
+    }
+}
+
 /// Complete recovered metadata for a block exiting through a tail call.
 #[derive(Debug, Clone)]
 pub(super) struct RecoveredTailCall {
-    pub target_name: String,
+    pub target_name: Option<String>,
     pub origin: Option<CallOrigin>,
     pub stmt_origin: StmtOrigin,
     pub args: Vec<TailCallArg>,
@@ -189,23 +225,27 @@ pub(super) fn compute_tail_call_reaching_values(
     type_context: Option<&PreviewTypeContext>,
     register_namer: &RegisterNamer,
 ) -> BTreeMap<usize, RecoveredTailCall> {
-    let mut tail_addrs: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut tail_targets: BTreeMap<usize, Option<u64>> = BTreeMap::new();
     for (block_idx, term) in term_targets.iter().enumerate() {
         match term {
             SplitTermTarget::TailBranch { addr } => {
-                tail_addrs.insert(block_idx, *addr);
+                tail_targets.insert(block_idx, Some(*addr));
             }
-            SplitTermTarget::IndirectBranch { .. } => {
-                if let Some(ResolvedBranchInd::TailCall { addr }) =
-                    resolved_branch_inds.get(&block_idx)
-                {
-                    tail_addrs.insert(block_idx, *addr);
+            SplitTermTarget::IndirectBranch { targets } => {
+                match resolved_branch_inds.get(&block_idx) {
+                    Some(ResolvedBranchInd::TailCall { addr }) => {
+                        tail_targets.insert(block_idx, Some(*addr));
+                    }
+                    None if targets.is_empty() => {
+                        tail_targets.insert(block_idx, None);
+                    }
+                    _ => {}
                 }
             }
             _ => {}
         }
     }
-    if tail_addrs.is_empty() {
+    if tail_targets.is_empty() {
         return BTreeMap::new();
     }
 
@@ -254,7 +294,7 @@ pub(super) fn compute_tail_call_reaching_values(
         pcode: &PcodeFunction,
         term_targets: &[SplitTermTarget],
         resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
-        tail_addrs: &BTreeMap<usize, u64>,
+        tail_addrs: &BTreeMap<usize, Option<u64>>,
         ssa: &NirScalarSsa,
         children: &[Vec<usize>],
         is_arg_storage: &impl Fn(SsaStorageKey) -> bool,
@@ -353,7 +393,7 @@ pub(super) fn compute_tail_call_reaching_values(
             pcode,
             term_targets,
             resolved_branch_inds,
-            &tail_addrs,
+            &tail_targets,
             ssa,
             &children,
             &is_arg_storage,
@@ -363,17 +403,66 @@ pub(super) fn compute_tail_call_reaching_values(
     }
 
     let mut out = BTreeMap::new();
-    for (block_idx, addr) in tail_addrs {
-        let target_name = type_context
-            .and_then(|ctx| ctx.call_targets.get(&addr))
-            .cloned()
-            .unwrap_or_else(|| format!("sub_{addr:x}"));
-        let proto_summary =
-            type_context.and_then(|ctx| ctx.call_prototype_summaries.get(&target_name));
-        let returns_void = proto_summary.is_some_and(|p| p.returns_void)
-            || type_context
-                .and_then(|ctx| ctx.call_result_is_source_value.get(&target_name).copied())
-                == Some(false);
+    for (block_idx, maybe_addr) in tail_targets {
+        let last_op = pcode.blocks.get(block_idx).and_then(|b| b.ops.last());
+        let origin = last_op.map(|op| CallOrigin {
+            instruction_address: op.address,
+            pcode_sequence: op.seq_num,
+        });
+        let stmt_origin = last_op.map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address));
+
+        // Indirect `BranchInd` directly consuming a same-block `CallOther`
+        // (e.g. trap / `invalidInstructionException`) carries no ABI arguments.
+        let is_callother_trap = maybe_addr.is_none()
+            && pcode.blocks.get(block_idx).is_some_and(|b| {
+                b.ops.len().checked_sub(1).is_some_and(|last_idx| {
+                    let use_site = SsaUseSite {
+                        block: block_idx as u32,
+                        op: last_idx as u32,
+                        input: 0,
+                    };
+                    ssa.operation_inputs.get(&use_site).is_some_and(|pieces| {
+                        pieces.iter().any(|p| {
+                            matches!(
+                                ssa.value(p.value).map(|v| v.definition),
+                                Some(SsaValueDefinition::Operation(def_site))
+                                    if def_site.block == block_idx as u32
+                                        && b.ops
+                                            .get(def_site.op as usize)
+                                            .is_some_and(|op| op.opcode == PcodeOpcode::CallOther)
+                            )
+                        })
+                    })
+                })
+            });
+        if is_callother_trap {
+            out.insert(
+                block_idx,
+                RecoveredTailCall {
+                    target_name: None,
+                    origin,
+                    stmt_origin,
+                    args: Vec::new(),
+                    returns_void: false,
+                },
+            );
+            continue;
+        }
+
+        let target_name = maybe_addr.map(|addr| {
+            type_context
+                .and_then(|ctx| ctx.call_targets.get(&addr))
+                .cloned()
+                .unwrap_or_else(|| format!("sub_{addr:x}"))
+        });
+        let proto_summary = target_name
+            .as_deref()
+            .and_then(|name| type_context?.call_prototype_summaries.get(name));
+        let returns_void = target_name.as_deref().is_some_and(|name| {
+            proto_summary.is_some_and(|p| p.returns_void)
+                || type_context.and_then(|ctx| ctx.call_result_is_source_value.get(name).copied())
+                    == Some(false)
+        });
         let locked = proto_summary.and_then(|p| p.locked_exact_arity);
         let proven_min = proto_summary.and_then(|p| p.proven_min_arity).unwrap_or(0);
         let snap = snaps.get(&block_idx).map(Vec::as_slice).unwrap_or(&[]);
@@ -384,6 +473,7 @@ pub(super) fn compute_tail_call_reaching_values(
                 s.offset < end
                     && off < s.offset.saturating_add(u64::from(s.size))
                     && value_is_written(ssa, val_id)
+                    && !is_call_clobber_value(ssa, val_id)
             });
             if any_written {
                 written_arity = slot_idx + 1;
@@ -398,7 +488,10 @@ pub(super) fn compute_tail_call_reaching_values(
             let mut slot_written = Vec::new();
             let mut slot_inputs = Vec::new();
             for &(s, val_id) in snap {
-                if s.offset < end && off < s.offset.saturating_add(u64::from(s.size)) {
+                if s.offset < end
+                    && off < s.offset.saturating_add(u64::from(s.size))
+                    && !is_call_clobber_value(ssa, val_id)
+                {
                     if value_is_written(ssa, val_id) {
                         slot_written.push((s, val_id));
                     } else {
@@ -417,17 +510,13 @@ pub(super) fn compute_tail_call_reaching_values(
             } else if !slot_inputs.is_empty() {
                 slot_inputs.sort_by_key(|(s, _)| s.offset);
                 args.push(TailCallArg::Ssa(slot_inputs));
-            } else {
+            } else if locked.is_some() || slot_idx < proven_min {
                 args.push(TailCallArg::EntryParamSlot(slot_idx));
+            } else {
+                break;
             }
         }
 
-        let last_op = pcode.blocks.get(block_idx).and_then(|b| b.ops.last());
-        let origin = last_op.map(|op| CallOrigin {
-            instruction_address: op.address,
-            pcode_sequence: op.seq_num,
-        });
-        let stmt_origin = last_op.map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address));
         out.insert(
             block_idx,
             RecoveredTailCall {
@@ -442,8 +531,15 @@ pub(super) fn compute_tail_call_reaching_values(
     out
 }
 
+/// Snapshot of reaching primary and optional float ABI return register values.
+#[derive(Debug, Default, Clone)]
+pub(super) struct ReturnReaching {
+    pub primary: Vec<(SsaStorageKey, SsaValueId)>,
+    pub float: Vec<(SsaStorageKey, SsaValueId)>,
+}
+
 /// Walk the dominator tree once to snapshot reaching SSA values of the primary
-/// ABI return register at every block ending in `Return`.
+/// (and optional float) ABI return register at every block ending in `Return`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_return_reaching_values(
     pcode: &PcodeFunction,
@@ -454,17 +550,33 @@ pub(super) fn compute_return_reaching_values(
     active_reg_space: u64,
     options: &MlilPreviewOptions,
     register_namer: &RegisterNamer,
-) -> BTreeMap<usize, Vec<(SsaStorageKey, SsaValueId)>> {
-    let Some(ret_off) = options.cspec_return_offset.or(register_namer.return_offset) else {
+) -> BTreeMap<usize, ReturnReaching> {
+    let primary_range = options
+        .cspec_return_offset
+        .or(register_namer.return_offset)
+        .map(|off| {
+            let w = register_width_at(off, options);
+            (off, off.saturating_add(u64::from(w)))
+        });
+    let float_range = options
+        .cspec_float_return_offset
+        .filter(|&off| primary_range.is_none_or(|(p, _)| p != off))
+        .map(|off| {
+            let w = register_width_at(off, options);
+            (off, off.saturating_add(u64::from(w)))
+        });
+    if primary_range.is_none() && float_range.is_none() {
         return BTreeMap::new();
+    }
+    let matches_range = |s: SsaStorageKey, r: Option<(u64, u64)>| {
+        r.is_some_and(|(off, end)| {
+            s.space_id == active_reg_space
+                && s.offset < end
+                && off < s.offset.saturating_add(u64::from(s.size))
+        })
     };
-    let word = register_width_at(ret_off, options);
-    let ret_end = ret_off.saturating_add(u64::from(word));
-    let is_ret_storage = |s: SsaStorageKey| {
-        s.space_id == active_reg_space
-            && s.offset < ret_end
-            && ret_off < s.offset.saturating_add(u64::from(s.size))
-    };
+    let is_ret_storage =
+        |s: SsaStorageKey| matches_range(s, primary_range) || matches_range(s, float_range);
 
     let n = pcode.blocks.len();
     let mut roots = Vec::new();
@@ -495,14 +607,24 @@ pub(super) fn compute_return_reaching_values(
         resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
         ssa: &NirScalarSsa,
         children: &[Vec<usize>],
-        is_ret_storage: &impl Fn(SsaStorageKey) -> bool,
+        primary_range: Option<(u64, u64)>,
+        float_range: Option<(u64, u64)>,
+        active_reg_space: u64,
         stacks: &mut BTreeMap<SsaStorageKey, Vec<SsaValueId>>,
-        out: &mut BTreeMap<usize, Vec<(SsaStorageKey, SsaValueId)>>,
+        out: &mut BTreeMap<usize, ReturnReaching>,
     ) {
+        let matches = |s: SsaStorageKey, r: Option<(u64, u64)>| {
+            r.is_some_and(|(off, end)| {
+                s.space_id == active_reg_space
+                    && s.offset < end
+                    && off < s.offset.saturating_add(u64::from(s.size))
+            })
+        };
+        let is_ret = |s: SsaStorageKey| matches(s, primary_range) || matches(s, float_range);
         let mut pushed = Vec::new();
         if let Some(phis) = ssa.phis.get(&(block as u32)) {
             for phi in phis {
-                if is_ret_storage(phi.storage) {
+                if is_ret(phi.storage) {
                     stacks.entry(phi.storage).or_default().push(phi.output);
                     pushed.push(phi.storage);
                 }
@@ -511,11 +633,17 @@ pub(super) fn compute_return_reaching_values(
         if let Some(pcode_block) = pcode.blocks.get(block) {
             for (op_idx, op) in pcode_block.ops.iter().enumerate() {
                 if op.opcode == PcodeOpcode::Return {
-                    let snap: Vec<(SsaStorageKey, SsaValueId)> = stacks
-                        .iter()
-                        .filter_map(|(&s, st)| Some((s, *st.last()?)))
-                        .collect();
-                    out.insert(block, snap);
+                    let mut primary = Vec::new();
+                    let mut float = Vec::new();
+                    for (&s, st) in stacks.iter() {
+                        let Some(&vid) = st.last() else { continue };
+                        if matches(s, primary_range) {
+                            primary.push((s, vid));
+                        } else if matches(s, float_range) {
+                            float.push((s, vid));
+                        }
+                    }
+                    out.insert(block, ReturnReaching { primary, float });
                 }
                 let site = SsaOpSite {
                     block: block as u32,
@@ -524,7 +652,7 @@ pub(super) fn compute_return_reaching_values(
                 if let Some(outputs) = ssa.operation_outputs.get(&site) {
                     for piece in outputs {
                         if let Some(val) = ssa.value(piece.value)
-                            && is_ret_storage(val.storage)
+                            && is_ret(val.storage)
                         {
                             stacks.entry(val.storage).or_default().push(piece.value);
                             pushed.push(val.storage);
@@ -542,7 +670,7 @@ pub(super) fn compute_return_reaching_values(
                     for pieces in &effect.return_outputs {
                         for piece in pieces {
                             if let Some(val) = ssa.value(piece.value)
-                                && is_ret_storage(val.storage)
+                                && is_ret(val.storage)
                             {
                                 stacks.entry(val.storage).or_default().push(piece.value);
                                 pushed.push(val.storage);
@@ -551,7 +679,7 @@ pub(super) fn compute_return_reaching_values(
                     }
                     for &clob_id in &effect.clobber_outputs {
                         if let Some(val) = ssa.value(clob_id)
-                            && is_ret_storage(val.storage)
+                            && is_ret(val.storage)
                         {
                             stacks.entry(val.storage).or_default().push(clob_id);
                             pushed.push(val.storage);
@@ -568,7 +696,9 @@ pub(super) fn compute_return_reaching_values(
                 resolved_branch_inds,
                 ssa,
                 children,
-                is_ret_storage,
+                primary_range,
+                float_range,
+                active_reg_space,
                 stacks,
                 out,
             );
@@ -588,7 +718,9 @@ pub(super) fn compute_return_reaching_values(
             resolved_branch_inds,
             ssa,
             &children,
-            &is_ret_storage,
+            primary_range,
+            float_range,
+            active_reg_space,
             &mut stacks,
             &mut out,
         );
@@ -652,39 +784,32 @@ fn assemble_pieces(
     acc
 }
 
-/// Compute the contiguous written return-register pieces reaching `block_idx`'s
-/// `Return` terminator, honoring target endianness.
-pub(super) fn return_reaching_run(
-    block_idx: usize,
+fn contiguous_written_run(
+    snap: &[(SsaStorageKey, SsaValueId)],
+    base_off: u64,
+    width: u32,
     ssa: &NirScalarSsa,
-    reaching: &BTreeMap<usize, Vec<(SsaStorageKey, SsaValueId)>>,
-    options: &MlilPreviewOptions,
-    register_namer: &RegisterNamer,
+    is_big_endian: bool,
 ) -> Option<Vec<(SsaStorageKey, SsaValueId)>> {
-    let ret_off = options
-        .cspec_return_offset
-        .or(register_namer.return_offset)?;
-    let word = register_width_at(ret_off, options);
-    let ret_end = ret_off.saturating_add(u64::from(word));
-    let snap = reaching.get(&block_idx)?;
-
+    let end = base_off.saturating_add(u64::from(width));
     let mut written: Vec<(SsaStorageKey, SsaValueId)> = snap
         .iter()
         .copied()
-        .filter(|(_, val_id)| value_is_written(ssa, *val_id))
+        .filter(|(_, val_id)| {
+            value_is_written(ssa, *val_id) && !is_call_clobber_value(ssa, *val_id)
+        })
         .collect();
     if written.is_empty() {
         return None;
     }
     written.sort_by_key(|(s, _)| s.offset);
-
-    let mut run: Vec<(SsaStorageKey, SsaValueId)> = Vec::new();
+    let mut run = Vec::new();
     let mut total_bytes = 0u32;
-    if options.is_big_endian {
-        let mut cursor = ret_end;
+    if is_big_endian {
+        let mut cursor = end;
         for &(storage, val_id) in written.iter().rev() {
             let s_end = storage.offset.saturating_add(u64::from(storage.size));
-            if s_end == cursor && storage.offset >= ret_off {
+            if s_end == cursor && storage.offset >= base_off {
                 run.push((storage, val_id));
                 total_bytes = total_bytes.saturating_add(storage.size);
                 cursor = storage.offset;
@@ -692,10 +817,10 @@ pub(super) fn return_reaching_run(
         }
         run.reverse();
     } else {
-        let mut cursor = ret_off;
+        let mut cursor = base_off;
         for &(storage, val_id) in &written {
             if storage.offset == cursor
-                && storage.offset.saturating_add(u64::from(storage.size)) <= ret_end
+                && storage.offset.saturating_add(u64::from(storage.size)) <= end
             {
                 run.push((storage, val_id));
                 total_bytes = total_bytes.saturating_add(storage.size);
@@ -703,10 +828,37 @@ pub(super) fn return_reaching_run(
             }
         }
     }
-    if run.is_empty() || total_bytes == 0 || total_bytes > 8 {
-        return None;
-    }
-    Some(run)
+    (!run.is_empty() && total_bytes > 0 && total_bytes <= 8).then_some(run)
+}
+
+/// Compute the contiguous written return-register pieces reaching `block_idx`'s
+/// `Return` terminator, honoring target endianness.
+pub(super) fn return_reaching_run(
+    block_idx: usize,
+    ssa: &NirScalarSsa,
+    reaching: &BTreeMap<usize, ReturnReaching>,
+    options: &MlilPreviewOptions,
+    register_namer: &RegisterNamer,
+) -> Option<Vec<(SsaStorageKey, SsaValueId)>> {
+    let ret_off = options
+        .cspec_return_offset
+        .or(register_namer.return_offset)?;
+    let word = register_width_at(ret_off, options);
+    let snap = &reaching.get(&block_idx)?.primary;
+    contiguous_written_run(snap, ret_off, word, ssa, options.is_big_endian)
+}
+
+/// Compute the contiguous written float return-register pieces reaching `block_idx`.
+pub(super) fn float_return_reaching_run(
+    block_idx: usize,
+    ssa: &NirScalarSsa,
+    reaching: &BTreeMap<usize, ReturnReaching>,
+    options: &MlilPreviewOptions,
+) -> Option<Vec<(SsaStorageKey, SsaValueId)>> {
+    let float_off = options.cspec_float_return_offset?;
+    let word = register_width_at(float_off, options);
+    let snap = &reaching.get(&block_idx)?.float;
+    contiguous_written_run(snap, float_off, word, ssa, options.is_big_endian)
 }
 
 /// Recover the return expression and width for a block ending in `Return`.
@@ -719,14 +871,35 @@ pub(super) fn recover_return_expr(
     block_idx: usize,
     ssa: &NirScalarSsa,
     tables: &V2Tables,
-    reaching: &BTreeMap<usize, Vec<(SsaStorageKey, SsaValueId)>>,
+    reaching: &BTreeMap<usize, ReturnReaching>,
     options: &MlilPreviewOptions,
     register_namer: &RegisterNamer,
 ) -> Option<(PreHirExpr, NirType)> {
-    let run = return_reaching_run(block_idx, ssa, reaching, options, register_namer)?;
-    let total_bytes: u32 = run.iter().map(|(s, _)| s.size).sum();
-    let expr = assemble_pieces(&run, None, tables, options.is_big_endian, total_bytes)?;
-    Some((expr, uint_type(total_bytes)))
+    if let Some(run) = return_reaching_run(block_idx, ssa, reaching, options, register_namer) {
+        let total_bytes: u32 = run.iter().map(|(s, _)| s.size).sum();
+        let expr = assemble_pieces(&run, None, tables, options.is_big_endian, total_bytes)?;
+        let ty = if run.iter().all(|&(_, vid)| tables.value_is_float(vid))
+            && !matches!(float_type(total_bytes), NirType::Unknown)
+        {
+            float_type(total_bytes)
+        } else {
+            uint_type(total_bytes)
+        };
+        return Some((expr, ty));
+    }
+    if let Some(frun) = float_return_reaching_run(block_idx, ssa, reaching, options)
+        && frun.iter().any(|&(_, vid)| tables.value_is_float(vid))
+    {
+        let total_bytes: u32 = frun.iter().map(|(s, _)| s.size).sum();
+        let expr = assemble_pieces(&frun, None, tables, options.is_big_endian, total_bytes)?;
+        let ty = if !matches!(float_type(total_bytes), NirType::Unknown) {
+            float_type(total_bytes)
+        } else {
+            uint_type(total_bytes)
+        };
+        return Some((expr, ty));
+    }
+    None
 }
 
 /// Context for lowering one function's ops into flat PreHIR statements.
@@ -741,6 +914,7 @@ pub(super) struct OpLowerer<'a> {
     pub control: &'a ControlRegs,
     pub tables: &'a mut V2Tables,
     pub resolver: PointerResolver<'a>,
+    pub literals: LiteralResolver<'a>,
 }
 
 impl<'a> OpLowerer<'a> {
@@ -775,10 +949,10 @@ impl<'a> OpLowerer<'a> {
         self.exact_stack_addr_for_values(&ids)
     }
 
-    pub(super) fn lower_tail_call(
+    fn lower_tail_call_args(
         &mut self,
         tc: &RecoveredTailCall,
-    ) -> Result<FlatTerm, MlilPreviewError> {
+    ) -> Result<Vec<PreHirExpr>, MlilPreviewError> {
         let mut args = Vec::with_capacity(tc.args.len());
         for arg in &tc.args {
             match arg {
@@ -789,6 +963,20 @@ impl<'a> OpLowerer<'a> {
                         continue;
                     }
                     let total_bytes: u32 = pieces.iter().map(|(s, _)| s.size).sum();
+                    if pieces.len() == 1
+                        && let Some(raw) = eval_const_value(
+                            self.pcode,
+                            self.ssa,
+                            pieces[0].1,
+                            0,
+                            &mut BTreeSet::new(),
+                        )
+                        && let Some(lit_expr) =
+                            self.literals.resolve_constant(raw as u64, total_bytes)
+                    {
+                        args.push(lit_expr);
+                        continue;
+                    }
                     let expr = assemble_pieces(
                         pieces,
                         None,
@@ -808,9 +996,21 @@ impl<'a> OpLowerer<'a> {
                 }
             }
         }
+        Ok(args)
+    }
+
+    pub(super) fn lower_tail_call(
+        &mut self,
+        tc: &RecoveredTailCall,
+    ) -> Result<FlatTerm, MlilPreviewError> {
+        let target_name = tc
+            .target_name
+            .clone()
+            .ok_or(MlilPreviewError::UnsupportedPattern("builder_v2_tail_call"))?;
+        let args = self.lower_tail_call_args(tc)?;
         let call_expr = PreHirExpr::Call {
             origin: tc.origin,
-            target: tc.target_name.clone(),
+            target: target_name,
             args,
             ty: NirType::Unknown,
         };
@@ -822,6 +1022,102 @@ impl<'a> OpLowerer<'a> {
         Ok(FlatTerm::Leave { stmt })
     }
 
+    pub(super) fn lower_indirect_tail_call(
+        &mut self,
+        site: SsaOpSite,
+        op: &PcodeOp,
+        tc: Option<&RecoveredTailCall>,
+    ) -> Result<FlatTerm, MlilPreviewError> {
+        let target_vn = op
+            .inputs
+            .first()
+            .ok_or(MlilPreviewError::UnsupportedPattern(
+                "builder_v2_branch_ind",
+            ))?;
+        let target_expr = self.read_transfer_target(site, 0, target_vn)?;
+        let mut args = vec![target_expr];
+        if let Some(tc) = tc {
+            args.extend(self.lower_tail_call_args(tc)?);
+        }
+        let origin = Some(CallOrigin {
+            instruction_address: op.address,
+            pcode_sequence: op.seq_num,
+        });
+        let stmt_origin = StmtOrigin::at(op.address);
+        let call_expr = PreHirExpr::Call {
+            origin,
+            target: OPAQUE_INDIRECT_CALL.to_string(),
+            args,
+            ty: NirType::Unknown,
+        };
+        Ok(FlatTerm::Leave {
+            stmt: PreHirStmt::Return(Some(call_expr), stmt_origin),
+        })
+    }
+
+    fn read_transfer_target(
+        &mut self,
+        site: SsaOpSite,
+        input_index: usize,
+        vn: &Varnode,
+    ) -> Result<PreHirExpr, MlilPreviewError> {
+        if !self
+            .control
+            .is_non_sp_control_varnode(vn, self.register_namer)
+        {
+            return self.read_varnode(site, input_index, vn);
+        }
+        let mut cur_site = site;
+        let mut cur_idx = input_index;
+        let mut cur_vn = vn.clone();
+        for _ in 0..16 {
+            let use_site = SsaUseSite {
+                block: cur_site.block,
+                op: cur_site.op,
+                input: cur_idx as u32,
+            };
+            let Some(pieces) = self.ssa.operation_inputs.get(&use_site).cloned() else {
+                break;
+            };
+            if pieces.is_empty() {
+                break;
+            }
+            let first_val = self.ssa.value(pieces[0].value);
+            let Some(SsaValueDefinition::Operation(def_site)) = first_val.map(|v| v.definition)
+            else {
+                break;
+            };
+            let Some(def_op) = self
+                .pcode
+                .blocks
+                .get(def_site.block as usize)
+                .and_then(|b| b.ops.get(def_site.op as usize))
+            else {
+                break;
+            };
+            if !matches!(
+                def_op.opcode,
+                PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt
+            ) {
+                break;
+            }
+            let Some(src_vn) = def_op.inputs.first().cloned() else {
+                break;
+            };
+            if src_vn.is_constant
+                || !self
+                    .control
+                    .is_non_sp_control_varnode(&src_vn, self.register_namer)
+            {
+                return self.read_varnode(def_site, 0, &src_vn);
+            }
+            cur_site = def_site;
+            cur_idx = 0;
+            cur_vn = src_vn;
+        }
+        self.read_varnode(cur_site, cur_idx, &cur_vn)
+    }
+
     pub(super) fn read_varnode(
         &mut self,
         site: SsaOpSite,
@@ -829,7 +1125,11 @@ impl<'a> OpLowerer<'a> {
         vn: &Varnode,
     ) -> Result<PreHirExpr, MlilPreviewError> {
         if vn.is_constant {
-            return Ok(PreHirExpr::Const(const_u64(vn) as i64, uint_type(vn.size)));
+            let raw = const_u64(vn);
+            if let Some(lit) = self.literals.resolve_constant(raw, vn.size) {
+                return Ok(lit);
+            }
+            return Ok(PreHirExpr::Const(raw as i64, uint_type(vn.size)));
         }
         if let Some(tracked) = self.control.tracked_constant_for(vn) {
             return Ok(PreHirExpr::Const(tracked as i64, uint_type(vn.size)));
@@ -975,7 +1275,10 @@ impl<'a> OpLowerer<'a> {
             });
             return;
         }
-        if self.control.is_control_varnode(output, self.register_namer) {
+        if self
+            .control
+            .is_non_sp_control_varnode(output, self.register_namer)
+        {
             return;
         }
         if let Some(pieces) = self.ssa.operation_outputs.get(&site).cloned() {
@@ -1000,9 +1303,11 @@ impl<'a> OpLowerer<'a> {
             return Ok(());
         }
 
-        // Skip writes solely to machine-control registers (PC, SP, LR, hidden, tracked).
+        // Skip writes solely to non-SP machine-control registers (PC, LR, hidden, tracked).
         if let Some(output) = op.output.as_ref()
-            && self.control.is_control_varnode(output, self.register_namer)
+            && self
+                .control
+                .is_non_sp_control_varnode(output, self.register_namer)
             && !matches!(
                 op.opcode,
                 PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
@@ -1032,12 +1337,61 @@ impl<'a> OpLowerer<'a> {
             return Ok(());
         }
 
+        // Materialize folded pointer-width global/string-literal constants directly
+        // so PC-relative address pairs (LEA/ADRP+ADD/AUIPC+ADDI/LARL) record metadata.
+        if let Some(output) = op.output.as_ref()
+            && self.options.pointer_size > 0
+            && output.size == self.options.pointer_size
+            && matches!(
+                op.opcode,
+                PcodeOpcode::IntAdd
+                    | PcodeOpcode::IntSub
+                    | PcodeOpcode::IntOr
+                    | PcodeOpcode::PtrAdd
+                    | PcodeOpcode::PtrSub
+                    | PcodeOpcode::Copy
+                    | PcodeOpcode::Cast
+            )
+            && let Some(pieces) = self.ssa.operation_outputs.get(&site).cloned()
+            && pieces.len() == 1
+            && let Some(addr) = eval_const_value(
+                self.pcode,
+                self.ssa,
+                pieces[0].value,
+                0,
+                &mut BTreeSet::new(),
+            )
+            && let Some(addr_expr) = self.literals.resolve_constant(addr as u64, output.size)
+        {
+            self.write_access_pieces(
+                &pieces,
+                output.offset,
+                output.size,
+                addr_expr,
+                origin,
+                stmts,
+            );
+            return Ok(());
+        }
+
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::Indirect => {
                 let output = op.output.as_ref().ok_or(MlilPreviewError::LoweringFailed)?;
                 let input = op.inputs.first().ok_or(MlilPreviewError::LoweringFailed)?;
                 let rhs = self.read_varnode(site, 0, input)?;
-                let rhs = cast_expr(rhs, uint_type(output.size));
+                let out_is_float = self.ssa.operation_outputs.get(&site).is_some_and(|pieces| {
+                    pieces.len() == 1 && self.tables.value_is_float(pieces[0].value)
+                });
+                let rhs = if matches!(rhs, PreHirExpr::AddressOfGlobal(_))
+                    && output.size == self.options.pointer_size
+                {
+                    rhs
+                } else if out_is_float && !matches!(float_type(output.size), NirType::Unknown) {
+                    let coerced = coerce_float_operand(rhs, input);
+                    cast_expr(coerced, float_type(output.size))
+                } else {
+                    cast_expr(rhs, uint_type(output.size))
+                };
                 self.write_op_output(site, op, rhs, origin, stmts);
                 Ok(())
             }
@@ -1549,16 +1903,69 @@ impl<'a> OpLowerer<'a> {
             }
             PcodeOpcode::Load => {
                 let output = op.output.as_ref().ok_or(MlilPreviewError::LoweringFailed)?;
-                if self.control.is_control_varnode(output, self.register_namer) {
+                if self
+                    .control
+                    .is_non_sp_control_varnode(output, self.register_namer)
+                {
                     return Ok(());
                 }
-                let ty = uint_type(output.size);
-                if let Some(&(offset, size)) = self.liveness.exact_stack_mem.get(&site)
-                    && let Some(slot_id) = self.tables.stack_slot_binding(offset, size)
+                let out_is_float = self.ssa.operation_outputs.get(&site).is_some_and(|pieces| {
+                    pieces.len() == 1 && self.tables.value_is_float(pieces[0].value)
+                });
+                let slot_ty = self
+                    .liveness
+                    .exact_stack_mem
+                    .get(&site)
+                    .and_then(|&(offset, size)| self.tables.stack_slot_binding(offset, size))
+                    .map(|bid| self.tables.binding_type(bid).clone());
+                let ty = if (out_is_float || matches!(slot_ty, Some(NirType::Float { .. })))
+                    && !matches!(float_type(output.size), NirType::Unknown)
                 {
-                    let slot_expr = PreHirExpr::Var(self.tables.binding_name(slot_id).to_string());
-                    self.write_op_output(site, op, cast_expr(slot_expr, ty), origin, stmts);
-                    return Ok(());
+                    float_type(output.size)
+                } else {
+                    uint_type(output.size)
+                };
+                if let Some(&(offset, size)) = self.liveness.exact_stack_mem.get(&site) {
+                    if let Some(slot_id) = self.tables.stack_slot_binding(offset, size) {
+                        let slot_name = self.tables.binding_name(slot_id).to_string();
+                        let val_expr = if self.liveness.escaped_stack_offsets.contains(&offset) {
+                            PreHirExpr::Load {
+                                ptr: Box::new(PreHirExpr::AddressOfLocal(slot_name)),
+                                ty: ty.clone(),
+                            }
+                        } else {
+                            cast_expr(PreHirExpr::Var(slot_name), ty)
+                        };
+                        self.write_op_output(site, op, val_expr, origin, stmts);
+                        return Ok(());
+                    }
+                    if let Some((s_off, s_sz, slot_id)) =
+                        self.tables.containing_stack_slot(offset, size)
+                    {
+                        let rel = offset.saturating_sub(s_off) as u64;
+                        let shift_bytes = if self.options.is_big_endian {
+                            u64::from(s_sz)
+                                .saturating_sub(rel)
+                                .saturating_sub(u64::from(size))
+                        } else {
+                            rel
+                        };
+                        let slot_ty = uint_type(s_sz);
+                        let mut expr = cast_expr(
+                            PreHirExpr::Var(self.tables.binding_name(slot_id).to_string()),
+                            slot_ty.clone(),
+                        );
+                        if shift_bytes > 0 {
+                            expr = PreHirExpr::Binary {
+                                op: PreHirBinaryOp::Shr,
+                                lhs: Box::new(expr),
+                                rhs: Box::new(PreHirExpr::Const((shift_bytes * 8) as i64, slot_ty)),
+                                ty: uint_type(s_sz),
+                            };
+                        }
+                        self.write_op_output(site, op, cast_expr(expr, ty), origin, stmts);
+                        return Ok(());
+                    }
                 }
                 let ptr_idx = if op.inputs.len() >= 2 { 1 } else { 0 };
                 let ptr_expr = self.read_varnode(site, ptr_idx, &op.inputs[ptr_idx])?;
@@ -1576,17 +1983,123 @@ impl<'a> OpLowerer<'a> {
                 }
                 let val_idx = op.inputs.len() - 1;
                 let val_vn = &op.inputs[val_idx];
-                let ty = uint_type(val_vn.size);
-                let val_expr = cast_expr(self.read_varnode(site, val_idx, val_vn)?, ty.clone());
-                if let Some(&(offset, size)) = self.liveness.exact_stack_mem.get(&site)
-                    && let Some(slot_id) = self.tables.stack_slot_binding(offset, size)
-                {
-                    stmts.push(PreHirStmt::Assign {
-                        lhs: PreHirLValue::Var(self.tables.binding_name(slot_id).to_string()),
-                        rhs: val_expr,
-                        origin,
+                let val_use = SsaUseSite {
+                    block: site.block,
+                    op: site.op,
+                    input: val_idx as u32,
+                };
+                let val_is_float = self
+                    .ssa
+                    .operation_inputs
+                    .get(&val_use)
+                    .is_some_and(|pieces| {
+                        pieces.len() == 1 && self.tables.value_is_float(pieces[0].value)
                     });
-                    return Ok(());
+                let slot_ty = self
+                    .liveness
+                    .exact_stack_mem
+                    .get(&site)
+                    .and_then(|&(offset, size)| self.tables.stack_slot_binding(offset, size))
+                    .map(|bid| self.tables.binding_type(bid).clone());
+                let is_float = (val_is_float || matches!(slot_ty, Some(NirType::Float { .. })))
+                    && !matches!(float_type(val_vn.size), NirType::Unknown);
+                let ty = if is_float {
+                    float_type(val_vn.size)
+                } else {
+                    uint_type(val_vn.size)
+                };
+                let raw_val = self.read_varnode(site, val_idx, val_vn)?;
+                let val_expr = if is_float {
+                    cast_expr(coerce_float_operand(raw_val, val_vn), ty.clone())
+                } else {
+                    cast_expr(raw_val, ty.clone())
+                };
+                if let Some(&(offset, size)) = self.liveness.exact_stack_mem.get(&site) {
+                    if let Some(slot_id) = self.tables.stack_slot_binding(offset, size) {
+                        let slot_name = self.tables.binding_name(slot_id).to_string();
+                        let lhs = if self.liveness.escaped_stack_offsets.contains(&offset) {
+                            PreHirLValue::Deref {
+                                ptr: Box::new(PreHirExpr::AddressOfLocal(slot_name)),
+                                ty,
+                            }
+                        } else {
+                            PreHirLValue::Var(slot_name)
+                        };
+                        stmts.push(PreHirStmt::Assign {
+                            lhs,
+                            rhs: val_expr,
+                            origin,
+                        });
+                        return Ok(());
+                    }
+                    if let Some((s_off, s_sz, slot_id)) =
+                        self.tables.containing_stack_slot(offset, size)
+                    {
+                        let rel = offset.saturating_sub(s_off) as u64;
+                        let shift_bytes = if self.options.is_big_endian {
+                            u64::from(s_sz)
+                                .saturating_sub(rel)
+                                .saturating_sub(u64::from(size))
+                        } else {
+                            rel
+                        };
+                        let slot_name = self.tables.binding_name(slot_id).to_string();
+                        let slot_ty = uint_type(s_sz);
+                        let full_bits = u64::from(s_sz).saturating_mul(8);
+                        let full_mask = if full_bits >= 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << full_bits) - 1
+                        };
+                        let val_bits = u64::from(size).saturating_mul(8);
+                        let lo_mask = if val_bits >= 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << val_bits) - 1
+                        };
+                        let shift_bits = shift_bytes.saturating_mul(8);
+                        let clear_mask = !(lo_mask << shift_bits) & full_mask;
+                        let cleared = PreHirExpr::Binary {
+                            op: PreHirBinaryOp::And,
+                            lhs: Box::new(cast_expr(
+                                PreHirExpr::Var(slot_name.clone()),
+                                slot_ty.clone(),
+                            )),
+                            rhs: Box::new(PreHirExpr::Const(clear_mask as i64, slot_ty.clone())),
+                            ty: slot_ty.clone(),
+                        };
+                        let masked_val = PreHirExpr::Binary {
+                            op: PreHirBinaryOp::And,
+                            lhs: Box::new(cast_expr(val_expr, slot_ty.clone())),
+                            rhs: Box::new(PreHirExpr::Const(lo_mask as i64, slot_ty.clone())),
+                            ty: slot_ty.clone(),
+                        };
+                        let inserted = if shift_bits > 0 {
+                            PreHirExpr::Binary {
+                                op: PreHirBinaryOp::Shl,
+                                lhs: Box::new(masked_val),
+                                rhs: Box::new(PreHirExpr::Const(
+                                    shift_bits as i64,
+                                    slot_ty.clone(),
+                                )),
+                                ty: slot_ty.clone(),
+                            }
+                        } else {
+                            masked_val
+                        };
+                        let merged = PreHirExpr::Binary {
+                            op: PreHirBinaryOp::Or,
+                            lhs: Box::new(cleared),
+                            rhs: Box::new(inserted),
+                            ty: slot_ty,
+                        };
+                        stmts.push(PreHirStmt::Assign {
+                            lhs: PreHirLValue::Var(slot_name),
+                            rhs: merged,
+                            origin,
+                        });
+                        return Ok(());
+                    }
                 }
                 let ptr_idx = if op.inputs.len() >= 3 { 1 } else { 0 };
                 let ptr_expr = self.read_varnode(site, ptr_idx, &op.inputs[ptr_idx])?;
@@ -1600,83 +2113,58 @@ impl<'a> OpLowerer<'a> {
                 });
                 Ok(())
             }
+            PcodeOpcode::FloatAdd
+            | PcodeOpcode::FloatSub
+            | PcodeOpcode::FloatMult
+            | PcodeOpcode::FloatDiv
+            | PcodeOpcode::FloatEqual
+            | PcodeOpcode::FloatNotEqual
+            | PcodeOpcode::FloatLess
+            | PcodeOpcode::FloatLessEqual
+            | PcodeOpcode::FloatNeg
+            | PcodeOpcode::FloatInt2Float
+            | PcodeOpcode::FloatFloat2Float
+            | PcodeOpcode::FloatTrunc
+            | PcodeOpcode::FloatAbs
+            | PcodeOpcode::FloatSqrt
+            | PcodeOpcode::FloatCeil
+            | PcodeOpcode::FloatFloor
+            | PcodeOpcode::FloatRound
+            | PcodeOpcode::FloatNan => self.lower_float_op(site, op, origin, stmts),
             PcodeOpcode::ValueUserOp | PcodeOpcode::CallOther => {
-                let idx = op.inputs.first().map_or(0, const_u64);
-                let target = self
-                    .options
-                    .userops
-                    .get(&(idx as u32))
-                    .cloned()
-                    .unwrap_or_else(|| format!("__userop_{idx}"));
-                let mut args = Vec::with_capacity(op.inputs.len().saturating_sub(1));
-                for (in_idx, vn) in op.inputs.iter().enumerate().skip(1) {
-                    args.push(self.read_varnode(site, in_idx, vn)?);
-                }
-                let ret_ty = op
-                    .output
-                    .as_ref()
-                    .map_or(NirType::Unknown, |o| uint_type(o.size));
-                let call_expr = PreHirExpr::Call {
-                    origin: Some(CallOrigin {
-                        instruction_address: op.address,
-                        pcode_sequence: op.seq_num,
-                    }),
-                    target,
-                    args,
-                    ty: ret_ty,
-                };
-                let has_live_output = op.output.as_ref().is_some_and(|out| {
-                    (!out.is_constant && self.numbering.is_address_space(out.space_id))
-                        || self.ssa.operation_outputs.get(&site).is_some_and(|pieces| {
-                            pieces
-                                .iter()
-                                .any(|p| self.tables.binding_for_value(p.value).is_some())
-                        })
-                });
-                if has_live_output {
-                    self.write_op_output(site, op, call_expr, origin, stmts);
-                } else {
-                    stmts.push(PreHirStmt::Expr(call_expr, origin));
-                }
-                Ok(())
+                self.lower_userop_or_supervisor(site, op, origin, stmts)
             }
-            PcodeOpcode::Call | PcodeOpcode::CallInd => {
-                let Some(effect) = self.ssa.call_effects.get(&site).cloned() else {
-                    return Err(MlilPreviewError::UnsupportedPattern(
-                        "builder_v2_missing_call_effect",
-                    ));
-                };
-                let (target, resolved_ind) = if let Some(name) = effect.target {
-                    (name, false)
-                } else if op.opcode == PcodeOpcode::Call
-                    && let Some(first) = op.inputs.first()
-                {
-                    (format!("sub_{:x}", first.offset), false)
-                } else if let Some((_, name)) =
-                    resolve_call_ind_target(self.pcode, self.ssa, site, op, self.type_context)
-                {
-                    (name, true)
-                } else {
-                    return Err(MlilPreviewError::UnsupportedPattern(
-                        "builder_v2_indirect_call",
-                    ));
-                };
-                let proto_summary = resolved_ind
-                    .then(|| self.type_context?.call_prototype_summaries.get(&target))
-                    .flatten();
-                let arg_limit = proto_summary
-                    .and_then(|p| p.locked_exact_arity)
-                    .unwrap_or(usize::MAX);
-                let returns_void = resolved_ind
-                    && (proto_summary.is_some_and(|p| p.returns_void)
-                        || self
-                            .type_context
-                            .and_then(|ctx| ctx.call_result_is_source_value.get(&target).copied())
-                            == Some(false));
-                let mut args = Vec::with_capacity(effect.argument_inputs.len().min(arg_limit));
-                for pieces in effect.argument_inputs.iter().take(arg_limit) {
+            PcodeOpcode::Call | PcodeOpcode::CallInd => self.lower_call(site, op, origin, stmts),
+            _ => Err(MlilPreviewError::UnsupportedPattern("builder_v2_opcode")),
+        }
+    }
+
+    fn lower_effective_args(
+        &mut self,
+        effect: &SsaCallSiteEffect,
+        resolved_target: Option<&str>,
+    ) -> Result<Vec<PreHirExpr>, MlilPreviewError> {
+        let mut out = Vec::new();
+        for arg in effective_call_args(
+            self.ssa,
+            effect,
+            resolved_target,
+            self.options,
+            self.type_context,
+            self.register_namer,
+        ) {
+            match arg {
+                EffectiveCallArg::Unrecovered(width) => {
+                    out.push(PreHirExpr::Call {
+                        origin: None,
+                        target: UNRECOVERED_ARGUMENT.to_string(),
+                        args: Vec::new(),
+                        ty: uint_type(width),
+                    });
+                }
+                EffectiveCallArg::Pieces(pieces) => {
                     if let Some(addr_expr) = self.exact_stack_addr_for_pieces(pieces) {
-                        args.push(addr_expr);
+                        out.push(addr_expr);
                         continue;
                     }
                     let arg_bytes: u32 = pieces
@@ -1686,56 +2174,418 @@ impl<'a> OpLowerer<'a> {
                     if arg_bytes == 0 {
                         continue;
                     }
+                    if pieces.len() == 1
+                        && let Some(raw) = eval_const_value(
+                            self.pcode,
+                            self.ssa,
+                            pieces[0].value,
+                            0,
+                            &mut BTreeSet::new(),
+                        )
+                        && let Some(lit_expr) =
+                            self.literals.resolve_constant(raw as u64, arg_bytes)
+                    {
+                        out.push(lit_expr);
+                        continue;
+                    }
                     let arg_expr = self
                         .assemble_access_pieces(pieces, None, arg_bytes)
                         .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
-                    args.push(arg_expr);
+                    out.push(arg_expr);
                 }
-                let call_origin = Some(CallOrigin {
-                    instruction_address: op.address,
-                    pcode_sequence: op.seq_num,
-                });
-                if !returns_void
-                    && let Some(ret_pieces) = effect.return_outputs.first()
-                    && !ret_pieces.is_empty()
-                    && ret_pieces
-                        .iter()
-                        .any(|p| self.tables.binding_for_value(p.value).is_some())
-                {
-                    let ret_bytes: u32 = ret_pieces
-                        .iter()
-                        .filter_map(|p| Some(self.ssa.value(p.value)?.storage.size))
-                        .sum();
-                    let ret_base = ret_pieces
-                        .iter()
-                        .filter_map(|p| Some(self.ssa.value(p.value)?.storage.offset))
-                        .min()
-                        .unwrap_or(0);
-                    let ret_ty = uint_type(ret_bytes);
-                    let call_expr = PreHirExpr::Call {
-                        origin: call_origin,
-                        target,
-                        args,
-                        ty: ret_ty,
-                    };
-                    self.write_access_pieces(
-                        ret_pieces, ret_base, ret_bytes, call_expr, origin, stmts,
-                    );
-                } else {
-                    stmts.push(PreHirStmt::Expr(
-                        PreHirExpr::Call {
-                            origin: call_origin,
-                            target,
-                            args,
-                            ty: NirType::Unknown,
-                        },
-                        origin,
-                    ));
-                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn write_call_return_or_stmt(
+        &mut self,
+        call_origin: Option<CallOrigin>,
+        target: String,
+        args: Vec<PreHirExpr>,
+        ret_pieces: Option<&[SsaAccessPiece]>,
+        origin: StmtOrigin,
+        stmts: &mut Vec<PreHirStmt>,
+    ) {
+        if let Some(pieces) = ret_pieces
+            && !pieces.is_empty()
+            && pieces
+                .iter()
+                .any(|p| self.tables.binding_for_value(p.value).is_some())
+        {
+            let ret_bytes: u32 = pieces
+                .iter()
+                .filter_map(|p| Some(self.ssa.value(p.value)?.storage.size))
+                .sum();
+            let ret_base = pieces
+                .iter()
+                .filter_map(|p| Some(self.ssa.value(p.value)?.storage.offset))
+                .min()
+                .unwrap_or(0);
+            let all_float = pieces.iter().all(|p| self.tables.value_is_float(p.value));
+            let ret_ty = if all_float && !matches!(float_type(ret_bytes), NirType::Unknown) {
+                float_type(ret_bytes)
+            } else {
+                uint_type(ret_bytes)
+            };
+            let call_expr = PreHirExpr::Call {
+                origin: call_origin,
+                target,
+                args,
+                ty: ret_ty,
+            };
+            self.write_access_pieces(pieces, ret_base, ret_bytes, call_expr, origin, stmts);
+        } else {
+            stmts.push(PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: call_origin,
+                    target,
+                    args,
+                    ty: NirType::Unknown,
+                },
+                origin,
+            ));
+        }
+    }
+
+    fn lower_float_op(
+        &mut self,
+        site: SsaOpSite,
+        op: &PcodeOp,
+        origin: StmtOrigin,
+        stmts: &mut Vec<PreHirStmt>,
+    ) -> Result<(), MlilPreviewError> {
+        match op.opcode {
+            PcodeOpcode::FloatAdd
+            | PcodeOpcode::FloatSub
+            | PcodeOpcode::FloatMult
+            | PcodeOpcode::FloatDiv => {
+                let output = op.output.as_ref().ok_or(MlilPreviewError::LoweringFailed)?;
+                let fty = float_type(output.size);
+                let lhs =
+                    coerce_float_operand(self.read_varnode(site, 0, &op.inputs[0])?, &op.inputs[0]);
+                let rhs =
+                    coerce_float_operand(self.read_varnode(site, 1, &op.inputs[1])?, &op.inputs[1]);
+                let bin_op = match op.opcode {
+                    PcodeOpcode::FloatAdd => PreHirBinaryOp::Add,
+                    PcodeOpcode::FloatSub => PreHirBinaryOp::Sub,
+                    PcodeOpcode::FloatMult => PreHirBinaryOp::Mul,
+                    PcodeOpcode::FloatDiv => PreHirBinaryOp::Div,
+                    _ => unreachable!(),
+                };
+                self.write_op_output(
+                    site,
+                    op,
+                    PreHirExpr::Binary {
+                        op: bin_op,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                        ty: fty,
+                    },
+                    origin,
+                    stmts,
+                );
                 Ok(())
             }
-            _ => Err(MlilPreviewError::UnsupportedPattern("builder_v2_opcode")),
+            PcodeOpcode::FloatEqual
+            | PcodeOpcode::FloatNotEqual
+            | PcodeOpcode::FloatLess
+            | PcodeOpcode::FloatLessEqual => {
+                let lhs =
+                    coerce_float_operand(self.read_varnode(site, 0, &op.inputs[0])?, &op.inputs[0]);
+                let rhs =
+                    coerce_float_operand(self.read_varnode(site, 1, &op.inputs[1])?, &op.inputs[1]);
+                let expr = if matches!(
+                    op.opcode,
+                    PcodeOpcode::FloatEqual | PcodeOpcode::FloatNotEqual
+                ) && lhs == rhs
+                    && !expr_contains_call(&lhs)
+                {
+                    let is_nan = PreHirExpr::Call {
+                        origin: None,
+                        target: "__isnan".to_string(),
+                        args: vec![lhs],
+                        ty: NirType::Bool,
+                    };
+                    if op.opcode == PcodeOpcode::FloatNotEqual {
+                        is_nan
+                    } else {
+                        PreHirExpr::Unary {
+                            op: PreHirUnaryOp::Not,
+                            expr: Box::new(is_nan),
+                            ty: NirType::Bool,
+                        }
+                    }
+                } else {
+                    let cmp = match op.opcode {
+                        PcodeOpcode::FloatEqual => PreHirBinaryOp::Eq,
+                        PcodeOpcode::FloatNotEqual => PreHirBinaryOp::Ne,
+                        PcodeOpcode::FloatLess => PreHirBinaryOp::Lt,
+                        PcodeOpcode::FloatLessEqual => PreHirBinaryOp::Le,
+                        _ => unreachable!(),
+                    };
+                    PreHirExpr::Binary {
+                        op: cmp,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
+                        ty: NirType::Bool,
+                    }
+                };
+                self.write_op_output(site, op, expr, origin, stmts);
+                Ok(())
+            }
+            PcodeOpcode::FloatNeg => {
+                let output = op.output.as_ref().ok_or(MlilPreviewError::LoweringFailed)?;
+                let arg =
+                    coerce_float_operand(self.read_varnode(site, 0, &op.inputs[0])?, &op.inputs[0]);
+                self.write_op_output(
+                    site,
+                    op,
+                    PreHirExpr::Unary {
+                        op: PreHirUnaryOp::Neg,
+                        expr: Box::new(arg),
+                        ty: float_type(output.size),
+                    },
+                    origin,
+                    stmts,
+                );
+                Ok(())
+            }
+            PcodeOpcode::FloatInt2Float => {
+                let output = op.output.as_ref().ok_or(MlilPreviewError::LoweringFailed)?;
+                let in_vn = &op.inputs[0];
+                let expr = self.read_varnode(site, 0, in_vn)?;
+                let in_bits = in_vn.size.saturating_mul(8);
+                let non_negative_literal = in_bits > 0
+                    && in_bits <= 64
+                    && matches!(
+                        expr,
+                        PreHirExpr::Const(v, _)
+                            if v >= 0 && (v as u64) < (1u64 << (in_bits - 1))
+                    );
+                let signed_expr = if non_negative_literal || in_vn.size == 0 || in_vn.size > 16 {
+                    expr
+                } else {
+                    cast_expr(expr, sint_type(in_vn.size))
+                };
+                let converted = PreHirExpr::Cast {
+                    ty: float_type(output.size),
+                    expr: Box::new(signed_expr),
+                };
+                self.write_op_output(site, op, converted, origin, stmts);
+                Ok(())
+            }
+            PcodeOpcode::FloatFloat2Float => {
+                let output = op.output.as_ref().ok_or(MlilPreviewError::LoweringFailed)?;
+                let arg =
+                    coerce_float_operand(self.read_varnode(site, 0, &op.inputs[0])?, &op.inputs[0]);
+                let converted = PreHirExpr::Cast {
+                    ty: float_type(output.size),
+                    expr: Box::new(arg),
+                };
+                self.write_op_output(site, op, converted, origin, stmts);
+                Ok(())
+            }
+            PcodeOpcode::FloatTrunc => {
+                let output = op.output.as_ref().ok_or(MlilPreviewError::LoweringFailed)?;
+                let arg =
+                    coerce_float_operand(self.read_varnode(site, 0, &op.inputs[0])?, &op.inputs[0]);
+                let signed = op.asm_mnemonic.as_deref()
+                    != Some(crate::midend::cfg::UNSIGNED_FLOAT_TRUNC_LABEL);
+                let int_ty = if signed {
+                    sint_type(output.size)
+                } else {
+                    uint_type(output.size)
+                };
+                let converted = PreHirExpr::Cast {
+                    ty: int_ty,
+                    expr: Box::new(arg),
+                };
+                self.write_op_output(site, op, converted, origin, stmts);
+                Ok(())
+            }
+            PcodeOpcode::FloatAbs
+            | PcodeOpcode::FloatSqrt
+            | PcodeOpcode::FloatCeil
+            | PcodeOpcode::FloatFloor
+            | PcodeOpcode::FloatRound => {
+                let output = op.output.as_ref().ok_or(MlilPreviewError::LoweringFailed)?;
+                let fty = float_type(output.size);
+                let name = match (op.opcode, output.size) {
+                    (PcodeOpcode::FloatAbs, ..=4) => "fabsf",
+                    (PcodeOpcode::FloatAbs, 5..=8) => "fabs",
+                    (PcodeOpcode::FloatAbs, _) => "fabsl",
+                    (PcodeOpcode::FloatSqrt, ..=4) => "sqrtf",
+                    (PcodeOpcode::FloatSqrt, 5..=8) => "sqrt",
+                    (PcodeOpcode::FloatSqrt, _) => "sqrtl",
+                    (PcodeOpcode::FloatCeil, ..=4) => "ceilf",
+                    (PcodeOpcode::FloatCeil, 5..=8) => "ceil",
+                    (PcodeOpcode::FloatCeil, _) => "ceill",
+                    (PcodeOpcode::FloatFloor, ..=4) => "floorf",
+                    (PcodeOpcode::FloatFloor, 5..=8) => "floor",
+                    (PcodeOpcode::FloatFloor, _) => "floorl",
+                    (PcodeOpcode::FloatRound, ..=4) => "roundf",
+                    (PcodeOpcode::FloatRound, 5..=8) => "round",
+                    (PcodeOpcode::FloatRound, _) => "roundl",
+                    _ => unreachable!(),
+                };
+                let arg =
+                    coerce_float_operand(self.read_varnode(site, 0, &op.inputs[0])?, &op.inputs[0]);
+                let call_expr = PreHirExpr::Call {
+                    origin: None,
+                    target: name.to_string(),
+                    args: vec![arg],
+                    ty: fty,
+                };
+                self.write_op_output(site, op, call_expr, origin, stmts);
+                Ok(())
+            }
+            PcodeOpcode::FloatNan => {
+                let arg =
+                    coerce_float_operand(self.read_varnode(site, 0, &op.inputs[0])?, &op.inputs[0]);
+                let call_expr = PreHirExpr::Call {
+                    origin: None,
+                    target: "__isnan".to_string(),
+                    args: vec![arg],
+                    ty: NirType::Bool,
+                };
+                self.write_op_output(site, op, call_expr, origin, stmts);
+                Ok(())
+            }
+            _ => unreachable!(),
         }
+    }
+
+    fn lower_userop_or_supervisor(
+        &mut self,
+        site: SsaOpSite,
+        op: &PcodeOp,
+        origin: StmtOrigin,
+        stmts: &mut Vec<PreHirStmt>,
+    ) -> Result<(), MlilPreviewError> {
+        let idx = op.inputs.first().map_or(0, const_u64);
+        let fallback_target = self
+            .options
+            .userops
+            .get(&(idx as u32))
+            .cloned()
+            .unwrap_or_else(|| format!("__userop_{idx}"));
+        // `CallOther`/`ValueUserOp` are user p-code ops, not machine `call`
+        // instructions; keep `origin: None` so downstream verifiers do not shift
+        // machine call stubs.
+        let call_origin: Option<CallOrigin> = None;
+        let mut args = Vec::with_capacity(op.inputs.len().saturating_sub(1));
+        for (in_idx, vn) in op.inputs.iter().enumerate().skip(1) {
+            args.push(self.read_varnode(site, in_idx, vn)?);
+        }
+
+        let effect = (op.opcode == PcodeOpcode::CallOther)
+            .then(|| self.ssa.call_effects.get(&site).cloned())
+            .flatten();
+        let (target, effect_ret) = match effect {
+            Some(eff) => match &eff.kind {
+                SsaCallKind::Supervisor { userop } => {
+                    args.extend(self.lower_effective_args(&eff, None)?);
+                    (userop.clone(), eff.return_outputs.first().cloned())
+                }
+                SsaCallKind::UnknownUserop { userop } => (
+                    userop.clone().unwrap_or(fallback_target),
+                    op.output
+                        .is_none()
+                        .then(|| eff.return_outputs.first().cloned())
+                        .flatten(),
+                ),
+                SsaCallKind::Direct | SsaCallKind::Indirect => (fallback_target, None),
+            },
+            None => (fallback_target, None),
+        };
+
+        let has_live_output = op.output.as_ref().is_some_and(|out| {
+            (!out.is_constant && self.numbering.is_address_space(out.space_id))
+                || self.ssa.operation_outputs.get(&site).is_some_and(|pieces| {
+                    pieces
+                        .iter()
+                        .any(|p| self.tables.binding_for_value(p.value).is_some())
+                })
+        });
+        if has_live_output {
+            let ret_ty = op
+                .output
+                .as_ref()
+                .map_or(NirType::Unknown, |o| uint_type(o.size));
+            let call_expr = PreHirExpr::Call {
+                origin: call_origin,
+                target,
+                args,
+                ty: ret_ty,
+            };
+            self.write_op_output(site, op, call_expr, origin, stmts);
+        } else {
+            self.write_call_return_or_stmt(
+                call_origin,
+                target,
+                args,
+                effect_ret.as_deref(),
+                origin,
+                stmts,
+            );
+        }
+        Ok(())
+    }
+
+    fn lower_call(
+        &mut self,
+        site: SsaOpSite,
+        op: &PcodeOp,
+        origin: StmtOrigin,
+        stmts: &mut Vec<PreHirStmt>,
+    ) -> Result<(), MlilPreviewError> {
+        let Some(effect) = self.ssa.call_effects.get(&site).cloned() else {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "builder_v2_missing_call_effect",
+            ));
+        };
+        let mut args = Vec::new();
+        let (target, resolved_ind, resolved_target_name) = if let Some(name) = effect.target.clone()
+        {
+            (name, false, None)
+        } else if op.opcode == PcodeOpcode::Call
+            && let Some(first) = op.inputs.first()
+        {
+            (format!("sub_{:x}", first.offset), false, None)
+        } else if let Some((_, name)) =
+            resolve_call_ind_target(self.pcode, self.ssa, site, op, self.type_context)
+        {
+            (name.clone(), true, Some(name))
+        } else {
+            let callee_vn = op
+                .inputs
+                .first()
+                .ok_or(MlilPreviewError::UnsupportedPattern(
+                    "builder_v2_indirect_call",
+                ))?;
+            args.push(self.read_transfer_target(site, 0, callee_vn)?);
+            (OPAQUE_INDIRECT_CALL.to_string(), false, None)
+        };
+        let proto_summary = resolved_ind
+            .then(|| self.type_context?.call_prototype_summaries.get(&target))
+            .flatten();
+        let returns_void = resolved_ind
+            && (proto_summary.is_some_and(|p| p.returns_void)
+                || self
+                    .type_context
+                    .and_then(|ctx| ctx.call_result_is_source_value.get(&target).copied())
+                    == Some(false));
+        args.extend(self.lower_effective_args(&effect, resolved_target_name.as_deref())?);
+        let call_origin = Some(CallOrigin {
+            instruction_address: op.address,
+            pcode_sequence: op.seq_num,
+        });
+        let ret_pieces = (!returns_void)
+            .then(|| effect.return_outputs.first().map(Vec::as_slice))
+            .flatten();
+        self.write_call_return_or_stmt(call_origin, target, args, ret_pieces, origin, stmts);
+        Ok(())
     }
 
     pub(super) fn lower_branch_cond(

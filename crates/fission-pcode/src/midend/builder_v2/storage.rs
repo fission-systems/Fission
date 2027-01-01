@@ -7,7 +7,7 @@ use fission_cspec::RegisterNamer;
 use fission_midend_core::AbiRegisterNames;
 use fission_midend_core::ir::{
     BindingId, MlilPreviewOptions, NirBindingOrigin, NirScalarSsa, NirType, PreviewTypeContext,
-    SsaStorageKey, SsaValueDefinition, SsaValueId, StmtOrigin,
+    SsaOpSite, SsaStorageKey, SsaUseSite, SsaValueDefinition, SsaValueId, StmtOrigin,
 };
 use fission_midend_prehir::{
     FlatAbiContract, FlatBinding, FlatStorage, FlatStorageEntry, PreHirBinaryOp, PreHirExpr,
@@ -39,6 +39,245 @@ pub(super) fn sint_type(bytes: u32) -> NirType {
         },
         _ => NirType::Unknown,
     }
+}
+
+/// IEEE floating-point [`NirType`] for supported scalar float byte widths.
+pub(super) fn float_type(bytes: u32) -> NirType {
+    match bytes {
+        2 => NirType::Float { bits: 16 },
+        4 => NirType::Float { bits: 32 },
+        8 => NirType::Float { bits: 64 },
+        10 | 12 => NirType::Float { bits: 80 },
+        16 => NirType::Float { bits: 128 },
+        _ => NirType::Unknown,
+    }
+}
+
+pub(super) fn is_float_producing_op(opcode: PcodeOpcode) -> bool {
+    matches!(
+        opcode,
+        PcodeOpcode::FloatAdd
+            | PcodeOpcode::FloatSub
+            | PcodeOpcode::FloatMult
+            | PcodeOpcode::FloatDiv
+            | PcodeOpcode::FloatNeg
+            | PcodeOpcode::FloatAbs
+            | PcodeOpcode::FloatSqrt
+            | PcodeOpcode::FloatCeil
+            | PcodeOpcode::FloatFloor
+            | PcodeOpcode::FloatRound
+            | PcodeOpcode::FloatInt2Float
+            | PcodeOpcode::FloatFloat2Float
+    )
+}
+
+fn is_float_consuming_op(opcode: PcodeOpcode) -> bool {
+    matches!(
+        opcode,
+        PcodeOpcode::FloatAdd
+            | PcodeOpcode::FloatSub
+            | PcodeOpcode::FloatMult
+            | PcodeOpcode::FloatDiv
+            | PcodeOpcode::FloatEqual
+            | PcodeOpcode::FloatNotEqual
+            | PcodeOpcode::FloatLess
+            | PcodeOpcode::FloatLessEqual
+            | PcodeOpcode::FloatNeg
+            | PcodeOpcode::FloatAbs
+            | PcodeOpcode::FloatSqrt
+            | PcodeOpcode::FloatCeil
+            | PcodeOpcode::FloatFloor
+            | PcodeOpcode::FloatRound
+            | PcodeOpcode::FloatFloat2Float
+            | PcodeOpcode::FloatTrunc
+            | PcodeOpcode::FloatNan
+    )
+}
+
+fn can_carry_float_value(pcode: &PcodeFunction, ssa: &NirScalarSsa, val_id: SsaValueId) -> bool {
+    let Some(value) = ssa.value(val_id) else {
+        return false;
+    };
+    if matches!(float_type(value.storage.size), NirType::Unknown) {
+        return false;
+    }
+    match value.definition {
+        SsaValueDefinition::Input | SsaValueDefinition::Phi { .. } => true,
+        SsaValueDefinition::Operation(def_site) => pcode
+            .blocks
+            .get(def_site.block as usize)
+            .and_then(|b| b.ops.get(def_site.op as usize))
+            .is_some_and(|op| {
+                is_float_producing_op(op.opcode)
+                    || matches!(
+                        op.opcode,
+                        PcodeOpcode::Load
+                            | PcodeOpcode::Copy
+                            | PcodeOpcode::Cast
+                            | PcodeOpcode::Call
+                            | PcodeOpcode::CallInd
+                            | PcodeOpcode::CallOther
+                    )
+            }),
+    }
+}
+
+fn infer_float_values(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    liveness: &LiveSlice,
+) -> BTreeSet<SsaValueId> {
+    let mut float_vals = BTreeSet::new();
+    let mut worklist = Vec::new();
+    let seed =
+        |vid: SsaValueId, float_vals: &mut BTreeSet<SsaValueId>, worklist: &mut Vec<SsaValueId>| {
+            if liveness.live_values.contains(&vid)
+                && can_carry_float_value(pcode, ssa, vid)
+                && float_vals.insert(vid)
+            {
+                worklist.push(vid);
+            }
+        };
+
+    for &site in &liveness.live_ops {
+        let Some(op) = pcode
+            .blocks
+            .get(site.block as usize)
+            .and_then(|b| b.ops.get(site.op as usize))
+        else {
+            continue;
+        };
+        if is_float_producing_op(op.opcode)
+            && let Some(pieces) = ssa.operation_outputs.get(&site)
+            && pieces.len() == 1
+        {
+            seed(pieces[0].value, &mut float_vals, &mut worklist);
+        }
+        if is_float_consuming_op(op.opcode) {
+            for in_idx in 0..op.inputs.len() {
+                let use_site = SsaUseSite {
+                    block: site.block,
+                    op: site.op,
+                    input: in_idx as u32,
+                };
+                if let Some(pieces) = ssa.operation_inputs.get(&use_site)
+                    && pieces.len() == 1
+                {
+                    seed(pieces[0].value, &mut float_vals, &mut worklist);
+                }
+            }
+        }
+    }
+
+    // Build reverse copy/cast/phi adjacency across live values for one-pass fixpoint.
+    let mut copy_edges: BTreeMap<SsaValueId, Vec<SsaValueId>> = BTreeMap::new();
+    for &val_id in &liveness.live_values {
+        let Some(value) = ssa.value(val_id) else {
+            continue;
+        };
+        match value.definition {
+            SsaValueDefinition::Input => {}
+            SsaValueDefinition::Phi { block } => {
+                if let Some(phis) = ssa.phis.get(&block)
+                    && let Some(phi) = phis.iter().find(|p| p.output == val_id)
+                {
+                    for operand in &phi.operands {
+                        if let Some(op_val) = ssa.value(operand.value)
+                            && op_val.storage.size == value.storage.size
+                        {
+                            copy_edges.entry(val_id).or_default().push(operand.value);
+                            copy_edges.entry(operand.value).or_default().push(val_id);
+                        }
+                    }
+                }
+            }
+            SsaValueDefinition::Operation(def_site) => {
+                let Some(op) = pcode
+                    .blocks
+                    .get(def_site.block as usize)
+                    .and_then(|b| b.ops.get(def_site.op as usize))
+                else {
+                    continue;
+                };
+                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
+                    let use_site = SsaUseSite {
+                        block: def_site.block,
+                        op: def_site.op,
+                        input: 0,
+                    };
+                    if let Some(pieces) = ssa.operation_inputs.get(&use_site)
+                        && pieces.len() == 1
+                        && let Some(src_val) = ssa.value(pieces[0].value)
+                        && src_val.storage.size == value.storage.size
+                    {
+                        copy_edges.entry(val_id).or_default().push(pieces[0].value);
+                        copy_edges.entry(pieces[0].value).or_default().push(val_id);
+                    }
+                }
+            }
+        }
+    }
+
+    while let Some(vid) = worklist.pop() {
+        if let Some(neighbors) = copy_edges.get(&vid) {
+            for &next in neighbors {
+                seed(next, &mut float_vals, &mut worklist);
+            }
+        }
+    }
+    float_vals
+}
+
+fn stack_slot_is_float(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    liveness: &LiveSlice,
+    float_values: &BTreeSet<SsaValueId>,
+    offset: i64,
+    size: u32,
+) -> bool {
+    if matches!(float_type(size), NirType::Unknown) {
+        return false;
+    }
+    let mut store_count = 0usize;
+    let mut float_stores = 0usize;
+    for (&site, &(off, sz)) in &liveness.exact_stack_mem {
+        if off != offset || sz != size || !liveness.live_ops.contains(&site) {
+            continue;
+        }
+        let Some(op) = pcode
+            .blocks
+            .get(site.block as usize)
+            .and_then(|b| b.ops.get(site.op as usize))
+        else {
+            continue;
+        };
+        match op.opcode {
+            PcodeOpcode::Load => {
+                if ssa.operation_outputs.get(&site).is_some_and(|pieces| {
+                    pieces.len() == 1 && float_values.contains(&pieces[0].value)
+                }) {
+                    return true;
+                }
+            }
+            PcodeOpcode::Store => {
+                let val_idx = op.inputs.len().saturating_sub(1);
+                let use_site = SsaUseSite {
+                    block: site.block,
+                    op: site.op,
+                    input: val_idx as u32,
+                };
+                store_count += 1;
+                if ssa.operation_inputs.get(&use_site).is_some_and(|pieces| {
+                    pieces.len() == 1 && float_values.contains(&pieces[0].value)
+                }) {
+                    float_stores += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    store_count > 0 && float_stores == store_count
 }
 
 /// Canonical register width at `offset` from `options.sla_register_map`.
@@ -209,7 +448,11 @@ impl ControlRegs {
                 .any(|&(off, sz, _)| off == storage.offset && sz == storage.size)
     }
 
-    pub(super) fn is_control_varnode(&self, vn: &Varnode, register_namer: &RegisterNamer) -> bool {
+    pub(super) fn is_non_sp_control_varnode(
+        &self,
+        vn: &Varnode,
+        register_namer: &RegisterNamer,
+    ) -> bool {
         if vn.is_constant || !is_register_space_id(vn.space_id) {
             return false;
         }
@@ -223,8 +466,27 @@ impl ControlRegs {
         overlaps(&self.pc_ranges)
             || overlaps(&self.hidden_ranges)
             || self.tracked_constant_for(vn).is_some()
-            || register_namer.is_stack_pointer_varnode(vn)
             || register_namer.is_return_target_register(vn)
+    }
+
+    pub(super) fn is_control_varnode(&self, vn: &Varnode, register_namer: &RegisterNamer) -> bool {
+        self.is_non_sp_control_varnode(vn, register_namer)
+            || register_namer.is_stack_pointer_varnode(vn)
+    }
+
+    pub(super) fn is_non_sp_control_storage(
+        &self,
+        storage: SsaStorageKey,
+        register_namer: &RegisterNamer,
+    ) -> bool {
+        let vn = Varnode {
+            space_id: storage.space_id,
+            offset: storage.offset,
+            size: storage.size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        self.is_non_sp_control_varnode(&vn, register_namer)
     }
 
     pub(super) fn is_control_storage(
@@ -370,10 +632,14 @@ impl V2Tables {
             }
         }
 
+        let float_values = infer_float_values(pcode, ssa, liveness);
+
         // Allocate bindings only for demand-live, non-control SSA values.
+        // Demand-live stack-pointer values are allowed so raw `offset == 0`
+        // stack reads (e.g. ELF `_start`) bind canonically to `rsp`/`sp`.
         for value in &ssa.values {
             if !liveness.live_values.contains(&value.id)
-                || control.is_control_storage(value.storage, register_namer)
+                || control.is_non_sp_control_storage(value.storage, register_namer)
             {
                 continue;
             }
@@ -447,9 +713,16 @@ impl V2Tables {
                 fallback
             };
 
+            let val_ty = if float_values.contains(&value.id)
+                && !matches!(float_type(value.storage.size), NirType::Unknown)
+            {
+                float_type(value.storage.size)
+            } else {
+                uint_type(value.storage.size)
+            };
             let id = tables.alloc_binding(
                 name,
-                uint_type(value.storage.size),
+                val_ty,
                 storage,
                 Some(NirBindingOrigin::Temp),
                 register_origin,
@@ -501,7 +774,8 @@ impl V2Tables {
 
         // Discover exact stack slots solely from live stack ops and escaped addresses.
         let stack_arg_base = stack_arg_base(options);
-        let mut stack_param_slots = BTreeSet::<(i64, u32)>::new();
+        let word_i64 = i64::from(word.max(1));
+        let mut stack_param_by_offset = BTreeMap::<i64, u32>::new();
         let mut stack_local_slots = BTreeSet::<(i64, u32)>::new();
 
         for (&site, &(offset, size)) in &liveness.exact_stack_mem {
@@ -525,16 +799,29 @@ impl V2Tables {
                                 .is_some_and(|v| v.definition == SsaValueDefinition::Input)
                         })
                     });
-            if offset >= stack_arg_base && is_entry_read {
-                stack_param_slots.insert((offset, size));
+            let rel = offset.saturating_sub(stack_arg_base);
+            let slot_delta = rel / word_i64;
+            let slot_start = stack_arg_base.saturating_add(slot_delta.saturating_mul(word_i64));
+            if offset >= stack_arg_base
+                && is_entry_read
+                && rel >= 0
+                && i128::from(offset - slot_start) + i128::from(size) <= i128::from(word_i64)
+            {
+                let cover_sz = if offset == slot_start { size } else { word };
+                stack_param_by_offset
+                    .entry(slot_start)
+                    .and_modify(|max_sz| *max_sz = (*max_sz).max(cover_sz))
+                    .or_insert(cover_sz);
             } else {
                 stack_local_slots.insert((offset, size));
             }
         }
 
+        let stack_param_slots: BTreeSet<(i64, u32)> = stack_param_by_offset.into_iter().collect();
+
         for &offset in &liveness.escaped_stack_offsets {
             if offset != 0
-                && offset < stack_arg_base
+                && !stack_param_slots.iter().any(|&(o, _)| o == offset)
                 && !stack_local_slots.iter().any(|&(o, _)| o == offset)
             {
                 stack_local_slots.insert((offset, word));
@@ -546,20 +833,62 @@ impl V2Tables {
             stack_local_slots.remove(slot);
         }
 
-        let reg_param_count = tables.param_ids.len();
-        for (idx, (offset, size)) in stack_param_slots.into_iter().enumerate() {
+        // Collapse narrow non-escaped views strictly contained inside a wider
+        // scalar slot so partial-overlap reads/writes share one storage slot.
+        let all_scalar_slots: Vec<(i64, u32)> = stack_param_slots
+            .iter()
+            .chain(stack_local_slots.iter())
+            .copied()
+            .filter(|&(_, sz)| sz <= 8)
+            .collect();
+        stack_local_slots.retain(|&(off, sz)| {
+            !all_scalar_slots.iter().any(|&(w_off, w_sz)| {
+                sz < w_sz
+                    && i128::from(w_off) <= i128::from(off)
+                    && i128::from(off) + i128::from(sz) <= i128::from(w_off) + i128::from(w_sz)
+                    && !(liveness.escaped_stack_offsets.contains(&off) && off != w_off)
+            })
+        });
+
+        let mut used_param_slots: BTreeSet<usize> = tables
+            .param_ids
+            .iter()
+            .filter_map(|&bid| match tables.bindings.get(bid.0 as usize)?.origin {
+                Some(NirBindingOrigin::ParamIndex(i)) => Some(i),
+                _ => None,
+            })
+            .collect();
+        let mut fallback_param_locals = Vec::new();
+        for (offset, size) in stack_param_slots {
+            let rel = offset.saturating_sub(stack_arg_base);
+            let Ok(slot_delta) = usize::try_from(rel / word_i64) else {
+                fallback_param_locals.push((offset, size));
+                continue;
+            };
+            let abi_slot = int_param_offsets.len().saturating_add(slot_delta);
+            let param_name = format!("param_{}", abi_slot + 1);
+            if used_param_slots.contains(&abi_slot) || used_names.contains(&param_name) {
+                fallback_param_locals.push((offset, size));
+                continue;
+            }
+            used_param_slots.insert(abi_slot);
+            used_names.insert(param_name.clone());
             let storage = tables.intern_storage(FlatStorage::Stack {
                 offset,
                 size,
                 cfa_offset: Some(offset),
             });
-            let param_name = format!("param_{}", reg_param_count + idx + 1);
-            used_names.insert(param_name.clone());
+            let slot_ty = if stack_slot_is_float(pcode, ssa, liveness, &float_values, offset, size)
+            {
+                float_type(size)
+            } else {
+                uint_type(size)
+            };
             let id = tables.alloc_binding(
                 param_name,
-                uint_type(size),
+                slot_ty,
                 storage,
-                Some(NirBindingOrigin::ParamIndex(reg_param_count + idx)),
+                Some(NirBindingOrigin::ParamIndex(abi_slot)),
                 None,
                 Vec::new(),
             );
@@ -570,6 +899,7 @@ impl V2Tables {
                 .entry(offset)
                 .or_insert((size, id));
         }
+        stack_local_slots.extend(fallback_param_locals);
 
         // Avoid duplicate names when two differently sized views share one offset.
         for (offset, size) in stack_local_slots {
@@ -590,9 +920,15 @@ impl V2Tables {
                 size,
                 cfa_offset: Some(offset),
             });
+            let slot_ty = if stack_slot_is_float(pcode, ssa, liveness, &float_values, offset, size)
+            {
+                float_type(size)
+            } else {
+                uint_type(size)
+            };
             let id = tables.alloc_binding(
                 name,
-                uint_type(size),
+                slot_ty,
                 storage,
                 Some(NirBindingOrigin::StackOffset(offset)),
                 None,
@@ -672,8 +1008,32 @@ impl V2Tables {
         &self.bindings[id.0 as usize].ty
     }
 
+    pub(super) fn value_is_float(&self, id: SsaValueId) -> bool {
+        self.binding_for_value(id)
+            .is_some_and(|bid| matches!(self.binding_type(bid), NirType::Float { .. }))
+    }
+
     pub(super) fn stack_slot_binding(&self, offset: i64, size: u32) -> Option<BindingId> {
         self.stack_slot_bindings.get(&(offset, size)).copied()
+    }
+
+    pub(super) fn containing_stack_slot(
+        &self,
+        offset: i64,
+        size: u32,
+    ) -> Option<(i64, u32, BindingId)> {
+        let access_end = i128::from(offset) + i128::from(size);
+        self.stack_slot_bindings
+            .iter()
+            .filter_map(|(&(s_off, s_sz), &bid)| {
+                let s_end = i128::from(s_off) + i128::from(s_sz);
+                (s_sz <= 8
+                    && s_sz >= size
+                    && i128::from(s_off) <= i128::from(offset)
+                    && access_end <= s_end)
+                    .then_some((s_off, s_sz, bid))
+            })
+            .min_by_key(|&(_, s_sz, _)| s_sz)
     }
 
     pub(super) fn stack_slot_by_offset(&self, offset: i64) -> Option<BindingId> {

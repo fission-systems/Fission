@@ -5,8 +5,10 @@
 //! independently verifiable [`FlatPreHirFunction`] in one pass with zero
 //! cloning, zero thread-local side channels, and zero per-ISA branches (ADR 0009).
 
+mod calls;
 mod cfg_split;
 mod edge_copies;
+mod literals;
 mod liveness;
 mod lower_op;
 mod storage;
@@ -24,7 +26,7 @@ use fission_midend_core::ir::{
     StmtOrigin, ValidationMode,
 };
 use fission_midend_prehir::{
-    BlockId, FlatBlock, FlatPreHirFunction, FlatSideMetadata, FlatSwitchCase, FlatTerm, PreHirExpr,
+    BlockId, FlatBlock, FlatPreHirFunction, FlatSwitchCase, FlatTerm, PreHirExpr,
 };
 use fission_midend_ssa::call_effects::active_register_space;
 use fission_midend_ssa::dynamic_guards::PointerResolver;
@@ -36,6 +38,7 @@ use fission_pcode_ir::{PcodeFunction, PcodeOpcode};
 
 use self::cfg_split::{SplitTermTarget, split_and_normalize_cfg};
 use self::edge_copies::place_edge_copies;
+use self::literals::LiteralResolver;
 use self::liveness::compute_live_slice;
 use self::lower_op::{
     OpLowerer, TailCallArg, compute_return_reaching_values, compute_tail_call_reaching_values,
@@ -180,6 +183,7 @@ pub fn build_flat_prehir(
         control: &control,
         tables: &mut tables,
         resolver: PointerResolver::new(&split.pcode, &ssa, options),
+        literals: LiteralResolver::new(options, binary),
     };
 
     for (block_idx, pcode_block) in split.pcode.blocks.iter().enumerate() {
@@ -261,7 +265,9 @@ pub fn build_flat_prehir(
                 only_computes = false;
                 lowerer.lower_tail_call(tc)?
             }
-            SplitTermTarget::IndirectBranch { .. } => match resolved_branch_inds.get(&block_idx) {
+            SplitTermTarget::IndirectBranch { targets } => match resolved_branch_inds
+                .get(&block_idx)
+            {
                 Some(ResolvedBranchInd::Jump(dst)) => FlatTerm::Jump {
                     target: BlockId(*dst as u32),
                 },
@@ -299,9 +305,21 @@ pub fn build_flat_prehir(
                     }
                 }
                 None => {
-                    return Err(MlilPreviewError::UnsupportedPattern(
-                        "builder_v2_branch_ind",
-                    ));
+                    if targets.is_empty()
+                        && let Some(op_idx) = pcode_block.ops.len().checked_sub(1)
+                    {
+                        let op = &pcode_block.ops[op_idx];
+                        let site = SsaOpSite {
+                            block: block_idx as u32,
+                            op: op_idx as u32,
+                        };
+                        only_computes = false;
+                        lowerer.lower_indirect_tail_call(site, op, tail_calls.get(&block_idx))?
+                    } else {
+                        return Err(MlilPreviewError::UnsupportedPattern(
+                            "builder_v2_branch_ind",
+                        ));
+                    }
                 }
             },
             SplitTermTarget::Fallthrough(Some(next)) => FlatTerm::Jump {
@@ -321,7 +339,7 @@ pub fn build_flat_prehir(
         });
     }
 
-    drop(lowerer);
+    let metadata = lowerer.literals.into_metadata();
     let mut landing_pads: Vec<BlockId> = split
         .landing_pads
         .iter()
@@ -348,7 +366,7 @@ pub fn build_flat_prehir(
         return_type,
         surface_return_type_name: None,
         abi,
-        metadata: FlatSideMetadata::default(),
+        metadata,
         stats: NirBuildStats::default(),
     })
 }
