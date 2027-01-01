@@ -299,6 +299,11 @@ pub(super) fn collect_direct_internal_callee_targets(pcode: &PcodeFunction) -> B
             std::iter::once(block.start_address).chain(block.ops.iter().map(|op| op.address))
         })
         .collect();
+    callees.extend(
+        masked_callee_targets(pcode)
+            .into_iter()
+            .filter(|address| !local_addresses.contains(address)),
+    );
     for block in &pcode.blocks {
         for op in &block.ops {
             let Some(target) = op.inputs.first() else {
@@ -322,6 +327,25 @@ pub(super) fn collect_direct_internal_callee_targets(pcode: &PcodeFunction) -> B
         }
     }
     callees
+}
+
+pub(super) fn masked_callee_targets(pcode: &PcodeFunction) -> BTreeSet<u64> {
+    let mut targets = BTreeSet::new();
+    let mut spaces = None;
+    for block in &pcode.blocks {
+        for (idx, op) in block.ops.iter().enumerate() {
+            if op.opcode != PcodeOpcode::CallInd {
+                continue;
+            }
+            let numbering = *spaces
+                .get_or_insert_with(|| fission_pcode::space::PcodeSpaceNumbering::detect(pcode));
+            if let Some(address) = fission_pcode::midend::masked_call_address(block, idx, numbering)
+            {
+                targets.insert(address);
+            }
+        }
+    }
+    targets
 }
 
 type CalleeSummary = Option<(NirCallEffectSummary, Option<NirCallPrototypeSummary>)>;
@@ -684,5 +708,63 @@ mod tests {
         };
         let targets = collect_direct_internal_callee_targets(&pcode);
         assert_eq!(targets, BTreeSet::from([0x2000, 0x3000]));
+    }
+
+    #[test]
+    fn callee_summaries_follow_proven_masked_targets_only() {
+        let tmp = Varnode {
+            space_id: 2,
+            offset: 0x80,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op = |opcode, output, inputs| PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0x1000,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        let mask = op(
+            PcodeOpcode::IntAnd,
+            Some(tmp.clone()),
+            vec![Varnode::constant(0x3001, 8), Varnode::constant(-2, 8)],
+        );
+        let call = op(PcodeOpcode::CallInd, None, vec![tmp.clone()]);
+        let partial = op(
+            PcodeOpcode::Copy,
+            Some(Varnode {
+                size: 1,
+                ..tmp.clone()
+            }),
+            vec![Varnode::constant(0, 1)],
+        );
+        let barrier = op(PcodeOpcode::Call, None, vec![Varnode::constant(0x2000, 8)]);
+        let skip = op(
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(2, 4), tmp],
+        );
+        for (ops, expected) in [
+            (vec![mask.clone(), call.clone()], BTreeSet::from([0x3000])),
+            (vec![mask.clone(), partial, call.clone()], BTreeSet::new()),
+            (
+                vec![mask.clone(), barrier, call.clone()],
+                BTreeSet::from([0x2000]),
+            ),
+            (vec![skip, mask, call], BTreeSet::new()),
+        ] {
+            let pcode = PcodeFunction {
+                blocks: vec![PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![],
+                    ops,
+                }],
+            };
+            assert_eq!(collect_direct_internal_callee_targets(&pcode), expected);
+        }
     }
 }

@@ -194,6 +194,37 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// A pointer computed in straight-line code, for example a PC-relative
+    /// address whose low mode bit is cleared before a link-register write.
+    /// Read every input at its own use. A load, overlapping write or call
+    /// barrier breaks the proof, as does an ambiguous callee identity.
+    pub(in crate::midend::builder) fn masked_call_target_at(
+        &self,
+        target: &Varnode,
+        scope: LoweringSite,
+    ) -> Option<String> {
+        let block = self.pcode.blocks.get(scope.block_idx)?;
+        if target.size != self.options.pointer_size
+            || block.ops.get(scope.op_idx)?.inputs.first()? != target
+        {
+            return None;
+        }
+        let address =
+            crate::midend::masked_call_address(block, scope.op_idx, self.pcode_space_numbering)?;
+        if let Some(ctx) = self.type_context {
+            if ctx.ambiguous_call_targets.contains(&address) {
+                return None;
+            }
+            if let Some(callee) = ctx.call_target_refs.get(&address) {
+                return Some(sanitize_c_identifier(&callee.symbol));
+            }
+        }
+        let binary = self.binary?;
+        let callee = binary.function_at_exact(address)?;
+        binary.executable_section_containing(address)?;
+        Some(sanitize_c_identifier(&callee.display_name()))
+    }
+
     pub(super) fn resolve_indirect_scalar_call_target_name(
         &mut self,
         target: &Varnode,

@@ -30,6 +30,14 @@ impl<'a> PreviewBuilder<'a> {
         if op.opcode != PcodeOpcode::CallInd {
             return None;
         }
+        if let Some(carrier) = crate::midend::computed_target::masked_call_carrier(
+            block,
+            call_idx,
+            self.pcode_space_numbering,
+            self.options.pointer_size,
+        ) {
+            return self.param_index_for_varnode(carrier, true);
+        }
         let mut cursor = op.inputs.first()?.clone();
         // Follow a short copy/zext chain to a register-space carrier.
         for _ in 0..6 {
@@ -172,13 +180,18 @@ impl<'a> PreviewBuilder<'a> {
         call_idx: usize,
     ) -> Option<&'a fission_midend_core::ir::NirCallPrototypeSummary> {
         let op = block.ops.get(call_idx)?;
-        if op.opcode != PcodeOpcode::BranchInd {
-            return self.exact_call_prototype_summary(op);
-        }
         let jump = LoweringSite {
             block_idx: block.index as usize,
             op_idx: call_idx,
         };
+        if op.opcode == PcodeOpcode::CallInd
+            && let Some(target) = self.masked_call_target_at(op.inputs.first()?, jump)
+        {
+            return self.type_context?.call_prototype_summaries.get(&target);
+        }
+        if op.opcode != PcodeOpcode::BranchInd {
+            return self.exact_call_prototype_summary(op);
+        }
         let address = self.constant_value_at(op.inputs.first()?, jump)?;
         let target = self.external_jump_target_name(address)?;
         self.type_context?.call_prototype_summaries.get(&target)

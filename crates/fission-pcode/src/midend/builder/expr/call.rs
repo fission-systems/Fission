@@ -93,6 +93,14 @@ impl<'a> PreviewBuilder<'a> {
                 name
             } else if let Some(name) = self.resolve_direct_call_target_identity(op, target) {
                 name
+            } else if op.opcode == PcodeOpcode::CallInd
+                && let Some(site) = self.current_lowering_site
+                && let Some(name) = self.masked_call_target_at(target, site)
+            {
+                self.telemetry
+                    .call_targets
+                    .call_target_indirect_const_resolved_count += 1;
+                name
             } else {
                 match self.lower_varnode(target, visiting) {
                     Ok(PreHirExpr::Const(val, _)) => {
