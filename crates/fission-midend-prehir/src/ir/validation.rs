@@ -788,7 +788,7 @@ fn validate_prehir_stmt_list(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_prehir_lvalue(
+pub(super) fn validate_prehir_lvalue(
     lhs: &PreHirLValue,
     invariants: IrInvariantSet,
     declared_bindings: Option<&BTreeSet<&str>>,
@@ -891,7 +891,7 @@ fn validate_prehir_lvalue(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_prehir_expr(
+pub(super) fn validate_prehir_expr(
     expr: &PreHirExpr,
     invariants: IrInvariantSet,
     declared_bindings: Option<&BTreeSet<&str>>,
