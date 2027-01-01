@@ -2023,6 +2023,10 @@
 <td><a href="0045-fission-model-owns-model-file-formats/">0045</a></td>
 <td>The leaf crate <code>fission-model</code> owns AI model file formats; the loader asks it and never loads a model file as a program; a verdict of no known risk has to be earned, so every verdict is <code>unknown</code> until pickle is analyzed (Proposed, 2026-12-30)</td>
 </tr>
+<tr>
+<td><a href="0046-ssa-native-flat-prehir-builder/">0046</a></td>
+<td>Replace <code>PreviewBuilder</code> via a staged, opt-in (<code>FISSION_BUILDER=v2</code>) SSA-native builder emitting immutable <code>FlatPreHirFunction</code> in <code>fission-midend-prehir</code>, feed <code>&amp;FlatPreHirFunction</code> directly into FCS without <code>StructuringHost</code> cloning, lock onto FCS as the sole structurer, and delete legacy structuring drivers and <code>PreviewBuilder</code> (<code>NB-00</code>–<code>NB-10+</code>) (Accepted, 2027-01-01)</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>
