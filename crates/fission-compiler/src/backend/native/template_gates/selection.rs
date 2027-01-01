@@ -22,13 +22,13 @@ enum Value {
     Result(Alu),
 }
 
-fn binary(op: PcodeOpcode, a: Value, b: Value, lhs: u64, rhs: u64) -> Option<Value> {
+fn binary(op: PcodeOpcode, a: Value, b: Value, inputs: (u64, u64)) -> Option<Value> {
     use PcodeOpcode::*;
     use Value::*;
     match (op, a, b) {
         (IntSub, Literal(x), Literal(y)) => Some(Literal(x.wrapping_sub(y))),
         (IntAnd, Input(x), Literal(63)) => Some(Count(x)),
-        (_, Input(x), Input(y)) if (x, y) == (lhs, rhs) => Some(Result(match op {
+        (_, Input(x), Input(y)) if (x, y) == inputs => Some(Result(match op {
             IntAdd => Alu::Add,
             IntSub => Alu::Sub,
             IntAnd => Alu::And,
@@ -36,7 +36,7 @@ fn binary(op: PcodeOpcode, a: Value, b: Value, lhs: u64, rhs: u64) -> Option<Val
             IntXor => Alu::Xor,
             _ => return None,
         })),
-        (_, Input(x), Count(y)) if (x, y) == (lhs, rhs) => Some(Result(match op {
+        (_, Input(x), Count(y)) if (x, y) == inputs => Some(Result(match op {
             IntLeft => Alu::Shl,
             IntRight => Alu::Shr,
             IntSRight => Alu::Sar,
@@ -51,43 +51,71 @@ struct Effects {
     scratch_flags: Vec<Varnode>,
 }
 
+struct Inputs<'a> {
+    lhs: &'a Varnode,
+    rhs: &'a Varnode,
+    temps: Vec<(&'a Varnode, Value)>,
+}
+
+impl<'a> Inputs<'a> {
+    fn read(&self, v: &Varnode) -> Option<Value> {
+        if v.size != 8 {
+            return None;
+        }
+        if v.is_constant {
+            return Some(Value::Literal(v.constant_val as u64));
+        }
+        if v == self.lhs || v == self.rhs {
+            return Some(Value::Input(v.offset));
+        }
+        self.temps
+            .iter()
+            .find(|(key, _)| *key == v)
+            .map(|(_, value)| *value)
+    }
+
+    fn define(&mut self, out: &'a Varnode, unique: u64, value: Value) -> Option<()> {
+        if out.is_constant || out.space_id != unique || out.size != 8 {
+            return None;
+        }
+        if self.temps.iter().any(|(v, _)| v.overlaps(out)) {
+            return None;
+        }
+        self.temps.push((out, value));
+        Some(())
+    }
+}
+
 impl Effects {
+    fn scratch_write(&self, out: &Varnode, opcode: PcodeOpcode) -> bool {
+        self.scratch_flags.contains(out)
+            && matches!(
+                opcode,
+                PcodeOpcode::IntCarry
+                    | PcodeOpcode::IntSCarry
+                    | PcodeOpcode::IntSLess
+                    | PcodeOpcode::IntEqual
+            )
+    }
+
     /// Read the two original inputs until the single, final destination
     /// write. This also covers rd == lhs, rd == rhs and lhs == rhs.
     fn classify(&self, ops: &[PcodeOp], [rd, lhs, rhs]: [&Varnode; 3]) -> Option<Alu> {
-        let mut temps: Vec<(&Varnode, Value)> = Vec::new();
+        let mut inputs = Inputs {
+            lhs,
+            rhs,
+            temps: Vec::new(),
+        };
         for (index, op) in ops.iter().enumerate() {
             let out = op.output.as_ref()?;
-            let read = |v: &Varnode| {
-                if v.size != 8 {
-                    None
-                } else if v.is_constant {
-                    Some(Value::Literal(v.constant_val as u64))
-                } else if v == lhs || v == rhs {
-                    Some(Value::Input(v.offset))
-                } else {
-                    temps
-                        .iter()
-                        .find(|(key, _)| *key == v)
-                        .map(|(_, value)| *value)
-                }
-            };
             let value = match op.inputs.as_slice() {
-                [v] if op.opcode == PcodeOpcode::Copy => read(v)?,
+                [v] if op.opcode == PcodeOpcode::Copy => inputs.read(v)?,
                 [a, b] => {
-                    let (a, b) = (read(a)?, read(b)?);
-                    if self.scratch_flags.contains(out)
-                        && matches!(
-                            op.opcode,
-                            PcodeOpcode::IntCarry
-                                | PcodeOpcode::IntSCarry
-                                | PcodeOpcode::IntSLess
-                                | PcodeOpcode::IntEqual
-                        )
-                    {
+                    let (a, b) = (inputs.read(a)?, inputs.read(b)?);
+                    if self.scratch_write(out, op.opcode) {
                         continue;
                     }
-                    binary(op.opcode, a, b, lhs.offset, rhs.offset)?
+                    binary(op.opcode, a, b, (lhs.offset, rhs.offset))?
                 }
                 _ => return None,
             };
@@ -97,14 +125,7 @@ impl Effects {
                     _ => None,
                 };
             }
-            if out.is_constant
-                || out.space_id != self.unique
-                || out.size != 8
-                || temps.iter().any(|(v, _)| v.overlaps(out))
-            {
-                return None;
-            }
-            temps.push((out, value));
+            inputs.define(out, self.unique, value)?;
         }
         None
     }
@@ -180,6 +201,14 @@ fn accepts_registers(form: &Form, regs: &[Register]) -> bool {
         })
 }
 
+/// Enumerate ordered triples including every operand alias.
+fn triples(regs: &[Register]) -> impl Iterator<Item = [&Register; 3]> {
+    regs.iter().flat_map(move |rd| {
+        regs.iter()
+            .flat_map(move |lhs| regs.iter().map(move |rhs| [rd, lhs, rhs]))
+    })
+}
+
 fn derive(target: &Target, source: &mut String) {
     let frontend = RuntimeSleighFrontend::new_uncached(target.language).expect("the spec");
     let (effects, regs) = registers(target, &frontend);
@@ -218,18 +247,13 @@ fn derive(target: &Target, source: &mut String) {
             target.language
         );
         let form = target.forms[id].name;
-        for rd in &regs {
-            for lhs in &regs {
-                for rhs in &regs {
-                    let tuple = [rd, lhs, rhs];
-                    assert_eq!(
-                        classify(id, tuple),
-                        Some(alu),
-                        "{form} {:?}",
-                        tuple.map(|r| &r.operand)
-                    );
-                }
-            }
+        for tuple in triples(&regs) {
+            assert_eq!(
+                classify(id, tuple),
+                Some(alu),
+                "{form} {:?}",
+                tuple.map(|r| &r.operand)
+            );
         }
         writeln!(source, "            Alu::{alu:?} => Self::{form},").unwrap();
     }

@@ -536,3 +536,37 @@ fn llvm_objdump_reads_every_emitted_instruction() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The caller and the helper must agree even when the helper is called
+/// in isolation, with only the standard scalar return register observed.
+#[test]
+fn rv64_integer_helpers_return_the_requested_scalar_in_a0() {
+    for (ty, op, args, expected) in [
+        ("uint64_t", "%", [23, 5], 3),
+        ("uint64_t", "/", [23, 5], 4),
+        ("int64_t", "%", [-23, 5], -3),
+        ("int64_t", "/", [23, -5], -4),
+    ] {
+        let source = format!("{ty} result({ty} x, {ty} y) {{ return x {op} y; }}");
+        let image = Image::link_object(&object(&source, Isa::Riscv64));
+        let helpers: Vec<_> = image
+            .symbols
+            .keys()
+            .filter(|name| name.starts_with(".Lfission_"))
+            .cloned()
+            .collect();
+        assert_eq!(helpers.len(), 1, "{source}: {helpers:?}");
+        let mut machine = Machine::new(Isa::Riscv64, image);
+        assert_eq!(
+            machine.call("result", &args).unwrap() as i64,
+            expected,
+            "{source}"
+        );
+        assert_eq!(
+            machine.call(&helpers[0], &args).unwrap() as i64,
+            expected,
+            "{source}: {} scalar ABI",
+            helpers[0]
+        );
+    }
+}

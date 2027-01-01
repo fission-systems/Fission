@@ -1,6 +1,8 @@
 //! RV64I encoder (LP64, no `M`, no compressed instructions). Multiplication by
 //! a variable and every division call a helper emitted into the same object.
 
+use std::collections::BTreeSet;
+
 use fission_sleigh::runtime::Operand;
 
 use super::asm::{Alu, Assembler, Cmp, CodeBuffer, Label, LocalSymbol, Pending, Reg};
@@ -34,8 +36,23 @@ const R_RISCV_PCREL_HI20: u32 = 23;
 const R_RISCV_PCREL_LO12_I: u32 = 24;
 
 const MULTIPLY: &str = ".Lfission_mul";
-const UNSIGNED_DIVIDE: &str = ".Lfission_udivmod";
-const SIGNED_DIVIDE: &str = ".Lfission_sdivmod";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Division {
+    signed: bool,
+    remainder: bool,
+}
+
+impl Division {
+    fn symbol(self) -> &'static str {
+        match (self.signed, self.remainder) {
+            (false, false) => ".Lfission_udiv",
+            (false, true) => ".Lfission_urem",
+            (true, false) => ".Lfission_sdiv",
+            (true, true) => ".Lfission_srem",
+        }
+    }
+}
 
 fn number(reg: Reg) -> u32 {
     match reg {
@@ -62,8 +79,7 @@ pub(super) struct Riscv64 {
     code: CodeBuffer,
     anchors: usize,
     multiplies: bool,
-    divides_unsigned: bool,
-    divides_signed: bool,
+    divisions: BTreeSet<Division>,
 }
 
 impl Riscv64 {
@@ -72,8 +88,7 @@ impl Riscv64 {
             code: CodeBuffer::default(),
             anchors: 0,
             multiplies: false,
-            divides_unsigned: false,
-            divides_signed: false,
+            divisions: BTreeSet::new(),
         }
     }
 
@@ -237,55 +252,53 @@ impl Riscv64 {
         self.ret();
     }
 
-    /// Restoring division: quotient in `a0`, remainder in `a1`. Only touches
-    /// `t0`..`t3`.
-    fn emit_unsigned_divide_helper(&mut self) -> Label {
-        let entry = self.code.label();
-        self.code.bind(entry);
-        self.define(UNSIGNED_DIVIDE);
+    /// Each helper is a scalar leaf. A caller needs only a0 after the
+    /// call, even when it requested the remainder.
+    fn emit_divide_helper(&mut self, op: Division) {
+        self.define(op.symbol());
+        if op.signed {
+            // Divide unsigned magnitudes, including the magnitude of MIN.
+            // Keep the dividend sign for %, or XOR both signs for /.
+            self.srai(T5, A0, 63);
+            self.srai(T6, A1, 63);
+            self.xor(A0, A0, T5);
+            self.sub(A0, A0, T5);
+            self.xor(A1, A1, T6);
+            self.sub(A1, A1, T6);
+            if !op.remainder {
+                self.xor(T5, T5, T6);
+            }
+        }
         let top = self.code.label();
-        self.mv(T0, ZERO);
+        if !op.remainder {
+            self.mv(T0, ZERO);
+        }
         self.mv(T1, ZERO);
         self.addi(T2, ZERO, 64);
         self.code.bind(top);
-        // Before step `i` the remainder is below `2^i`, so this never overflows.
+        // Before step i the remainder is below 2^i, so this never overflows.
         self.slli(T1, T1, 1);
         self.srli(T3, A0, 63);
         self.or(T1, T1, T3);
         self.slli(A0, A0, 1);
-        self.slli(T0, T0, 1);
-        self.skip_if(Rv64::Bltu, T1, A1, 12);
+        if !op.remainder {
+            self.slli(T0, T0, 1);
+        }
+        self.skip_if(Rv64::Bltu, T1, A1, if op.remainder { 8 } else { 12 });
         self.sub(T1, T1, A1);
-        self.with_immediate(Rv64::Ori, T0, T0, 1);
+        if !op.remainder {
+            self.with_immediate(Rv64::Ori, T0, T0, 1);
+        }
         self.addi(T2, T2, -1);
         self.skip_if(Rv64::Beq, T2, ZERO, 8);
         self.jump_to(ZERO, top);
-        self.mv(A0, T0);
-        self.mv(A1, T1);
-        self.ret();
-        entry
-    }
-
-    /// Divide the magnitudes, then restore the signs: the quotient is negative
-    /// when the operand signs differ, the remainder follows the dividend.
-    fn emit_signed_divide_helper(&mut self, unsigned: Label) {
-        self.define(SIGNED_DIVIDE);
-        self.addi(SP, SP, -16);
-        self.memory(Rv64::Sd, RA, SP, 8);
-        self.srai(T5, A0, 63);
-        self.srai(T6, A1, 63);
-        self.xor(A0, A0, T5);
-        self.sub(A0, A0, T5);
-        self.xor(A1, A1, T6);
-        self.sub(A1, A1, T6);
-        self.xor(T6, T6, T5);
-        self.jump_to(RA, unsigned);
-        self.xor(A0, A0, T6);
-        self.sub(A0, A0, T6);
-        self.xor(A1, A1, T5);
-        self.sub(A1, A1, T5);
-        self.memory(Rv64::Ld, RA, SP, 8);
-        self.addi(SP, SP, 16);
+        let value = if op.remainder { T1 } else { T0 };
+        if op.signed {
+            self.xor(A0, value, T5);
+            self.sub(A0, A0, T5);
+        } else {
+            self.mv(A0, value);
+        }
         self.ret();
     }
 }
@@ -392,17 +405,12 @@ impl Assembler for Riscv64 {
     }
 
     fn divide(&mut self, rd: Reg, lhs: Reg, rhs: Reg, signed: bool, remainder: bool) {
-        let helper = if signed {
-            self.divides_signed = true;
-            SIGNED_DIVIDE
-        } else {
-            self.divides_unsigned = true;
-            UNSIGNED_DIVIDE
-        };
+        let op = Division { signed, remainder };
+        self.divisions.insert(op);
         self.mv(A0, number(lhs));
         self.mv(A1, number(rhs));
-        self.call_symbol(helper);
-        self.mv(number(rd), if remainder { A1 } else { A0 });
+        self.call_symbol(op.symbol());
+        self.mv(number(rd), A0);
     }
 
     fn compare(&mut self, cmp: Cmp, rd: Reg, lhs: Reg, rhs: Reg) {
@@ -485,11 +493,8 @@ impl Assembler for Riscv64 {
         if self.multiplies {
             self.emit_multiply_helper();
         }
-        if self.divides_unsigned || self.divides_signed {
-            let unsigned = self.emit_unsigned_divide_helper();
-            if self.divides_signed {
-                self.emit_signed_divide_helper(unsigned);
-            }
+        for op in std::mem::take(&mut self.divisions) {
+            self.emit_divide_helper(op);
         }
         self.code
             .resolve(|branch, address, target| RISCV64.branch(branch, address, target))?;
