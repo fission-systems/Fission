@@ -379,8 +379,30 @@ pub(super) fn build_abi_contract(
         is_big_endian: options.is_big_endian,
         suppress_entry_register_params: false,
         variadic_fixed_arity: None,
-        debug_cfa_stack_offset_bias: None,
+        debug_cfa_stack_offset_bias: Some(cfa_stack_offset_bias(options)),
     }
+}
+
+/// Offset converting builder frame coordinates (`entry_SP`-relative) to CFA
+/// coordinates: on call-pushes-return-address ISAs `entry_SP = CFA - word`.
+pub(super) fn cfa_stack_offset_bias(options: &MlilPreviewOptions) -> i64 {
+    let word = options.pointer_size.max(1);
+    if options.calling_convention.call_pushes_return_address() {
+        i64::from(word)
+    } else {
+        0
+    }
+}
+
+/// Whole-width binding allocated for a contiguous multi-piece operation or call
+/// output so downstream reads can reuse the full value without `|`/`<<` splits.
+#[derive(Clone, Debug)]
+pub(super) struct WholeOutput {
+    pub space_id: u64,
+    pub base_offset: u64,
+    pub total_bytes: u32,
+    pub binding: BindingId,
+    pub piece_values: Vec<SsaValueId>,
 }
 
 /// Names mapped to fixed constant values from `.pspec` `<context_data><tracked_set>`.
@@ -448,11 +470,9 @@ impl ControlRegs {
                 .any(|&(off, sz, _)| off == storage.offset && sz == storage.size)
     }
 
-    pub(super) fn is_non_sp_control_varnode(
-        &self,
-        vn: &Varnode,
-        register_namer: &RegisterNamer,
-    ) -> bool {
+    /// Registers that never hold general data values (PC, hidden, tracked context),
+    /// excluding the return-target register (`lr`) which functions may reuse as scratch.
+    pub(super) fn is_hard_control_varnode(&self, vn: &Varnode) -> bool {
         if vn.is_constant || !is_register_space_id(vn.space_id) {
             return false;
         }
@@ -466,7 +486,25 @@ impl ControlRegs {
         overlaps(&self.pc_ranges)
             || overlaps(&self.hidden_ranges)
             || self.tracked_constant_for(vn).is_some()
-            || register_namer.is_return_target_register(vn)
+    }
+
+    pub(super) fn is_hard_control_storage(&self, storage: SsaStorageKey) -> bool {
+        let vn = Varnode {
+            space_id: storage.space_id,
+            offset: storage.offset,
+            size: storage.size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        self.is_hard_control_varnode(&vn)
+    }
+
+    pub(super) fn is_non_sp_control_varnode(
+        &self,
+        vn: &Varnode,
+        register_namer: &RegisterNamer,
+    ) -> bool {
+        self.is_hard_control_varnode(vn) || register_namer.is_return_target_register(vn)
     }
 
     pub(super) fn is_control_varnode(&self, vn: &Varnode, register_namer: &RegisterNamer) -> bool {
@@ -527,6 +565,10 @@ pub(super) struct V2Tables {
     pub bindings: Vec<FlatBinding>,
     ssa_value_binding: Vec<Option<BindingId>>,
     pub param_ids: Vec<BindingId>,
+    pub active_reg_space: u64,
+    pub reg_param_bindings: Vec<(usize, u64, u32, BindingId)>,
+    pub whole_op_outputs: BTreeMap<SsaOpSite, WholeOutput>,
+    pub pure_piece_extract_vars: BTreeSet<String>,
     pub stack_slot_bindings: BTreeMap<(i64, u32), BindingId>,
     pub stack_offset_lookup: BTreeMap<i64, (u32, BindingId)>,
     pub entry_inits: Vec<PreHirStmt>,
@@ -551,6 +593,10 @@ impl V2Tables {
             bindings: Vec::new(),
             ssa_value_binding: vec![None; ssa.values.len()],
             param_ids: Vec::new(),
+            active_reg_space: 0,
+            reg_param_bindings: Vec::new(),
+            whole_op_outputs: BTreeMap::new(),
+            pure_piece_extract_vars: BTreeSet::new(),
             stack_slot_bindings: BTreeMap::new(),
             stack_offset_lookup: BTreeMap::new(),
             entry_inits: Vec::new(),
@@ -559,6 +605,7 @@ impl V2Tables {
 
         let reachable: BTreeSet<usize> = (0..pcode.blocks.len()).collect();
         let active_reg_space = active_register_space(pcode, &reachable);
+        tables.active_reg_space = active_reg_space;
         let word = options.pointer_size.max(1);
         let int_param_offsets: &[u64] = options
             .cspec_param_offsets
@@ -634,12 +681,23 @@ impl V2Tables {
 
         let float_values = infer_float_values(pcode, ssa, liveness);
 
-        // Allocate bindings only for demand-live, non-control SSA values.
+        // Allocate bindings only for demand-live, non-hard-control SSA values.
         // Demand-live stack-pointer values are allowed so raw `offset == 0`
         // stack reads (e.g. ELF `_start`) bind canonically to `rsp`/`sp`.
+        // Entry `Input` return-target (`lr`) stays non-data (preserved spill),
+        // while redefined demand-live `lr` values become ordinary scratch data.
         for value in &ssa.values {
+            let is_entry_return_target = value.definition == SsaValueDefinition::Input
+                && register_namer.is_return_target_register(&Varnode {
+                    space_id: value.storage.space_id,
+                    offset: value.storage.offset,
+                    size: value.storage.size,
+                    is_constant: false,
+                    constant_val: 0,
+                });
             if !liveness.live_values.contains(&value.id)
-                || control.is_non_sp_control_storage(value.storage, register_namer)
+                || control.is_hard_control_storage(value.storage)
+                || is_entry_return_target
             {
                 continue;
             }
@@ -764,16 +822,139 @@ impl V2Tables {
                 } else {
                     shifted
                 };
+                let extract_name = tables.binding_name(id).to_string();
+                tables.pure_piece_extract_vars.insert(extract_name.clone());
                 tables.entry_inits.push(PreHirStmt::Assign {
-                    lhs: PreHirLValue::Var(tables.binding_name(id).to_string()),
+                    lhs: PreHirLValue::Var(extract_name),
                     rhs,
                     origin: StmtOrigin::NONE,
                 });
             }
         }
 
+        tables.reg_param_bindings = reg_param_bindings;
+
+        // Pre-allocate one whole-width binding for every live multi-piece op or
+        // primary call return output whose pieces contiguously cover a single space.
+        for &site in &liveness.live_ops {
+            let candidate = ssa
+                .operation_outputs
+                .get(&site)
+                .map(Vec::as_slice)
+                .filter(|pieces| pieces.len() >= 2)
+                .or_else(|| {
+                    ssa.call_effects
+                        .get(&site)
+                        .and_then(|e| e.return_outputs.first())
+                        .map(Vec::as_slice)
+                        .filter(|pieces| pieces.len() >= 2)
+                });
+            let Some(pieces) = candidate else {
+                continue;
+            };
+            if !pieces
+                .iter()
+                .any(|p| tables.binding_for_value(p.value).is_some())
+            {
+                continue;
+            }
+            let mut resolved = Vec::with_capacity(pieces.len());
+            let mut valid = true;
+            for p in pieces {
+                let Some(val) = ssa.value(p.value) else {
+                    valid = false;
+                    break;
+                };
+                if val.definition != SsaValueDefinition::Operation(site) {
+                    valid = false;
+                    break;
+                }
+                resolved.push((val.storage, p.value));
+            }
+            if !valid {
+                continue;
+            }
+            let space_id = resolved[0].0.space_id;
+            if resolved.iter().any(|(s, _)| s.space_id != space_id) {
+                continue;
+            }
+            resolved.sort_by_key(|(s, _)| s.offset);
+            let base_offset = resolved[0].0.offset;
+            let mut cursor = base_offset;
+            let mut total_bytes = 0u32;
+            let mut contiguous = true;
+            for &(s, _) in &resolved {
+                if s.size == 0 || s.offset != cursor {
+                    contiguous = false;
+                    break;
+                }
+                cursor = cursor.saturating_add(u64::from(s.size));
+                total_bytes = total_bytes.saturating_add(s.size);
+            }
+            if !contiguous || total_bytes == 0 || total_bytes > 16 {
+                continue;
+            }
+            let is_reg = is_register_space_id(space_id);
+            let flat_storage = if is_reg {
+                FlatStorage::Register {
+                    space_id,
+                    offset: base_offset,
+                    size: total_bytes,
+                }
+            } else {
+                FlatStorage::Temp { size: total_bytes }
+            };
+            let storage = tables.intern_storage(flat_storage);
+            let all_float = resolved.iter().all(|&(_, vid)| float_values.contains(&vid));
+            let ty = if all_float && !matches!(float_type(total_bytes), NirType::Unknown) {
+                float_type(total_bytes)
+            } else {
+                uint_type(total_bytes)
+            };
+            let base_name = format!("w_{}_{}", site.block, site.op);
+            let name = if used_names.insert(base_name.clone()) {
+                base_name
+            } else {
+                let mut suffix = 1u32;
+                loop {
+                    let cand = format!("w_{}_{}_{suffix}", site.block, site.op);
+                    if used_names.insert(cand.clone()) {
+                        break cand;
+                    }
+                    suffix += 1;
+                }
+            };
+            let instr_addrs = pcode
+                .blocks
+                .get(site.block as usize)
+                .and_then(|b| b.ops.get(site.op as usize))
+                .map(|op| vec![op.address])
+                .unwrap_or_default();
+            let register_origin = is_reg.then_some((base_offset, total_bytes));
+            let binding = tables.alloc_binding(
+                name,
+                ty,
+                storage,
+                Some(NirBindingOrigin::Temp),
+                register_origin,
+                instr_addrs,
+            );
+            let piece_values = resolved.into_iter().map(|(_, vid)| vid).collect();
+            tables.whole_op_outputs.insert(
+                site,
+                WholeOutput {
+                    space_id,
+                    base_offset,
+                    total_bytes,
+                    binding,
+                    piece_values,
+                },
+            );
+        }
+
         // Discover exact stack slots solely from live stack ops and escaped addresses.
         let stack_arg_base = stack_arg_base(options);
+        let cfa_bias = cfa_stack_offset_bias(options);
         let word_i64 = i64::from(word.max(1));
         let mut stack_param_by_offset = BTreeMap::<i64, u32>::new();
         let mut stack_local_slots = BTreeSet::<(i64, u32)>::new();
@@ -876,7 +1057,7 @@ impl V2Tables {
             let storage = tables.intern_storage(FlatStorage::Stack {
                 offset,
                 size,
-                cfa_offset: Some(offset),
+                cfa_offset: offset.checked_sub(cfa_bias),
             });
             let slot_ty = if stack_slot_is_float(pcode, ssa, liveness, &float_values, offset, size)
             {
@@ -918,7 +1099,7 @@ impl V2Tables {
             let storage = tables.intern_storage(FlatStorage::Stack {
                 offset,
                 size,
-                cfa_offset: Some(offset),
+                cfa_offset: offset.checked_sub(cfa_bias),
             });
             let slot_ty = if stack_slot_is_float(pcode, ssa, liveness, &float_values, offset, size)
             {
@@ -994,6 +1175,10 @@ impl V2Tables {
             None,
             Vec::new(),
         )
+    }
+
+    pub(super) fn lookup_whole_op_output(&self, site: SsaOpSite) -> Option<&WholeOutput> {
+        self.whole_op_outputs.get(&site)
     }
 
     pub(super) fn binding_for_value(&self, id: SsaValueId) -> Option<BindingId> {

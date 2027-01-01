@@ -240,25 +240,18 @@ fn big_endian_ppc64_subregister_param_and_low_word_return() {
     )]);
     let flat_hi = build_and_validate(&pcode_hi, "ppc_hi32", &opts, None);
     let hi_shifts_32 = flat_hi.blocks[0].stmts.iter().any(|stmt| {
-        matches!(
-            stmt,
-            PreHirStmt::Assign {
-                rhs: PreHirExpr::Cast { expr, .. },
-                ..
-            } if matches!(
-                expr.as_ref(),
-                PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Shr,
-                    rhs,
-                    ..
-                } if matches!(rhs.as_ref(), PreHirExpr::Const(32, _))
-            )
-        )
-    });
+        format!("{stmt:?}").contains("op: Shr") && format!("{stmt:?}").contains("Const(32,")
+    }) || matches!(
+        &flat_hi.blocks[0].term,
+        FlatTerm::Return {
+            value: Some(val),
+            ..
+        } if format!("{val:?}").contains("op: Shr") && format!("{val:?}").contains("Const(32,")
+    );
     assert!(
         hi_shifts_32,
         "BE high 32-bit sub-register must shift right by 32: {:?}",
-        flat_hi.blocks[0].stmts
+        flat_hi.blocks[0]
     );
 }
 
@@ -583,7 +576,15 @@ fn pointer_deref_stack_local_and_direct_call_work_via_call_effects() {
                 rhs: PreHirExpr::AddressOfLocal(_),
                 ..
             }
-        )),
+        )) || flat.blocks[0].stmts.iter().any(|s| {
+            matches!(
+                s,
+                PreHirStmt::Assign {
+                    rhs: PreHirExpr::Call { args, .. },
+                    ..
+                } if args.iter().any(|a| matches!(a, PreHirExpr::AddressOfLocal(_)))
+            )
+        }),
         "expected &local for stack slot address: {:?}",
         flat.blocks[0].stmts
     );
@@ -988,13 +989,15 @@ fn wide_128bit_mul_high_preserves_128bit_type() {
         ],
     )]);
     let flat = build_and_validate(&pcode, "mul128_hi", &opts, None);
+    let block_dbg = format!("{:?}", flat.blocks[0]);
     assert!(
         flat.bindings.iter().any(|b| b.ty
             == NirType::Int {
                 bits: 128,
                 signed: false
-            }),
-        "16-byte IntMult product must preserve Int{{128, false}} type: {:?}",
+            })
+            || block_dbg.contains("bits: 128, signed: false"),
+        "16-byte IntMult product must preserve Int{{128, false}} type: bindings={:?} block={block_dbg}",
         flat.bindings
             .iter()
             .map(|b| (&b.name, &b.ty))
@@ -1716,7 +1719,22 @@ fn multi_piece_stack_address_lowers_to_address_of_local() {
             PreHirStmt::Assign {
                 rhs: PreHirExpr::Cast { expr, .. },
                 ..
-            } => matches!(expr.as_ref(), PreHirExpr::AddressOfLocal(_)),
+            } => {
+                matches!(expr.as_ref(), PreHirExpr::AddressOfLocal(_))
+                    || matches!(
+                        expr.as_ref(),
+                        PreHirExpr::Call { args, .. }
+                            if args.iter().any(|a| matches!(a, PreHirExpr::AddressOfLocal(_)))
+                    )
+            }
+            PreHirStmt::Assign {
+                rhs: PreHirExpr::Call { args, .. },
+                ..
+            }
+            | PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => {
+                args.iter()
+                    .any(|a| matches!(a, PreHirExpr::AddressOfLocal(_)))
+            }
             _ => false,
         }) && flat.blocks[0].stmts.iter().any(|s| {
             let rhs = match s {
@@ -3012,4 +3030,656 @@ fn sysv_stack_param_keeps_abi_slot_and_narrow_stack_load_extracts_subview() {
         "1B load at offset of 4B local_m8 must share local_m8 rather than creating local_m8_1: {:?}",
         flat.bindings.iter().map(|b| &b.name).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn cfa_stack_offset_bias_honors_call_pushes_return_address() {
+    // x86-64: entry_SP = CFA - 8, so [entry_SP - 4] is CFA - 12.
+    let x64_opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rsp = reg_vn(&x64_opts, "rsp", 8);
+    let edi = reg_vn(&x64_opts, "edi", 4);
+    let eax = reg_vn(&x64_opts, "eax", 4);
+    let sp_m4 = uniq(0x10, 8);
+    let pcode_x64 = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::IntSub,
+                Some(sp_m4.clone()),
+                vec![rsp, Varnode::constant(4, 8)],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(RAM as i64, 8), sp_m4.clone(), edi],
+            ),
+            op(
+                0x1008,
+                PcodeOpcode::Load,
+                Some(eax),
+                vec![Varnode::constant(RAM as i64, 8), sp_m4],
+            ),
+            op(0x100c, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat_x64 = build_and_validate(&pcode_x64, "cfa_x64", &x64_opts, None);
+    assert_eq!(flat_x64.abi.debug_cfa_stack_offset_bias, Some(8));
+    assert_eq!(
+        flat_x64.stack_slot_cfa_offsets().get("local_m4"),
+        Some(&-12)
+    );
+
+    // AArch64 (link register): entry_SP == CFA, so [entry_SP - 4] is CFA - 4.
+    let a64_opts = abi_options(CallingConvention::AArch64, "ELF", true, false);
+    let sp = reg_vn(&a64_opts, "sp", 8);
+    let w0 = reg_vn(&a64_opts, "w0", 4);
+    let sp_m4_a64 = uniq(0x20, 8);
+    let pcode_a64 = make_func(vec![(
+        0x2000,
+        vec![
+            op(
+                0x2000,
+                PcodeOpcode::IntSub,
+                Some(sp_m4_a64.clone()),
+                vec![sp, Varnode::constant(4, 8)],
+            ),
+            op(
+                0x2004,
+                PcodeOpcode::Store,
+                None,
+                vec![
+                    Varnode::constant(RAM as i64, 8),
+                    sp_m4_a64.clone(),
+                    w0.clone(),
+                ],
+            ),
+            op(
+                0x2008,
+                PcodeOpcode::Load,
+                Some(w0),
+                vec![Varnode::constant(RAM as i64, 8), sp_m4_a64],
+            ),
+            op(0x200c, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat_a64 = build_and_validate(&pcode_a64, "cfa_a64", &a64_opts, None);
+    assert_eq!(flat_a64.abi.debug_cfa_stack_offset_bias, Some(0));
+    assert_eq!(flat_a64.stack_slot_cfa_offsets().get("local_m4"), Some(&-4));
+}
+
+#[test]
+fn link_register_redefined_as_scratch_lowers_while_entry_spill_stays_preserved() {
+    let opts = abi_options(CallingConvention::Arm32, "ELF", false, false);
+    let sp = reg_vn(&opts, "sp", 4);
+    let lr = reg_vn(&opts, "lr", 4);
+    let r0 = reg_vn(&opts, "r0", 4);
+    let r1 = reg_vn(&opts, "r1", 4);
+    let sp_m4 = uniq(0x10, 4);
+    let saved_lr = uniq(0x20, 4);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            // Prologue saves entry lr into [sp - 4] (must stay Preserved, not data).
+            op(
+                0x1000,
+                PcodeOpcode::IntSub,
+                Some(sp_m4.clone()),
+                vec![sp.clone(), Varnode::constant(4, 4)],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(RAM as i64, 4), sp_m4.clone(), lr.clone()],
+            ),
+            // Function reuses lr as a scratch register for arithmetic, then returns it in r0.
+            op(
+                0x1008,
+                PcodeOpcode::IntAdd,
+                Some(lr.clone()),
+                vec![r0.clone(), r1],
+            ),
+            op(0x100c, PcodeOpcode::Copy, Some(r0), vec![lr.clone()]),
+            // Epilogue restores entry lr.
+            op(
+                0x1010,
+                PcodeOpcode::Load,
+                Some(saved_lr.clone()),
+                vec![Varnode::constant(RAM as i64, 4), sp_m4],
+            ),
+            op(0x1014, PcodeOpcode::Copy, Some(lr), vec![saved_lr]),
+            op(0x1018, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+
+    let flat = build_and_validate(&pcode, "arm32_lr_scratch", &opts, None);
+    let block_dbg = format!("{:?}", flat.blocks[0]);
+    assert!(
+        block_dbg.contains("Add"),
+        "expected scratch lr Add: {block_dbg}"
+    );
+    assert!(
+        !flat
+            .bindings
+            .iter()
+            .any(|b| b.name.eq_ignore_ascii_case("lr")),
+        "entry lr must not become a data binding: {:?}",
+        flat.bindings.iter().map(|b| &b.name).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn whole_output_and_whole_param_elide_redundant_piece_reassembly() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let edi = reg_vn(&opts, "edi", 4);
+    let rax = reg_vn(&opts, "rax", 8);
+    let al = reg_vn(&opts, "al", 1);
+    let t_ext = uniq(0x10, 8);
+    let t_sum = uniq(0x20, 8);
+
+    // Block 0 defines 64-bit rax from rdi + 1, reads low byte `al` (forcing
+    // piece refinement on rax), and reads full 64-bit rdi + rax (must read
+    // whole param_1 / w_0_0 directly without `|`/`<<` reassembly).
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::IntAdd,
+                Some(rax.clone()),
+                vec![rdi.clone(), Varnode::constant(1, 8)],
+            ),
+            op(0x1004, PcodeOpcode::IntZExt, Some(t_ext.clone()), vec![al]),
+            op(
+                0x1008,
+                PcodeOpcode::IntAdd,
+                Some(t_sum.clone()),
+                vec![rax.clone(), t_ext],
+            ),
+            op(0x100c, PcodeOpcode::IntAdd, Some(rax), vec![t_sum, rdi]),
+            op(0x1010, PcodeOpcode::Copy, Some(edi.clone()), vec![edi]),
+            op(0x1014, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+
+    let flat = build_and_validate(&pcode, "whole_piece_elision", &opts, None);
+    let has_or_reassembly = flat.blocks.iter().flat_map(|b| &b.stmts).any(|s| {
+        matches!(
+            s,
+            PreHirStmt::Assign {
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Or,
+                    ..
+                },
+                ..
+            }
+        )
+    });
+    assert!(
+        !has_or_reassembly,
+        "whole-output/whole-param reads must avoid `|` reassembly: {:?}",
+        flat.blocks[0].stmts
+    );
+    assert!(
+        flat.bindings.iter().any(|b| b.name.starts_with("w_")),
+        "expected pre-allocated whole-output binding: {:?}",
+        flat.bindings.iter().map(|b| &b.name).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn loop_with_call_preserves_exact_stack_offsets() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rsp = reg_vn(&opts, "rsp", 8);
+    let edi = reg_vn(&opts, "edi", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let pre_ptr = uniq(0x10, 8);
+    let post_ptr = uniq(0x20, 8);
+    let cond = uniq(0x30, 1);
+
+    let pcode = make_func(vec![
+        (
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::IntSub,
+                    Some(rsp.clone()),
+                    vec![rsp.clone(), Varnode::constant(0x28, 8)],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::IntAdd,
+                    Some(pre_ptr.clone()),
+                    vec![rsp.clone(), Varnode::constant(0x0c, 8)],
+                ),
+                op(
+                    0x1008,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![Varnode::constant(RAM as i64, 8), pre_ptr, edi],
+                ),
+            ],
+        ),
+        (
+            0x1010,
+            vec![
+                // SLEIGH-style x86-64 call scaffold sharing instruction address 0x1010.
+                op(
+                    0x1010,
+                    PcodeOpcode::IntSub,
+                    Some(rsp.clone()),
+                    vec![rsp.clone(), Varnode::constant(8, 8)],
+                ),
+                op(
+                    0x1010,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![
+                        Varnode::constant(RAM as i64, 8),
+                        rsp.clone(),
+                        Varnode::constant(0x1018, 8),
+                    ],
+                ),
+                op(
+                    0x1010,
+                    PcodeOpcode::Call,
+                    None,
+                    vec![call_target(0x2000, 8)],
+                ),
+                op(
+                    0x1018,
+                    PcodeOpcode::IntEqual,
+                    Some(cond.clone()),
+                    vec![eax.clone(), Varnode::constant(0, 4)],
+                ),
+                op(
+                    0x1018,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![ram_target(0x1010, 8), cond],
+                ),
+            ],
+        ),
+        (
+            0x1020,
+            vec![
+                op(
+                    0x1020,
+                    PcodeOpcode::IntAdd,
+                    Some(post_ptr.clone()),
+                    vec![rsp.clone(), Varnode::constant(0x0c, 8)],
+                ),
+                op(
+                    0x1024,
+                    PcodeOpcode::Load,
+                    Some(eax),
+                    vec![Varnode::constant(RAM as i64, 8), post_ptr],
+                ),
+                op(0x1028, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ]);
+
+    let flat = build_and_validate(&pcode, "loop_with_call_stack", &opts, None);
+    let dbg = format!("{flat:#?}");
+    assert!(
+        flat.bindings.iter().any(|b| b.name == "local_m28"),
+        "expected pre-loop store and post-loop load to share local_m28, got bindings: {:?}",
+        flat.bindings.iter().map(|b| &b.name).collect::<Vec<_>>()
+    );
+    assert!(
+        !flat.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(
+            s,
+            PreHirStmt::Assign {
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    rhs,
+                    ..
+                },
+                ..
+            } if matches!(rhs.as_ref(), PreHirExpr::Const(8, _))
+        )),
+        "call scaffold `sp -= 8` must not remain in lowered loop body: {dbg}"
+    );
+    let reads_local_m28 = flat.blocks.iter().any(|b| {
+        matches!(
+            &b.term,
+            FlatTerm::Return {
+                value: Some(val),
+                ..
+            } if format!("{val:?}").contains("local_m28")
+        ) || b.stmts.iter().any(|s| {
+            matches!(
+                s,
+                PreHirStmt::Assign { rhs, .. } if format!("{rhs:?}").contains("local_m28")
+            )
+        })
+    });
+    assert!(
+        reads_local_m28,
+        "post-loop return/load must read local_m28 directly: {dbg}"
+    );
+}
+
+#[test]
+fn fold_single_use_temps_folds_pure_chains_and_respects_barriers() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::Copy, Some(rax), vec![rdi]),
+            op(0x1004, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let split = cfg_split::split_and_normalize_cfg(&pcode, None);
+    let (ssa, _) = fission_midend_ssa::scalar_ssa::build_scalar_ssa_with_config(
+        &split.pcode,
+        &split.successors,
+        &split.predecessors,
+        &opts,
+        None,
+        &fission_midend_ssa::scalar_ssa::SsaBuildConfig::with_call_effects(),
+    );
+    let register_namer = RegisterNamer::from_options(&opts);
+    let control = ControlRegs::from_options(&opts);
+    let mut tables = V2Tables::build(
+        &split.pcode,
+        &ssa,
+        &LiveSlice::default(),
+        &opts,
+        None,
+        &register_namer,
+        &control,
+        0,
+    );
+
+    let t_a = tables.alloc_temp(8, uint_type(8));
+    let t_b = tables.alloc_temp(8, uint_type(8));
+    let t_c = tables.alloc_temp(1, NirType::Bool);
+    let t_mut_src = tables.alloc_temp(8, uint_type(8));
+    let t_mut_copy = tables.alloc_temp(8, uint_type(8));
+    let t_load_blocked = tables.alloc_temp(4, uint_type(4));
+    let t_load_short_circuit = tables.alloc_temp(4, uint_type(4));
+    let t_narrow = tables.alloc_temp(4, uint_type(4));
+    let t_wide_src = tables.alloc_temp(8, uint_type(8));
+    let t_out_mut = tables.alloc_temp(8, uint_type(8));
+    let t_out_load = tables.alloc_temp(4, uint_type(4));
+    let t_out_sc = tables.alloc_temp(1, NirType::Bool);
+    let t_out_narrow = tables.alloc_temp(8, uint_type(8));
+    let t_dead = tables.alloc_temp(8, uint_type(8));
+    let n = |tables: &V2Tables, id| tables.binding_name(id).to_string();
+
+    let (
+        na,
+        nb,
+        nc,
+        n_mut_src,
+        n_mut_copy,
+        n_load_blocked,
+        n_load_sc,
+        n_narrow,
+        n_wide_src,
+        n_out_mut,
+        n_out_load,
+        n_out_sc,
+        n_out_narrow,
+        n_dead,
+    ) = (
+        n(&tables, t_a),
+        n(&tables, t_b),
+        n(&tables, t_c),
+        n(&tables, t_mut_src),
+        n(&tables, t_mut_copy),
+        n(&tables, t_load_blocked),
+        n(&tables, t_load_short_circuit),
+        n(&tables, t_narrow),
+        n(&tables, t_wide_src),
+        n(&tables, t_out_mut),
+        n(&tables, t_out_load),
+        n(&tables, t_out_sc),
+        n(&tables, t_out_narrow),
+        n(&tables, t_dead),
+    );
+    let u64_ty = uint_type(8);
+    let u32_ty = uint_type(4);
+
+    let mut blocks = vec![FlatBlock {
+        id: BlockId(0),
+        target_key: 0x1000,
+        start_address: 0x1000,
+        stmts: vec![
+            // (a) Pure chain t_a -> t_b -> t_c -> Branch cond.
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(na.clone()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var(n_wide_src.clone())),
+                    rhs: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                    ty: u64_ty.clone(),
+                },
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(nb.clone()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Xor,
+                    lhs: Box::new(PreHirExpr::Var(na.clone())),
+                    rhs: Box::new(PreHirExpr::Const(3, u64_ty.clone())),
+                    ty: u64_ty.clone(),
+                },
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(nc.clone()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Ne,
+                    lhs: Box::new(PreHirExpr::Var(nb.clone())),
+                    rhs: Box::new(PreHirExpr::Const(0, u64_ty.clone())),
+                    ty: NirType::Bool,
+                },
+                origin: StmtOrigin::NONE,
+            },
+            // Dead pure assign (must be dropped + binding pruned).
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_dead.clone()),
+                rhs: PreHirExpr::Const(42, u64_ty.clone()),
+                origin: StmtOrigin::NONE,
+            },
+            // (b) Free-var mutation barrier: t_mut_copy reads t_mut_src, then
+            //     t_mut_src is reassigned before t_mut_copy is consumed.
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_mut_copy.clone()),
+                rhs: PreHirExpr::Var(n_mut_src.clone()),
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_mut_src.clone()),
+                rhs: PreHirExpr::Const(99, u64_ty.clone()),
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_out_mut.clone()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var(n_mut_copy.clone())),
+                    rhs: Box::new(PreHirExpr::Var(n_mut_src.clone())),
+                    ty: u64_ty.clone(),
+                },
+                origin: StmtOrigin::NONE,
+            },
+            // (c) Memory-write barrier: load must NOT fold across a store.
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_load_blocked.clone()),
+                rhs: PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::Var(n_wide_src.clone())),
+                    ty: u32_ty.clone(),
+                },
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Deref {
+                    ptr: Box::new(PreHirExpr::Var(n_wide_src.clone())),
+                    ty: u32_ty.clone(),
+                },
+                rhs: PreHirExpr::Const(7, u32_ty.clone()),
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_out_load.clone()),
+                rhs: PreHirExpr::Var(n_load_blocked.clone()),
+                origin: StmtOrigin::NONE,
+            },
+            // (d) Short-circuit RHS barrier: load must NOT fold into `&&` rhs.
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_load_sc.clone()),
+                rhs: PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::Var(n_wide_src.clone())),
+                    ty: u32_ty.clone(),
+                },
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_out_sc.clone()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::LogicalAnd,
+                    lhs: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Ne,
+                        lhs: Box::new(PreHirExpr::Var(n_wide_src.clone())),
+                        rhs: Box::new(PreHirExpr::Const(0, u64_ty.clone())),
+                        ty: NirType::Bool,
+                    }),
+                    rhs: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Ne,
+                        lhs: Box::new(PreHirExpr::Var(n_load_sc.clone())),
+                        rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+                        ty: NirType::Bool,
+                    }),
+                    ty: NirType::Bool,
+                },
+                origin: StmtOrigin::NONE,
+            },
+            // (e) Narrow u32 temp holding u64 Var preserves `(uint)` cast.
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_narrow.clone()),
+                rhs: PreHirExpr::Var(n_wide_src.clone()),
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n_out_narrow.clone()),
+                rhs: PreHirExpr::Cast {
+                    ty: u64_ty.clone(),
+                    expr: Box::new(PreHirExpr::Var(n_narrow.clone())),
+                },
+                origin: StmtOrigin::NONE,
+            },
+            // Keep all 4 output temps live with use_count == 2 so none is dead-pruned.
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "sink".to_string(),
+                    args: vec![
+                        PreHirExpr::Var(n_out_mut.clone()),
+                        PreHirExpr::Var(n_out_mut.clone()),
+                        PreHirExpr::Var(n_out_load.clone()),
+                        PreHirExpr::Var(n_out_load.clone()),
+                        PreHirExpr::Var(n_out_sc.clone()),
+                        PreHirExpr::Var(n_out_sc.clone()),
+                        PreHirExpr::Var(n_out_narrow.clone()),
+                        PreHirExpr::Var(n_out_narrow.clone()),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                StmtOrigin::NONE,
+            ),
+        ],
+        term: FlatTerm::Branch {
+            cond: PreHirExpr::Var(nc.clone()),
+            origin: StmtOrigin::NONE,
+            then_target: BlockId(0),
+            else_target: BlockId(0),
+        },
+        only_computes: false,
+        is_synthetic_edge_block: false,
+    }];
+
+    fold::fold_single_use_temps(&mut tables, &mut blocks);
+
+    let names: BTreeSet<&str> = tables.bindings.iter().map(|b| b.name.as_str()).collect();
+    // (a) Pure chain folded and bindings pruned.
+    assert!(
+        !names.contains(na.as_str()),
+        "t_a should be pruned: {names:?}"
+    );
+    assert!(
+        !names.contains(nb.as_str()),
+        "t_b should be pruned: {names:?}"
+    );
+    assert!(
+        !names.contains(nc.as_str()),
+        "t_c should be pruned: {names:?}"
+    );
+    assert!(
+        !names.contains(n_dead.as_str()),
+        "t_dead should be pruned: {names:?}"
+    );
+    assert!(
+        matches!(
+            &blocks[0].term,
+            FlatTerm::Branch {
+                cond: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Ne,
+                    ..
+                },
+                ..
+            }
+        ),
+        "branch condition should receive folded pure chain: {:?}",
+        blocks[0].term
+    );
+    // (b) Mutation barrier preserved.
+    assert!(
+        names.contains(n_mut_copy.as_str()),
+        "t_mut_copy must stay across mutation of {n_mut_src}: {names:?}"
+    );
+    // (c) Memory barrier preserved.
+    assert!(
+        names.contains(n_load_blocked.as_str()),
+        "t_load_blocked must stay across Deref store: {names:?}"
+    );
+    // (d) Short-circuit RHS barrier preserved.
+    assert!(
+        names.contains(n_load_sc.as_str()),
+        "t_load_sc must stay when only use is inside LogicalAnd rhs: {names:?}"
+    );
+    // (e) Narrow cast preserved when folded into u64 Cast.
+    let narrow_stmt = blocks[0]
+        .stmts
+        .iter()
+        .find(|s| {
+            matches!(
+                s,
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(lhs),
+                    ..
+                } if lhs == &n_out_narrow
+            )
+        })
+        .expect("t_out_narrow stmt must exist");
+    let narrow_dbg = format!("{narrow_stmt:?}");
+    assert!(
+        narrow_dbg.contains("bits: 32, signed: false"),
+        "narrow u32 temp cast must be preserved when folded: {narrow_dbg}"
+    );
+    assert!(
+        !names.contains(n_narrow.as_str()),
+        "t_narrow binding should be pruned after fold: {names:?}"
+    );
+    // Also confirm references stay valid for the out_mut/out_load/out_sc stmts.
+    let _ = (n_out_mut, n_out_load, n_out_sc);
 }

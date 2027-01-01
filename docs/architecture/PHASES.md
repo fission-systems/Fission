@@ -62,13 +62,15 @@ The decompiler also loops across P2–P9: `render_nir_from_pcode_with_decomp_con
 re-renders up to 3 times when learned hints change, and a failed render is
 re-decoded once in strict mode (`pipeline/rust_sleigh/pipeline.rs`).
 
-Under the opt-in `FISSION_BUILDER=v2` switch (ADR 0046, NB-04), `orchestrate.rs`
-runs the decoupled SSA-native pipeline instead of `PreviewBuilder`:
-`builder_v2::build_flat_prehir` (P3–P4, using `build_scalar_ssa_with_config`
-with `derive_call_site_specs`) → `validate_flat_prehir` →
-`structure_flat_prehir_by_fcs_detailed` (P7, reading `&FlatPreHirFunction`
-directly with no `StructuringHost`) → the same P6/P5/P8/P9 stages below.
-Default mode (unset or `!= v2`) leaves the `PreviewBuilder` path unchanged.
+Under the opt-in `FISSION_BUILDER=v2` switch (ADR 0046, NB-04/NB-08),
+`orchestrate.rs` runs cleanly separated stages instead of `PreviewBuilder`:
+`prepare_pcode_for_midend` → `run_builder_v2_and_fcs_stage`
+(`builder_v2::build_flat_prehir` P3–P4 → `validate_flat_prehir` →
+`structure_flat_prehir_by_fcs_detailed` P7 reading `&FlatPreHirFunction`
+directly with no `StructuringHost`) → `normalize_and_finalize_prehir` (P6/P5) →
+`overlay_and_render_hir` (P8/P9). Default mode (unset or `!= v2`) runs
+`run_legacy_builder_stage` (`PreviewBuilder`) followed by the exact same
+normalize and render stages, preserving default output byte-identically.
 
 ## Phases
 
@@ -246,7 +248,7 @@ up counts time twice:
 | Field | Covers |
 |---|---|
 | `build_duration_ms` | build start to the end of normalization: P3, P4, P7 **and** P6 |
-| `structuring_duration_ms` | P7 inside the build (part of `build_duration_ms`) |
+| `structuring_duration_ms` | P7 inside the build (part of `build_duration_ms`); under `FISSION_BUILDER=v2`, times `structure_flat_prehir_by_fcs_detailed` directly |
 | `normalize_duration_ms` | P6 plus post-structuring cleanup and the HIR conversion (part of `build_duration_ms`) |
 | `render_duration_ms` | P8 presentation and P9 printing, after the build |
 

@@ -909,7 +909,7 @@ fn constant_value(
 /// The callee's return restores that slot, but raw p-code has no matching
 /// post-call `sp += slot` in the caller. Treating the scaffold subtraction as
 /// persistent makes every later stack address drift by one word per call.
-fn is_call_return_address_scaffold_sub(
+pub fn is_call_return_address_scaffold_sub(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
     site: SsaOpSite,
@@ -959,6 +959,304 @@ fn is_call_return_address_scaffold_sub(
         && address.offset == output.offset
         && address.size == output.size
         && return_address.is_constant
+}
+
+/// Compute exact entry-SP-relative stack offsets for every SSA value whose
+/// offset is uniquely fixed across all reaching paths, including loop-carried
+/// stack-pointer phis whose loop bodies have zero net stack displacement
+/// (such as call return-address push scaffolds or balanced push/pop pairs).
+///
+/// Uses a height-2 monotone lattice (`Unreached < Exact(i64) < Top`), so
+/// convergence is guaranteed in linear time (`<= 2 * |values|` updates).
+pub fn compute_exact_stack_offsets(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    options: &MlilPreviewOptions,
+) -> BTreeMap<SsaValueId, i64> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StackLat {
+        Unreached,
+        Exact(i64),
+        Top,
+    }
+
+    impl StackLat {
+        fn join(self, other: Self) -> Self {
+            match (self, other) {
+                (Self::Unreached, x) | (x, Self::Unreached) => x,
+                (Self::Exact(a), Self::Exact(b)) if a == b => Self::Exact(a),
+                _ => Self::Top,
+            }
+        }
+
+        fn shift(self, delta: i64) -> Self {
+            match self {
+                Self::Unreached => Self::Unreached,
+                Self::Exact(base) => base.checked_add(delta).map_or(Self::Top, Self::Exact),
+                Self::Top => Self::Top,
+            }
+        }
+    }
+
+    enum StackRule {
+        Const(StackLat),
+        Shift { src: usize, delta: i64 },
+        Phi(Vec<usize>),
+    }
+
+    let Some(sp_offset) = options.cspec_stack_pointer_offset.or_else(|| {
+        options
+            .calling_convention
+            .native_stack_pointer_register_offset(options.is_64bit)
+    }) else {
+        return BTreeMap::new();
+    };
+
+    let n = ssa
+        .values
+        .iter()
+        .map(|v| v.id.0 as usize + 1)
+        .max()
+        .unwrap_or(0);
+    if n == 0 {
+        return BTreeMap::new();
+    }
+
+    let mut rules: Vec<StackRule> = (0..n).map(|_| StackRule::Const(StackLat::Top)).collect();
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut skips = GuardedSkips::new(pcode);
+
+    for value in &ssa.values {
+        let idx = value.id.0 as usize;
+        let rule = match value.definition {
+            SsaValueDefinition::Input => {
+                if is_register_space_id(value.storage.space_id) && value.storage.offset == sp_offset
+                {
+                    StackRule::Const(StackLat::Exact(0))
+                } else {
+                    StackRule::Const(StackLat::Top)
+                }
+            }
+            SsaValueDefinition::Phi { block } => {
+                let Some(phi) = ssa
+                    .phis
+                    .get(&block)
+                    .and_then(|phis| phis.iter().find(|phi| phi.output == value.id))
+                else {
+                    rules[idx] = StackRule::Const(StackLat::Top);
+                    continue;
+                };
+                let mut operands = Vec::with_capacity(phi.operands.len());
+                let mut valid = !phi.operands.is_empty();
+                for operand in &phi.operands {
+                    let Some(operand_value) = ssa.value(operand.value) else {
+                        valid = false;
+                        break;
+                    };
+                    let exit = SsaOpSite {
+                        block: operand.predecessor,
+                        op: pcode
+                            .blocks
+                            .get(operand.predecessor as usize)
+                            .map_or(0, |b| b.ops.len() as u32),
+                    };
+                    if skips.reaches_use_on_one_path_only(operand_value, exit) {
+                        valid = false;
+                        break;
+                    }
+                    let op_idx = operand.value.0 as usize;
+                    if op_idx >= n {
+                        valid = false;
+                        break;
+                    }
+                    operands.push(op_idx);
+                }
+                if valid {
+                    for &op_idx in &operands {
+                        dependents[op_idx].push(idx);
+                    }
+                    StackRule::Phi(operands)
+                } else {
+                    StackRule::Const(StackLat::Top)
+                }
+            }
+            SsaValueDefinition::Operation(site) => {
+                let Some(op) = pcode
+                    .blocks
+                    .get(site.block as usize)
+                    .and_then(|b| b.ops.get(site.op as usize))
+                else {
+                    rules[idx] = StackRule::Const(StackLat::Top);
+                    continue;
+                };
+                let has_output = ssa
+                    .operation_outputs
+                    .get(&site)
+                    .is_some_and(|outputs| outputs.iter().any(|out| out.value == value.id));
+                if !has_output {
+                    rules[idx] = StackRule::Const(StackLat::Top);
+                    continue;
+                }
+                let single_input_val = |input_idx: usize, skips: &mut GuardedSkips<'_>| {
+                    let input = op.inputs.get(input_idx)?;
+                    if input.is_constant {
+                        return None;
+                    }
+                    let pieces = ssa.operation_inputs.get(&SsaUseSite {
+                        block: site.block,
+                        op: site.op,
+                        input: input_idx as u32,
+                    })?;
+                    if pieces.len() != 1 {
+                        return None;
+                    }
+                    let src = ssa.value(pieces[0].value)?;
+                    if src.storage.size != input.size
+                        || skips.reaches_use_on_one_path_only(src, site)
+                    {
+                        return None;
+                    }
+                    let src_idx = src.id.0 as usize;
+                    (src_idx < n).then_some(src_idx)
+                };
+                let const_in = |input_idx: usize, skips: &mut GuardedSkips<'_>| {
+                    constant_input(
+                        pcode,
+                        ssa,
+                        site,
+                        input_idx,
+                        &mut BTreeSet::new(),
+                        POINTER_RESOLUTION_BUDGET,
+                        &mut Probe::new(POINTER_RESOLUTION_BUDGET),
+                        skips,
+                    )
+                };
+                let shift = match op.opcode {
+                    PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt => {
+                        single_input_val(0, &mut skips).map(|src| (src, 0))
+                    }
+                    PcodeOpcode::IntOr => op
+                        .identity_copy_input()
+                        .and_then(|input_idx| single_input_val(input_idx, &mut skips))
+                        .map(|src| (src, 0)),
+                    PcodeOpcode::IntSub if op.inputs.len() == 2 => {
+                        if let Some(src) = single_input_val(0, &mut skips) {
+                            if is_call_return_address_scaffold_sub(pcode, options, site, op) {
+                                Some((src, 0))
+                            } else {
+                                const_in(1, &mut skips)
+                                    .and_then(i64::checked_neg)
+                                    .map(|delta| (src, delta))
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    PcodeOpcode::IntAdd if op.inputs.len() == 2 => {
+                        let left_const = const_in(0, &mut skips);
+                        let right_const = const_in(1, &mut skips);
+                        if let Some(delta) = right_const
+                            && (left_const.is_none() || op.inputs[1].is_constant)
+                            && let Some(src) = single_input_val(0, &mut skips)
+                        {
+                            Some((src, delta))
+                        } else if let Some(delta) = left_const
+                            && let Some(src) = single_input_val(1, &mut skips)
+                        {
+                            Some((src, delta))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((src, delta)) = shift {
+                    dependents[src].push(idx);
+                    StackRule::Shift { src, delta }
+                } else {
+                    StackRule::Const(StackLat::Top)
+                }
+            }
+        };
+        rules[idx] = rule;
+    }
+
+    let mut state = vec![StackLat::Unreached; n];
+    let mut queue = std::collections::VecDeque::new();
+    let mut in_queue = vec![false; n];
+    let enqueue =
+        |id: usize, queue: &mut std::collections::VecDeque<usize>, in_queue: &mut [bool]| {
+            if !in_queue[id] {
+                in_queue[id] = true;
+                queue.push_back(id);
+            }
+        };
+
+    for (idx, rule) in rules.iter().enumerate() {
+        if let StackRule::Const(lat) = *rule {
+            state[idx] = lat;
+            for &dep in &dependents[idx] {
+                enqueue(dep, &mut queue, &mut in_queue);
+            }
+        }
+    }
+
+    let drain = |state: &mut [StackLat],
+                 queue: &mut std::collections::VecDeque<usize>,
+                 in_queue: &mut [bool]| {
+        while let Some(idx) = queue.pop_front() {
+            in_queue[idx] = false;
+            let eval = match &rules[idx] {
+                StackRule::Const(lat) => *lat,
+                StackRule::Shift { src, delta } => state[*src].shift(*delta),
+                StackRule::Phi(operands) => {
+                    let mut acc = StackLat::Unreached;
+                    for &op_idx in operands {
+                        acc = acc.join(state[op_idx]);
+                    }
+                    acc
+                }
+            };
+            let merged = state[idx].join(eval);
+            if merged != state[idx] {
+                state[idx] = merged;
+                for &dep in &dependents[idx] {
+                    enqueue(dep, queue, in_queue);
+                }
+            }
+        }
+    };
+
+    drain(&mut state, &mut queue, &mut in_queue);
+
+    // Soundness sweep: any Exact Phi node that still depends on an Unreached
+    // operand (e.g. an unreachable self-cycle) conservatively promotes to Top.
+    let mut promoted = false;
+    for (idx, rule) in rules.iter().enumerate() {
+        if matches!(state[idx], StackLat::Exact(_))
+            && let StackRule::Phi(operands) = rule
+            && operands
+                .iter()
+                .any(|&op_idx| state[op_idx] == StackLat::Unreached)
+        {
+            state[idx] = StackLat::Top;
+            promoted = true;
+            for &dep in &dependents[idx] {
+                enqueue(dep, &mut queue, &mut in_queue);
+            }
+        }
+    }
+    if promoted {
+        drain(&mut state, &mut queue, &mut in_queue);
+    }
+
+    let mut out = BTreeMap::new();
+    for value in &ssa.values {
+        if let StackLat::Exact(offset) = state[value.id.0 as usize] {
+            out.insert(value.id, offset);
+        }
+    }
+    out
 }
 
 fn is_call_return_address_scaffold_store(
@@ -1991,5 +2289,218 @@ mod tests {
             range(false)
         );
         assert_eq!(range(true), None, "the skipped write proves nothing");
+    }
+
+    #[test]
+    fn exact_stack_offsets_resolves_loop_with_call_scaffold_and_balanced_push_pop() {
+        let options = MlilPreviewOptions {
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
+            pointer_size: 8,
+            ..MlilPreviewOptions::default()
+        };
+        let sp = stack_pointer(&options);
+        let cond = unique(0x100, 1);
+        let ptr = unique(0x110, 8);
+        let mut loop_body = call(0x2000, &sp);
+        loop_body.push(op(
+            0x2020,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x2000, 8), cond],
+        ));
+        let pcode = function(vec![
+            vec![op(
+                0x1000,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), Varnode::constant(0x28, 8)],
+            )],
+            loop_body,
+            vec![
+                op(
+                    0x3000,
+                    PcodeOpcode::IntAdd,
+                    Some(ptr.clone()),
+                    vec![sp.clone(), Varnode::constant(0x0c, 8)],
+                ),
+                op(
+                    0x3004,
+                    PcodeOpcode::Load,
+                    Some(unique(0x120, 4)),
+                    vec![Varnode::constant(SPACE, 8), ptr],
+                ),
+            ],
+        ]);
+        let successors = vec![vec![1], vec![1, 2], Vec::new()];
+        let predecessors = predecessors_of(&successors);
+        let ssa = scalar_ssa::build_scalar_ssa(&pcode, &successors, &predecessors);
+        let exact = compute_exact_stack_offsets(&pcode, &ssa, &options);
+        let post_loop_ptr = ssa
+            .operation_outputs
+            .get(&SsaOpSite { block: 2, op: 0 })
+            .and_then(|outs| outs.first())
+            .map(|p| p.value)
+            .expect("post-loop ptr output");
+        assert_eq!(exact.get(&post_loop_ptr), Some(&(-0x28 + 0x0c)));
+
+        // Balanced push/pop inside a loop also resolves cleanly.
+        let pcode_bal = function(vec![
+            vec![op(
+                0x1000,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), Varnode::constant(0x20, 8)],
+            )],
+            vec![
+                op(
+                    0x2000,
+                    PcodeOpcode::IntSub,
+                    Some(sp.clone()),
+                    vec![sp.clone(), Varnode::constant(8, 8)],
+                ),
+                op(
+                    0x2004,
+                    PcodeOpcode::IntAdd,
+                    Some(sp.clone()),
+                    vec![sp.clone(), Varnode::constant(8, 8)],
+                ),
+                op(
+                    0x2008,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x2000, 8), unique(0x200, 1)],
+                ),
+            ],
+            vec![op(
+                0x3000,
+                PcodeOpcode::IntAdd,
+                Some(unique(0x210, 8)),
+                vec![sp.clone(), Varnode::constant(0x10, 8)],
+            )],
+        ]);
+        let ssa_bal = scalar_ssa::build_scalar_ssa(&pcode_bal, &successors, &predecessors);
+        let exact_bal = compute_exact_stack_offsets(&pcode_bal, &ssa_bal, &options);
+        let bal_ptr = ssa_bal
+            .operation_outputs
+            .get(&SsaOpSite { block: 2, op: 0 })
+            .and_then(|outs| outs.first())
+            .map(|p| p.value)
+            .expect("balanced post-loop ptr");
+        assert_eq!(exact_bal.get(&bal_ptr), Some(&(-0x20 + 0x10)));
+    }
+
+    #[test]
+    fn exact_stack_offsets_resolves_nested_loops_with_inner_call() {
+        let options = MlilPreviewOptions {
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
+            pointer_size: 8,
+            ..MlilPreviewOptions::default()
+        };
+        let sp = stack_pointer(&options);
+        let mut inner = call(0x3000, &sp);
+        inner.push(op(
+            0x3020,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x3000, 8), unique(0x100, 1)],
+        ));
+        let pcode = function(vec![
+            vec![op(
+                0x1000,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), Varnode::constant(0x40, 8)],
+            )],
+            vec![op(
+                0x2000,
+                PcodeOpcode::IntAdd,
+                Some(unique(0x110, 8)),
+                vec![sp.clone(), Varnode::constant(0x18, 8)],
+            )],
+            inner,
+            vec![op(
+                0x4000,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x2000, 8), unique(0x120, 1)],
+            )],
+            vec![op(
+                0x5000,
+                PcodeOpcode::IntAdd,
+                Some(unique(0x130, 8)),
+                vec![sp.clone(), Varnode::constant(0x20, 8)],
+            )],
+        ]);
+        let successors = vec![vec![1], vec![2], vec![2, 3], vec![1, 4], Vec::new()];
+        let predecessors = predecessors_of(&successors);
+        let ssa = scalar_ssa::build_scalar_ssa(&pcode, &successors, &predecessors);
+        let exact = compute_exact_stack_offsets(&pcode, &ssa, &options);
+        let outer_ptr = ssa
+            .operation_outputs
+            .get(&SsaOpSite { block: 1, op: 0 })
+            .and_then(|outs| outs.first())
+            .map(|p| p.value)
+            .expect("outer loop ptr");
+        let exit_ptr = ssa
+            .operation_outputs
+            .get(&SsaOpSite { block: 4, op: 0 })
+            .and_then(|outs| outs.first())
+            .map(|p| p.value)
+            .expect("exit ptr");
+        assert_eq!(exact.get(&outer_ptr), Some(&(-0x40 + 0x18)));
+        assert_eq!(exact.get(&exit_ptr), Some(&(-0x40 + 0x20)));
+    }
+
+    #[test]
+    fn exact_stack_offsets_rejects_unbalanced_push_in_loop() {
+        let options = MlilPreviewOptions {
+            calling_convention: fission_midend_core::CallingConvention::WindowsX64,
+            pointer_size: 8,
+            ..MlilPreviewOptions::default()
+        };
+        let sp = stack_pointer(&options);
+        let pcode = function(vec![
+            vec![op(
+                0x1000,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), Varnode::constant(0x20, 8)],
+            )],
+            vec![
+                op(
+                    0x2000,
+                    PcodeOpcode::IntSub,
+                    Some(sp.clone()),
+                    vec![sp.clone(), Varnode::constant(8, 8)],
+                ),
+                op(
+                    0x2004,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x2000, 8), unique(0x100, 1)],
+                ),
+            ],
+            vec![op(
+                0x3000,
+                PcodeOpcode::IntAdd,
+                Some(unique(0x110, 8)),
+                vec![sp.clone(), Varnode::constant(0x10, 8)],
+            )],
+        ]);
+        let successors = vec![vec![1], vec![1, 2], Vec::new()];
+        let predecessors = predecessors_of(&successors);
+        let ssa = scalar_ssa::build_scalar_ssa(&pcode, &successors, &predecessors);
+        let exact = compute_exact_stack_offsets(&pcode, &ssa, &options);
+        let post_ptr = ssa
+            .operation_outputs
+            .get(&SsaOpSite { block: 2, op: 0 })
+            .and_then(|outs| outs.first())
+            .map(|p| p.value)
+            .expect("post-loop ptr");
+        assert!(
+            !exact.contains_key(&post_ptr),
+            "unbalanced loop push must resolve to Top, got {:?}",
+            exact.get(&post_ptr)
+        );
     }
 }

@@ -8,6 +8,7 @@
 mod calls;
 mod cfg_split;
 mod edge_copies;
+mod fold;
 mod literals;
 mod liveness;
 mod lower_op;
@@ -29,7 +30,7 @@ use fission_midend_prehir::{
     BlockId, FlatBlock, FlatPreHirFunction, FlatSwitchCase, FlatTerm, PreHirExpr,
 };
 use fission_midend_ssa::call_effects::active_register_space;
-use fission_midend_ssa::dynamic_guards::PointerResolver;
+use fission_midend_ssa::dynamic_guards::{PointerResolver, compute_exact_stack_offsets};
 use fission_midend_ssa::scalar_ssa::{
     SsaBuildConfig, build_scalar_ssa_with_config, validate_scalar_ssa_with_config,
 };
@@ -37,7 +38,7 @@ use fission_pcode_ir::space::PcodeSpaceNumbering;
 use fission_pcode_ir::{PcodeFunction, PcodeOpcode};
 
 use self::cfg_split::{SplitTermTarget, split_and_normalize_cfg};
-use self::edge_copies::place_edge_copies;
+use self::edge_copies::{place_edge_copies, prune_unused_piece_extracts};
 use self::literals::LiteralResolver;
 use self::liveness::compute_live_slice;
 use self::lower_op::{
@@ -136,12 +137,14 @@ pub fn build_flat_prehir(
         type_context,
         &register_namer,
     );
+    let exact_stack_offsets = compute_exact_stack_offsets(&split.pcode, &ssa, options);
     let liveness = compute_live_slice(
         &split.pcode,
         &split.term_targets,
         &resolved_branch_inds,
         &tail_calls,
         &ssa,
+        &exact_stack_offsets,
         numbering,
         options,
         type_context,
@@ -177,6 +180,7 @@ pub fn build_flat_prehir(
         ssa: &ssa,
         numbering,
         liveness: &liveness,
+        exact_stack_offsets: &exact_stack_offsets,
         options,
         type_context,
         register_namer: &register_namer,
@@ -353,6 +357,8 @@ pub fn build_flat_prehir(
         &mut landing_pads,
         entry_inits,
     );
+    prune_unused_piece_extracts(&mut tables, &mut blocks);
+    fold::fold_single_use_temps(&mut tables, &mut blocks);
 
     let abi = build_abi_contract(options, &register_namer);
     Ok(FlatPreHirFunction {
