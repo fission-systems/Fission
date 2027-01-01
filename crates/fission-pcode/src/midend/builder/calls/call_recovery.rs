@@ -27,11 +27,10 @@ fn resolve_add_op_stack_address(
                 return None;
             }
             let (_, def) = builder.lookup_def_site(vn)?;
-            let src = def.inputs.first()?;
-            if def.address != add.address || def.opcode != PcodeOpcode::Copy || src.size != vn.size
-            {
+            if def.address != add.address || def.opcode != PcodeOpcode::Copy {
                 return None;
             }
+            let src = def.inputs.first().filter(|src| src.size == vn.size)?;
             signed_const_displacement(src)
         })
     };

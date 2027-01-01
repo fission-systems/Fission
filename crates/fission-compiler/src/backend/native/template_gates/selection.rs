@@ -46,6 +46,11 @@ fn binary(op: PcodeOpcode, a: Value, b: Value, inputs: (u64, u64)) -> Option<Val
     }
 }
 
+enum Write {
+    ScratchFlag,
+    Data(Value),
+}
+
 struct Effects {
     unique: u64,
     scratch_flags: Vec<Varnode>,
@@ -75,7 +80,10 @@ impl<'a> Inputs<'a> {
     }
 
     fn define(&mut self, out: &'a Varnode, unique: u64, value: Value) -> Option<()> {
-        if out.is_constant || out.space_id != unique || out.size != 8 {
+        if out.is_constant || out.space_id != unique {
+            return None;
+        }
+        if out.size != 8 {
             return None;
         }
         if self.temps.iter().any(|(v, _)| v.overlaps(out)) {
@@ -98,6 +106,21 @@ impl Effects {
             )
     }
 
+    fn write(&self, op: &PcodeOp, inputs: &Inputs<'_>) -> Option<Write> {
+        let out = op.output.as_ref()?;
+        match op.inputs.as_slice() {
+            [v] if op.opcode == PcodeOpcode::Copy => inputs.read(v).map(Write::Data),
+            [a, b] => {
+                let (a, b) = (inputs.read(a)?, inputs.read(b)?);
+                if self.scratch_write(out, op.opcode) {
+                    return Some(Write::ScratchFlag);
+                }
+                binary(op.opcode, a, b, (inputs.lhs.offset, inputs.rhs.offset)).map(Write::Data)
+            }
+            _ => None,
+        }
+    }
+
     /// Read the two original inputs until the single, final destination
     /// write. This also covers rd == lhs, rd == rhs and lhs == rhs.
     fn classify(&self, ops: &[PcodeOp], [rd, lhs, rhs]: [&Varnode; 3]) -> Option<Alu> {
@@ -106,28 +129,19 @@ impl Effects {
             rhs,
             temps: Vec::new(),
         };
-        for (index, op) in ops.iter().enumerate() {
-            let out = op.output.as_ref()?;
-            let value = match op.inputs.as_slice() {
-                [v] if op.opcode == PcodeOpcode::Copy => inputs.read(v)?,
-                [a, b] => {
-                    let (a, b) = (inputs.read(a)?, inputs.read(b)?);
-                    if self.scratch_write(out, op.opcode) {
-                        continue;
-                    }
-                    binary(op.opcode, a, b, (lhs.offset, rhs.offset))?
-                }
-                _ => return None,
-            };
-            if out == rd && index + 1 == ops.len() {
-                return match value {
-                    Value::Result(alu) => Some(alu),
-                    _ => None,
-                };
+        let (last, setup) = ops.split_last()?;
+        for op in setup {
+            if let Write::Data(value) = self.write(op, &inputs)? {
+                inputs.define(op.output.as_ref()?, self.unique, value)?;
             }
-            inputs.define(out, self.unique, value)?;
         }
-        None
+        if last.output.as_ref()? != rd {
+            return None;
+        }
+        match self.write(last, &inputs)? {
+            Write::Data(Value::Result(alu)) => Some(alu),
+            _ => None,
+        }
     }
 }
 
@@ -225,14 +239,13 @@ fn derive(target: &Target, source: &mut String) {
     };
     // Discover with distinct registers, then check even the aliasing
     // cases before writing a rule. Never resolve ambiguity by declaration order.
-    let mut candidates = Vec::new();
-    for (id, form) in target.forms.iter().enumerate() {
-        if accepts_registers(form, &regs)
-            && let Some(alu) = classify(id, [&regs[0], &regs[1], &regs[2]])
-        {
-            candidates.push((alu, id));
-        }
-    }
+    let candidates: Vec<_> = target
+        .forms
+        .iter()
+        .enumerate()
+        .filter(|(_, form)| accepts_registers(form, &regs))
+        .filter_map(|(id, _)| classify(id, [&regs[0], &regs[1], &regs[2]]).map(|alu| (alu, id)))
+        .collect();
 
     writeln!(source, "\nimpl {} {{", target.form_type).unwrap();
     source.push_str("    pub(super) fn alu(op: Alu) -> Self {\n        match op {\n");
