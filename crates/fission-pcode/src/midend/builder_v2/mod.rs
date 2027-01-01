@@ -1,0 +1,289 @@
+//! SSA-native Flat-PreHIR emission pipeline (ADR 0046, NB-04).
+//!
+//! Consumes immutable `fission-midend-ssa` (with explicit call effects and
+//! multi-entry roots) and `fission-cspec` analyses to produce a deterministic,
+//! independently verifiable [`FlatPreHirFunction`] in one pass with zero
+//! cloning, zero thread-local side channels, and zero per-ISA branches (ADR 0009).
+
+mod cfg_split;
+mod edge_copies;
+mod liveness;
+mod lower_op;
+mod storage;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+
+use fission_cspec::RegisterNamer;
+use fission_loader::loader::LoadedBinary;
+use fission_midend_core::ir::{
+    MlilPreviewError, MlilPreviewOptions, NirBuildStats, NirType, PreviewTypeContext, SsaOpSite,
+    StmtOrigin, ValidationMode,
+};
+use fission_midend_prehir::{
+    BlockId, FlatBlock, FlatPreHirFunction, FlatSideMetadata, FlatTerm, PreHirExpr, PreHirStmt,
+};
+use fission_midend_ssa::call_effects::active_register_space;
+use fission_midend_ssa::dynamic_guards::PointerResolver;
+use fission_midend_ssa::scalar_ssa::{
+    SsaBuildConfig, build_scalar_ssa_with_config, validate_scalar_ssa_with_config,
+};
+use fission_pcode_ir::space::PcodeSpaceNumbering;
+use fission_pcode_ir::{PcodeFunction, PcodeOpcode};
+
+use self::cfg_split::{SplitTermTarget, split_and_normalize_cfg};
+use self::edge_copies::place_edge_copies;
+use self::liveness::compute_live_slice;
+use self::lower_op::{OpLowerer, compute_return_reaching_values, recover_return_expr};
+use self::storage::{ControlRegs, V2Tables, build_abi_contract};
+
+/// Returns `true` when `FISSION_BUILDER=v2` (ASCII case-insensitive) selects the
+/// SSA-native Flat-PreHIR pipeline.
+pub(crate) fn is_builder_v2_enabled() -> bool {
+    std::env::var("FISSION_BUILDER")
+        .ok()
+        .is_some_and(|v| v.eq_ignore_ascii_case("v2"))
+}
+
+/// Build an immutable [`FlatPreHirFunction`] directly from lifted `pcode`
+/// using `fission-midend-ssa` (explicit call effects + multi-entry roots) and
+/// `fission-cspec`.
+pub fn build_flat_prehir(
+    pcode: &PcodeFunction,
+    name: &str,
+    _address: u64,
+    options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
+    type_context: Option<&PreviewTypeContext>,
+) -> Result<FlatPreHirFunction, MlilPreviewError> {
+    if pcode.blocks.is_empty() {
+        return Err(MlilPreviewError::UnsupportedPattern(
+            "builder_v2_empty_pcode",
+        ));
+    }
+
+    let split = split_and_normalize_cfg(pcode, binary);
+    if split.pcode.blocks.is_empty() {
+        return Err(MlilPreviewError::UnsupportedPattern("builder_v2_empty_cfg"));
+    }
+
+    let ssa_config =
+        SsaBuildConfig::with_call_effects().with_extra_roots(split.landing_pads.iter().copied());
+    let (ssa, idom) = build_scalar_ssa_with_config(
+        &split.pcode,
+        &split.successors,
+        &split.predecessors,
+        options,
+        type_context,
+        &ssa_config,
+    );
+
+    if cfg!(debug_assertions) || ValidationMode::from_env() != ValidationMode::Off {
+        validate_scalar_ssa_with_config(
+            &split.pcode,
+            &split.successors,
+            &split.predecessors,
+            &ssa,
+            options,
+            type_context,
+            &ssa_config,
+        )
+        .map_err(|_| MlilPreviewError::IrInvariantViolation)?;
+    }
+
+    let register_namer = RegisterNamer::from_options(options);
+    let control = ControlRegs::from_options(options);
+    let numbering = PcodeSpaceNumbering::detect(&split.pcode);
+    let reachable: BTreeSet<usize> = (0..split.pcode.blocks.len()).collect();
+    let active_reg_space = active_register_space(&split.pcode, &reachable);
+    let return_reaching = compute_return_reaching_values(
+        &split.pcode,
+        &split.term_targets,
+        &ssa,
+        &idom,
+        active_reg_space,
+        options,
+        &register_namer,
+    );
+    let liveness = compute_live_slice(
+        &split.pcode,
+        &split.term_targets,
+        &ssa,
+        numbering,
+        options,
+        &register_namer,
+        &control,
+        &return_reaching,
+    );
+    let mut tables = V2Tables::build(
+        &split.pcode,
+        &ssa,
+        &liveness,
+        options,
+        type_context,
+        &register_namer,
+        &control,
+    );
+    let entry_inits = std::mem::take(&mut tables.entry_inits);
+
+    let mut return_type = NirType::Unknown;
+    let mut blocks = Vec::with_capacity(split.pcode.blocks.len());
+    let mut lowerer = OpLowerer {
+        pcode: &split.pcode,
+        ssa: &ssa,
+        numbering,
+        liveness: &liveness,
+        options,
+        register_namer: &register_namer,
+        control: &control,
+        tables: &mut tables,
+        resolver: PointerResolver::new(&split.pcode, &ssa, options),
+    };
+
+    for (block_idx, pcode_block) in split.pcode.blocks.iter().enumerate() {
+        let mut stmts = Vec::new();
+        let mut only_computes = true;
+        for (op_idx, op) in pcode_block.ops.iter().enumerate() {
+            let site = SsaOpSite {
+                block: block_idx as u32,
+                op: op_idx as u32,
+            };
+            if !liveness.live_ops.contains(&site) {
+                continue;
+            }
+            if matches!(
+                op.opcode,
+                PcodeOpcode::Store
+                    | PcodeOpcode::Call
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::CallOther
+            ) && !(op.opcode == PcodeOpcode::Store && !ssa.dynamic_guards.contains_key(&site))
+            {
+                only_computes = false;
+            }
+            lowerer.lower_op(site, op, &mut stmts)?;
+        }
+
+        let term = match &split.term_targets[block_idx] {
+            SplitTermTarget::Jump(target) => FlatTerm::Jump {
+                target: BlockId(*target as u32),
+            },
+            SplitTermTarget::Branch { taken, fallthrough } => {
+                let op_idx = pcode_block
+                    .ops
+                    .len()
+                    .checked_sub(1)
+                    .ok_or(MlilPreviewError::UnsupportedCfgBranchTarget)?;
+                let op = &pcode_block.ops[op_idx];
+                let cond = lowerer.lower_branch_cond(
+                    SsaOpSite {
+                        block: block_idx as u32,
+                        op: op_idx as u32,
+                    },
+                    op,
+                )?;
+                FlatTerm::Branch {
+                    cond,
+                    origin: StmtOrigin::at(op.address),
+                    then_target: BlockId(*taken as u32),
+                    else_target: BlockId(*fallthrough as u32),
+                }
+            }
+            SplitTermTarget::Return => {
+                let origin = pcode_block
+                    .ops
+                    .last()
+                    .map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address));
+                let ret = recover_return_expr(
+                    block_idx,
+                    lowerer.ssa,
+                    lowerer.tables,
+                    &return_reaching,
+                    options,
+                    &register_namer,
+                );
+                let value = if let Some((expr, ty)) = ret {
+                    if matches!(return_type, NirType::Unknown) {
+                        return_type = ty;
+                    }
+                    Some(expr)
+                } else {
+                    None
+                };
+                FlatTerm::Return { value, origin }
+            }
+            SplitTermTarget::TailBranch { addr } => {
+                let origin = pcode_block
+                    .ops
+                    .last()
+                    .map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address));
+                let target_name = type_context
+                    .and_then(|ctx| ctx.call_targets.get(addr))
+                    .cloned()
+                    .unwrap_or_else(|| format!("sub_{addr:x}"));
+                let call_expr = PreHirExpr::Call {
+                    origin: None,
+                    target: target_name,
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                };
+                only_computes = false;
+                FlatTerm::Leave {
+                    stmt: PreHirStmt::Return(Some(call_expr), origin),
+                }
+            }
+            SplitTermTarget::IndirectBranch { .. } => {
+                return Err(MlilPreviewError::UnsupportedPattern(
+                    "builder_v2_branch_ind",
+                ));
+            }
+            SplitTermTarget::Fallthrough(Some(next)) => FlatTerm::Jump {
+                target: BlockId(*next as u32),
+            },
+            SplitTermTarget::Fallthrough(None) => FlatTerm::Trap { stmt: None },
+        };
+
+        blocks.push(FlatBlock {
+            id: BlockId(block_idx as u32),
+            target_key: split.target_keys[block_idx],
+            start_address: pcode_block.start_address,
+            stmts,
+            term,
+            only_computes,
+            is_synthetic_edge_block: false,
+        });
+    }
+
+    drop(lowerer);
+    let mut landing_pads: Vec<BlockId> = split
+        .landing_pads
+        .iter()
+        .map(|&idx| BlockId(idx as u32))
+        .collect();
+    place_edge_copies(
+        &ssa,
+        &liveness.live_values,
+        &mut tables,
+        &mut blocks,
+        &mut landing_pads,
+        entry_inits,
+    );
+
+    let abi = build_abi_contract(options, &register_namer);
+    Ok(FlatPreHirFunction {
+        name: name.to_string(),
+        entry: BlockId(0),
+        landing_pads,
+        blocks,
+        storages: tables.storages,
+        bindings: tables.bindings,
+        param_ids: tables.param_ids,
+        return_type,
+        surface_return_type_name: None,
+        abi,
+        metadata: FlatSideMetadata::default(),
+        stats: NirBuildStats::default(),
+    })
+}

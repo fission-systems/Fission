@@ -410,6 +410,23 @@ fn effective_pointer_size(options: &NirRenderOptions) -> u32 {
     }
 }
 
+struct BuiltPreHir {
+    hir: super::PreHirFunction,
+    build_stats: PreviewBuildStats,
+    debug_cfa_stack_offset_bias: Option<i64>,
+    string_literal_alternates: std::collections::HashMap<String, String>,
+    string_literal_addresses: crate::midend::HashMap<String, Option<u64>>,
+    lsda_landing_pad_labels: crate::midend::HashSet<String>,
+    block_layout: fission_midend_structuring::cleanup::BlockLayout,
+    refined_operand_metatype_names: crate::midend::HashSet<String>,
+    register_namer: crate::midend::cspec::RegisterNamer,
+    register_origins: crate::midend::HashMap<String, (u64, u32)>,
+    variable_instruction_addresses: crate::midend::HashMap<String, Vec<u64>>,
+    single_definition_addresses: std::collections::HashMap<String, u64>,
+    stack_slot_offsets: Vec<(String, i64)>,
+    stack_slot_cfa_offsets: std::collections::BTreeMap<String, i64>,
+}
+
 fn render_mlil_preview_with_binary_and_context_output(
     pcode: &PcodeFunction,
     name: &str,
@@ -513,33 +530,194 @@ fn render_mlil_preview_with_binary_and_context_output(
         eprintln!("[mlil-preview] stage=build_hir start fn=0x{address:x}");
     }
     debug_log("build_hir_start");
-    let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
-    let mut hir = builder.build_hir(name, address).map_err(|err| {
-        if debug.preview_debug {
-            eprintln!("[mlil-preview] stage=build_hir error fn=0x{address:x} err={err}");
+    let built = if super::builder_v2::is_builder_v2_enabled() {
+        let flat = super::builder_v2::build_flat_prehir(
+            pcode,
+            name,
+            address,
+            options,
+            binary,
+            type_context,
+        )
+        .map_err(|err| {
+            if debug.preview_debug {
+                eprintln!(
+                    "[mlil-preview] stage=build_flat_prehir error fn=0x{address:x} err={err}"
+                );
+            }
+            debug_log("build_hir_error");
+            err
+        })?;
+        MlilPreviewError::work_budget_checkpoint()?;
+        if validation_mode != fission_midend_core::ir::ValidationMode::Off
+            && let Err(report) = fission_midend_prehir::validate_flat_prehir(&flat)
+        {
+            if debug.diag || debug.preview_debug {
+                eprintln!("[mlil-preview] flat invariant violation fn=0x{address:x}: {report}");
+            }
+            let structural = report.into_structural_report("stage:build_flat_prehir", 0);
+            boundary_violation(validation_mode, &structural)?;
         }
-        if matches!(err, MlilPreviewError::UnsupportedPattern("opcode")) {
-            builder.record_unsupported_inventory_event(
-                "build_hir_error",
-                None,
-                None,
-                None,
-                Some(address),
-                None,
-                true,
-                "render_mlil_preview_with_context",
+        let outcome =
+            fission_midend_structuring::fcs::flat_adapter::structure_flat_prehir_by_fcs_detailed(
+                &flat,
+                &fission_midend_structuring::fcs::flat_adapter::FlatFcsConfig::default(),
             );
+        let hir = match outcome {
+            fission_midend_structuring::fcs::flat_adapter::FlatFcsOutcome::Emitted {
+                function,
+                ..
+            } => function,
+            fission_midend_structuring::fcs::flat_adapter::FlatFcsOutcome::Declined(reason) => {
+                if debug.diag || debug.preview_debug {
+                    eprintln!(
+                        "[mlil-preview] builder_v2 fcs declined fn=0x{address:x}: {reason:?}"
+                    );
+                }
+                return Err(MlilPreviewError::UnsupportedPattern(
+                    "builder_v2_fcs_declined",
+                ));
+            }
+            fission_midend_structuring::fcs::flat_adapter::FlatFcsOutcome::Rejected {
+                error,
+                ..
+            } => {
+                if debug.diag || debug.preview_debug {
+                    eprintln!("[mlil-preview] builder_v2 fcs rejected fn=0x{address:x}: {error:?}");
+                }
+                return Err(MlilPreviewError::UnsupportedPattern(
+                    "builder_v2_fcs_rejected",
+                ));
+            }
+        };
+        let lsda_landing_pad_labels = flat
+            .landing_pads
+            .iter()
+            .filter_map(|pad| {
+                let key = flat.block(*pad)?.target_key;
+                Some(fission_midend_structuring::helpers::block_label(key))
+            })
+            .collect();
+        let register_origins = flat.register_origins().into_iter().collect();
+        let variable_instruction_addresses =
+            flat.variable_instruction_addresses().into_iter().collect();
+        let stack_slot_offsets = flat.stack_slot_offsets();
+        let stack_slot_cfa_offsets = flat.stack_slot_cfa_offsets();
+        let string_literal_addresses = flat
+            .metadata
+            .string_literal_addresses
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        let string_literal_alternates = flat
+            .metadata
+            .string_literal_alternates
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let refined_operand_metatype_names = flat
+            .metadata
+            .refined_operand_metatype_names
+            .iter()
+            .cloned()
+            .collect();
+        BuiltPreHir {
+            hir,
+            build_stats: flat.stats,
+            debug_cfa_stack_offset_bias: flat.abi.debug_cfa_stack_offset_bias,
+            string_literal_alternates,
+            string_literal_addresses,
+            lsda_landing_pad_labels,
+            block_layout: fission_midend_structuring::cleanup::BlockLayout::Decided,
+            refined_operand_metatype_names,
+            register_namer: crate::midend::cspec::RegisterNamer::from_options(options),
+            register_origins,
+            variable_instruction_addresses,
+            single_definition_addresses: std::collections::HashMap::new(),
+            stack_slot_offsets,
+            stack_slot_cfa_offsets,
         }
-        debug_log("build_hir_error");
-        err
-    })?;
-    MlilPreviewError::work_budget_checkpoint()?;
+    } else {
+        let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
+        let hir = builder.build_hir(name, address).map_err(|err| {
+            if debug.preview_debug {
+                eprintln!("[mlil-preview] stage=build_hir error fn=0x{address:x} err={err}");
+            }
+            if matches!(err, MlilPreviewError::UnsupportedPattern("opcode")) {
+                builder.record_unsupported_inventory_event(
+                    "build_hir_error",
+                    None,
+                    None,
+                    None,
+                    Some(address),
+                    None,
+                    true,
+                    "render_mlil_preview_with_context",
+                );
+            }
+            debug_log("build_hir_error");
+            err
+        })?;
+        MlilPreviewError::work_budget_checkpoint()?;
+        let build_stats = builder.preview_build_stats();
+        let debug_cfa_stack_offset_bias = builder.debug_cfa_stack_offset_bias();
+        let string_literal_alternates = builder.string_literal_alternates();
+        let string_literal_addresses = builder.string_literal_addresses.clone();
+        let lsda_landing_pad_labels = builder.lsda_landing_pad_labels();
+        let block_layout = builder.structuring.block_layout;
+        let refined_operand_metatype_names =
+            std::mem::take(&mut builder.refined_operand_metatype_names);
+        let register_namer = builder.register_namer().clone();
+        // Always drain the register-origin side channel on the legacy path even
+        // when `type_context` is `None`, so leftover entries cannot leak across
+        // unrelated functions compiled on the same thread.
+        let register_origins = builder.take_register_origins();
+        let variable_instruction_addresses = builder.recovered_variable_instruction_addresses();
+        let single_definition_addresses = builder
+            .recovered_single_definition_addresses()
+            .into_iter()
+            .collect();
+        let stack_slot_offsets = builder.stack_slot_offsets();
+        let stack_slot_cfa_offsets = builder.stack_slot_cfa_offsets();
+        BuiltPreHir {
+            hir,
+            build_stats,
+            debug_cfa_stack_offset_bias,
+            string_literal_alternates,
+            string_literal_addresses,
+            lsda_landing_pad_labels,
+            block_layout,
+            refined_operand_metatype_names,
+            register_namer,
+            register_origins,
+            variable_instruction_addresses,
+            single_definition_addresses,
+            stack_slot_offsets,
+            stack_slot_cfa_offsets,
+        }
+    };
+    let BuiltPreHir {
+        mut hir,
+        mut build_stats,
+        debug_cfa_stack_offset_bias,
+        string_literal_alternates,
+        string_literal_addresses,
+        lsda_landing_pad_labels,
+        block_layout,
+        refined_operand_metatype_names,
+        register_namer,
+        register_origins,
+        variable_instruction_addresses,
+        single_definition_addresses: definitions,
+        stack_slot_offsets,
+        stack_slot_cfa_offsets,
+    } = built;
     let pointer_size = effective_pointer_size(options);
     if let Some(context) = type_context {
         let _ = apply_pre_hir_debug_array_hints_with_pointer_size(
             &mut hir,
             context,
-            builder.debug_cfa_stack_offset_bias(),
+            debug_cfa_stack_offset_bias,
             pointer_size,
         );
     }
@@ -576,7 +754,6 @@ fn render_mlil_preview_with_binary_and_context_output(
     // real register writes at each call site with no arity cap at all) and
     // before any pruning touches it.
     let raw_hir = hir.clone();
-    let mut build_stats = builder.preview_build_stats();
     record_ghidra_action_stage(&mut build_stats, GhidraActionConcept::FuncdataBuild);
     record_ghidra_action_stage(&mut build_stats, GhidraActionConcept::HeritageValueRecovery);
     if pcode.blocks.len() > 1 || build_stats.structuring_duration_ms > 0 {
@@ -604,18 +781,16 @@ fn render_mlil_preview_with_binary_and_context_output(
                 hir.locals.iter().map(|binding| binding.name.as_str()),
                 options,
             ),
-            string_literal_alternates: builder.string_literal_alternates(),
+            string_literal_alternates,
         },
-        builder.lsda_landing_pad_labels(),
+        lsda_landing_pad_labels.clone(),
     );
     // A body FCS nested can put two tests of one global into one nest, and the
     // only read of an argument into a loop or a `switch`.
-    let nested_by_fcs = builder.structuring.block_layout
-        == fission_midend_structuring::cleanup::BlockLayout::Decided;
+    let nested_by_fcs = block_layout == fission_midend_structuring::cleanup::BlockLayout::Decided;
     normalize_context.calls_change_storage = nested_by_fcs;
     normalize_context.entry_reads_in_loops = nested_by_fcs;
-    normalize_context.operand_metatype_names =
-        std::mem::take(&mut builder.refined_operand_metatype_names);
+    normalize_context.operand_metatype_names = refined_operand_metatype_names;
     // Stage: midend-normalize (owner crate). `hir` is a real `PreHirFunction`
     // here (builder's native output) -- kept named `hir` through this
     // function for minimal diff, but its type is PreHIR until the explicit
@@ -686,9 +861,9 @@ fn render_mlil_preview_with_binary_and_context_output(
     // An LSDA landing pad is entered from any call in its try range, an edge
     // no `goto` spells: the split adds it from every call to every pad label.
     {
-        let split_sets = register_web_split_names_cached(builder.register_namer(), options);
+        let split_sets = register_web_split_names_cached(&register_namer, options);
         let (register_names, callee_saved) = &*split_sets;
-        let landing_pads = builder.lsda_landing_pad_labels();
+        let landing_pads = &lsda_landing_pad_labels;
         let split = fission_midend_normalize::split_register_named_variable_webs(
             &mut hir,
             &|name| register_names.contains(name),
@@ -747,7 +922,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     // The dead/identity cleanup above can expose an alias-only block that did
     // not exist at structuring time. Retarget its function-scoped predecessors
     // before crossing the canonical PreHIR -> HIR boundary.
-    let protected = builder.lsda_landing_pad_labels();
+    let protected = lsda_landing_pad_labels;
     let body = std::mem::take(&mut hir.body);
     // Shared terminal tails (bare epilogues, abort handlers, cleanup-and-return
     // blocks) are emitted once with every other predecessor reaching them by
@@ -789,7 +964,7 @@ fn render_mlil_preview_with_binary_and_context_output(
     let body = fission_midend_structuring::cleanup::finalize_post_layout_body_with(
         &protected,
         body,
-        builder.structuring.block_layout,
+        block_layout,
         fission_midend_structuring::cleanup::ProvenNoReturn {
             callee: &proven_no_return,
             call_site: &|address| noreturn_call_sites.contains(&address),
@@ -878,12 +1053,6 @@ fn render_mlil_preview_with_binary_and_context_output(
         );
     }
     debug_log("normalize_done");
-    // Always drain the register-origin side channel, even when `type_context`
-    // is `None` below -- otherwise a leftover entry from this function could
-    // wrongly satisfy a name lookup for the next function built on this
-    // thread (register-derived binding names like a generic `uVar0` are
-    // reused across unrelated functions' compilations).
-    let register_origins = builder.take_register_origins();
     let mut hint_stats = None;
     let mut type_overlay = None;
     if let Some(context) = type_context {
@@ -897,7 +1066,7 @@ fn render_mlil_preview_with_binary_and_context_output(
             context,
             options,
             &register_origins,
-            builder.debug_cfa_stack_offset_bias(),
+            debug_cfa_stack_offset_bias,
             pointer_size,
         );
         hint_stats = Some(stats);
@@ -919,7 +1088,6 @@ fn render_mlil_preview_with_binary_and_context_output(
     // above: this is after the DWARF/signature overlay has put real names and
     // real type names on the bindings, which is what the printed declarations
     // will carry and what a consumer comparing against debug info needs.
-    let variable_instruction_addresses = builder.recovered_variable_instruction_addresses();
     if debug.preview_debug {
         eprintln!("[mlil-preview] stage=print start fn=0x{address:x}");
     }
@@ -927,10 +1095,6 @@ fn render_mlil_preview_with_binary_and_context_output(
     let print_start = Instant::now();
     // One surface: the structured tree after HIR presentation. `render_nir`
     // and the other string-returning entry points return it too.
-    let definitions = builder
-        .recovered_single_definition_addresses()
-        .into_iter()
-        .collect();
     let (printed_hir, presentation_report) =
         crate::render::printed_hir_tree_with_report(&hir, options);
     build_stats
@@ -968,7 +1132,7 @@ fn render_mlil_preview_with_binary_and_context_output(
             hir: &hir,
             printed: &printed_hir,
             semantic: &semantic_names,
-            slots: &builder.stack_slot_offsets(),
+            slots: &stack_slot_offsets,
             type_context,
         },
         &mut prepared_print,
@@ -1060,7 +1224,7 @@ fn render_mlil_preview_with_binary_and_context_output(
             let mut globals = declared_globals;
             // A literal normalize re-spelled for its callee's character width
             // names the bytes its first spelling was read from.
-            let mut literals = builder.string_literal_addresses.clone();
+            let mut literals = string_literal_addresses.clone();
             let mut printed_names = crate::midend::HashSet::default();
             crate::render::for_each_expr_in_function(&surface.tree, &mut |expr| {
                 if let crate::midend::ir::HirExpr::AddressOfGlobal(name) = expr {
@@ -1074,7 +1238,7 @@ fn render_mlil_preview_with_binary_and_context_output(
                 .unwrap_or_default()
             {
                 if printed_names.contains(alternate)
-                    && let Some(address) = builder.string_literal_addresses.get(read)
+                    && let Some(address) = string_literal_addresses.get(read)
                 {
                     literals.insert(alternate.clone(), *address);
                 }
@@ -1082,7 +1246,7 @@ fn render_mlil_preview_with_binary_and_context_output(
             globals.extend(crate::render::printed_string_literals(&literals));
             globals
         },
-        stack_slot_cfa_offsets: builder.stack_slot_cfa_offsets(),
+        stack_slot_cfa_offsets,
         declared_callees: crate::render::printed_declared_callees(&surface.tree, options),
         printed_hir: Some(printed_hir),
         surface_names: surface.names,
