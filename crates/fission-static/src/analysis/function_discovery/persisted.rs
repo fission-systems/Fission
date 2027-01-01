@@ -22,7 +22,7 @@ use super::types::FunctionDiscoveryReport;
 use crate::analysis::persisted::{decode_addresses, encode_addresses, slot_in};
 
 /// Namespace and payload layout of the stored outcome.
-const PERSISTED: (&str, u32) = ("function-discovery", 2);
+const PERSISTED: (&str, u32) = ("function-discovery", 3);
 
 /// Everything discovery changed and reported.
 #[derive(Debug, Clone)]

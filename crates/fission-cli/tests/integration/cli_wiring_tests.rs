@@ -121,6 +121,38 @@ fn inventory_program_metadata_includes_integrity_report() {
     );
     let body = parse_json(&out);
     assert!(body["integrity_report"]["issues"].is_array(), "{body:#}");
+    assert!(body.get("reconstruction").is_none());
+}
+
+#[test]
+fn inventory_program_metadata_can_include_reconstruction_under_contract_v1() {
+    let out = cli(&[
+        "--contract",
+        "v1",
+        "inventory",
+        "program-metadata",
+        WIN_EXE,
+        "--json",
+        "--reconstruction",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let body = parse_json(&out);
+    let ledger = &body["data"]["reconstruction"];
+    let digest = ledger["loaded_bytes_sha256"]
+        .as_str()
+        .expect("image SHA-256");
+    assert_eq!(digest.len(), 64);
+    let functions = ledger["functions"].as_array().expect("function evidence");
+    assert!(!functions.is_empty());
+    assert!(
+        functions
+            .iter()
+            .all(|row| row["verification_status"] == "unverified")
+    );
 }
 
 #[test]

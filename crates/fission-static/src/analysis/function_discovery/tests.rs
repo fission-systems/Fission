@@ -340,6 +340,105 @@ fn pe32_import_thunk_shell() -> fission_loader::LoadedBinary {
         .expect("synthetic binary")
 }
 
+#[test]
+fn pe32_discovers_called_nop_aligned_leaf_functions() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut bytes = vec![0x90; 0x104];
+    bytes[..16].copy_from_slice(&[
+        0xe8, 0x1b, 0, 0, 0, // call the one-byte stub
+        0xe8, 0x26, 0, 0, 0, // call the four-byte accessor
+        0xe8, 0x44, 0, 0, 0, // call into the middle of a MOV immediate
+        0xc3,
+    ]);
+    bytes[0x20] = 0xc3;
+    bytes[0x30..0x34].copy_from_slice(&[0x8d, 0x41, 0x0c, 0xc3]);
+    bytes[0x40] = 0xc3; // identical alignment, but no reference
+    bytes[0x50..0x55].copy_from_slice(&[0xb8, 0xc3, 0x90, 0xc3, 0x90]);
+    bytes[0x60..0x69].copy_from_slice(&[
+        0xb8, 0x70, 0x10, 0x40, 0, // mov eax, 0x401070
+        0xff, 0xd0, // call eax
+        0xc3, // ret
+        0x90,
+    ]);
+    bytes[0x70] = 0xc3;
+    bytes[0x80..0x83].copy_from_slice(&[0xff, 0xd1, 0xc3]); // call ecx; ret
+    bytes[0xff] = 0x0f; // incomplete opcode at end of .text
+    bytes[0x100..].copy_from_slice(&0x401040u32.to_le_bytes());
+    let mut binary = LoadedBinaryBuilder::new("tiny-leaves.exe".into(), DataBuffer::Heap(bytes))
+        .format("PE")
+        .image_base(0x400000)
+        .entry_point(0x401000)
+        .arch_spec("x86:LE:32:default")
+        .is_64bit(false)
+        .add_section(SectionInfo {
+            name: ".text".into(),
+            virtual_address: 0x401000,
+            virtual_size: 0x100,
+            file_offset: 0,
+            file_size: 0x100,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_section(SectionInfo {
+            name: ".data".into(),
+            virtual_address: 0x402000,
+            virtual_size: 4,
+            file_offset: 0x100,
+            file_size: 4,
+            is_executable: false,
+            is_readable: true,
+            is_writable: true,
+        })
+        .add_function(FunctionInfo {
+            name: "indirect_caller".into(),
+            address: 0x401060,
+            size: 8,
+            ..FunctionInfo::default()
+        })
+        .build()
+        .expect("synthetic PE32");
+
+    discover_functions_with_runtime(&mut binary);
+    let entries: Vec<_> = binary.functions.iter().map(|f| f.address).collect();
+    assert_eq!(binary.function_at_exact(0x401020).map(|f| f.size), Some(1));
+    assert_eq!(binary.function_at_exact(0x401030).map(|f| f.size), Some(4));
+    assert!(!entries.contains(&0x401053), "entries: {entries:x?}");
+    assert!(!entries.contains(&0x401040), "entries: {entries:x?}");
+
+    let ledger = crate::analysis::reconstruction::reconstruction_ledger(&binary).unwrap();
+    let json = serde_json::to_value(ledger).unwrap();
+    let direct = json["direct_call_gaps"].as_array().unwrap();
+    assert_eq!(direct.len(), 1, "{direct:?}");
+    assert_eq!(direct[0]["target"]["address"], 0x401053);
+    let indirect = json["indirect_calls"].as_array().unwrap();
+    assert_eq!(indirect[0]["address"], 0x401065);
+    assert_eq!(indirect[0]["value_set_candidates"][0]["address"], 0x401070);
+    assert_eq!(
+        indirect[0]["value_set_candidates"][0]["classification"],
+        "no_exact_entry"
+    );
+    assert_eq!(indirect[1]["address"], 0x401080);
+    assert_eq!(indirect[1]["value_set_candidates"], serde_json::json!([]));
+    assert_eq!(
+        json["data_pointers_into_code"][0]["source_address"],
+        0x402000
+    );
+    assert_eq!(
+        json["data_pointers_into_code"][0]["target"]["address"],
+        0x401040
+    );
+    assert_eq!(json["undecoded_ranges"][0]["address"], 0x4010ff);
+    assert_eq!(json["undecoded_ranges"][0]["length"], 1);
+    let accessor = &json["functions"][1];
+    assert_eq!(accessor["address"], 0x401030);
+    assert_eq!(accessor["bytes_hex"], "8d410cc3");
+    let lea = accessor["disassembly"][0]["disassembly"].as_str().unwrap();
+    assert!(lea.contains("EAX") && lea.contains("ECX"), "{lea}");
+    assert_eq!(accessor["disassembly_covers_extent"], true);
+    assert_eq!(accessor["verification_status"], "unverified");
+}
+
 /// A call target that is one `jmp [import slot]` is a function, named for the
 /// import and linked to its slot. It is one instruction, so the routine
 /// validator (three instructions minimum) never admits it; the loader's own

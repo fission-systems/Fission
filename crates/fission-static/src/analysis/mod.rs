@@ -15,6 +15,7 @@ pub mod noreturn;
 pub mod patch;
 pub(crate) mod persisted;
 pub mod prototype_hint;
+pub mod reconstruction;
 pub(crate) mod runtime_callback;
 pub mod string_xrefs;
 pub mod strings;

@@ -90,6 +90,8 @@ pub struct OneShotArgs {
     pub emit_function_facts_inventory: bool,
     /// Emit the canonical typed program metadata snapshot.
     pub emit_program_metadata: bool,
+    /// Include the reconstruction ledger in program metadata.
+    pub reconstruction: bool,
     /// Canonical `xrefs` subcommand (merged loader + optional disassembly layer).
     pub xrefs_cmd: bool,
     /// Loader seeds only (`xrefs --no-disassembly`).
@@ -240,6 +242,7 @@ impl Default for OneShotArgs {
             quiet_batch_errors: false,
             emit_function_facts_inventory: false,
             emit_program_metadata: false,
+            reconstruction: false,
             xrefs_cmd: false,
             xref_no_disassembly: false,
             xref_pcode: false,
