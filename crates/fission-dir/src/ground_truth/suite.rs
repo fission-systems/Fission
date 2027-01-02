@@ -175,6 +175,12 @@ pub(super) fn run_ground_truth_suite(
     free.dedup();
     free.retain(|name| !grounding.globals.contains_key(name));
     let slot_bits = harness.pointer_bits();
+    // Only an independent declaration can distinguish a single int from
+    // a wide result narrowed by both trees. Scratch bits left by a stub
+    // (including a companion register) are outside that declared result.
+    let declared_int = grounding.debug_info_declares_int
+        && matches!(slot_bits, 32 | 64)
+        && matches!(hir.return_type, NirType::Int { bits: 32, .. });
     let word32_extension = harness.word32_extension(hir.calling_convention);
     let slots = param_slots(hir.params.iter().map(|p| (p.name.as_str(), p.origin)));
     let prehir_slots = param_slots(prehir.params.iter().map(|p| (p.name.as_str(), p.origin)));
@@ -702,14 +708,17 @@ pub(super) fn run_ground_truth_suite(
         // stored made the stub overwrite it on the machine side only, and the
         // comparison then reported a divergence the decompiled code did not
         // have.
-        let tree_call_arity: Vec<usize> = hir_r
+        let tree_calls = hir_r
             .as_ref()
-            .map(|run| run.calls.iter().map(|call| call.args.len()).collect())
-            .unwrap_or_default();
+            .ok()
+            .map_or(&[][..], |run| run.calls.as_slice());
+        let requested = |n: usize, site| {
+            super::compare::requested_call_slots(tree_calls.get(n), site, slot_bits)
+        };
         let stub_writes = |n: usize, c_args: &[u64]| -> Vec<(u64, u8)> {
-            let passed = tree_call_arity
+            let passed = tree_calls
                 .get(n)
-                .map_or(c_args, |&arity| &c_args[..arity.min(c_args.len())]);
+                .map_or(c_args, |call| &c_args[..call.args.len().min(c_args.len())]);
             state_call_effects
                 .as_ref()
                 .map_or_else(Vec::new, |eff| eff.writes(n, passed))
@@ -724,7 +733,7 @@ pub(super) fn run_ground_truth_suite(
             CallStub::returning(&zero_stub)
         };
 
-        let machine = match harness.run_prepared(flow, &stub) {
+        let machine = match harness.run_prepared_with_slots(flow, &stub, &requested) {
             Ok(run) => run,
             Err(err) => {
                 let (m_term, treat_as_fault) = classify_machine_err(&err, strict_native);
@@ -1447,7 +1456,7 @@ pub(super) fn run_ground_truth_suite(
             (primary, _) => primary,
         };
         let word_target = slot_bits == 32;
-        let return_width_unresolved = if ended_in_noreturn || !declares_value {
+        let return_width_unresolved = if ended_in_noreturn || !declares_value || declared_int {
             None
         } else if wide_return && machine.return_pair.is_none() {
             Some(format!(
@@ -1603,8 +1612,7 @@ pub(super) fn run_ground_truth_suite(
             continue;
         }
 
-        // The machine stub observes only ABI argument registers. Do not
-        // count a run as agreed when an argument may live on the stack.
+        // A gap in the observed stack prefix still prevents agreement.
         // In a stack-only convention a tree claiming zero arguments is
         // not independent evidence that the actual call has no arguments.
         let stack_args_unresolved =
@@ -1911,7 +1919,7 @@ pub(super) fn run_ground_truth_suite(
         unresolved_effects.push(UnresolvedEffect {
             kind: UnresolvedEffectKind::Environment,
             description: format!(
-                "{} run(s) had unobserved stack call arguments; the stubs only observe integer argument registers",
+                "{} run(s) had unobserved stack call arguments; the observed integer slots did not establish every argument",
                 unobserved_stack_argument_runs,
             ),
         });

@@ -288,7 +288,20 @@ pub(super) fn compare_escaped_objects(
     None
 }
 
-/// Why a register-only call observation cannot establish argument agreement.
+/// A matching dynamic event requests a bounded number of observations,
+/// never the values to compare against. A multi-word argument could shift
+/// every following slot, so the one-word model cannot infer that layout.
+pub(super) fn requested_call_slots(call: Option<&CallEvent>, site: u64, word_bits: u32) -> usize {
+    let Some(call) = call.filter(|call| call.site == Some(site)) else {
+        return 0;
+    };
+    if call.arg_bits.iter().any(|&bits| bits > word_bits) {
+        return 0;
+    }
+    call.args.len().min(MAX_PARAM_SLOT)
+}
+
+/// Why a partial call observation cannot establish argument agreement.
 pub(super) fn unobserved_call_arguments(
     side: &str,
     calls: &[CallEvent],
@@ -298,7 +311,7 @@ pub(super) fn unobserved_call_arguments(
         if observed.args.is_empty() || call.args.len() > observed.args.len() {
             return Some(format!(
                 "{side}: call #{n} ({}) at {:#x} has unobserved stack arguments \
-                 ({} tree arguments, {} observed argument registers); call arity and stack values are unresolved",
+                 ({} tree arguments, {} observed integer slots); call arity and stack values are unresolved",
                 call.target,
                 observed.site,
                 call.args.len(),

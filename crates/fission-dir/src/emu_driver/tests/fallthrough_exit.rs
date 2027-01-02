@@ -120,3 +120,30 @@ fn code_behind_a_call_is_not_taken_to_fall_into_the_next_function() {
     assert_eq!(flow.calls.get(&0x1007), Some(&Some(0x100c)));
     assert!(flow.fallthrough_exits.is_empty(), "{flow:?}");
 }
+
+#[test]
+fn a_stack_word_must_be_initialized_for_this_call() {
+    // Interception is before CALL pushes its return address. The seventh
+    // SysV argument is at the current RSP. Only the first call sets all
+    // eight bytes, even though the second sees mapped, initialized RAM.
+    let code = [
+        0x6a, 42, // push 42
+        0xe8, 0x11, 0, 0, 0, // call sink
+        0xc7, 0x04, 0x24, 13, 0, 0, 0, // mov dword ptr [rsp], 13
+        0xe8, 5, 0, 0, 0, // call sink
+        0x48, 0x83, 0xc4, 8,    // add rsp, 8
+        0xc3, // ret
+        0xc3, // sink: ret
+    ];
+    let image = x86_image(&code, &[("f", 0x1000, 24), ("sink", 0x1018, 1)]);
+    let flow = crate::call_sites(&image, 0x1000).unwrap();
+    let mut harness = EmulatorHarness::from_binary(image, Some(256)).unwrap();
+    harness.prepare_call(0x1000, &[]).unwrap();
+    let run = harness
+        .run_prepared_with_slots(&flow, &super::super::CallStub::returning(&|_| 0), &|_, _| 8)
+        .unwrap();
+    assert!(matches!(run.end, StubbedEnd::Returned(0)));
+    assert_eq!(run.calls.len(), 2);
+    assert_eq!(&run.calls[0].args[6..], &[42]);
+    assert_eq!(run.calls[1].args.len(), 6);
+}

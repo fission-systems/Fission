@@ -70,7 +70,8 @@ pub enum TypedByteCallOutcome {
 pub struct ObservedCall {
     /// The call instruction's address.
     pub site: u64,
-    /// The calling convention's integer argument registers, in order.
+    /// Integer registers in ABI order, followed by any requested stack
+    /// words the caller demonstrably initialized before this call.
     pub args: Vec<u64>,
 }
 
@@ -540,7 +541,7 @@ pub struct CallStub<'a> {
     /// What the `n`th call leaves in the `index`th register the convention
     /// lets a callee overwrite (`killed_by_call`). `None` leaves them alone.
     pub clobber: Option<&'a dyn Fn(usize, usize) -> u64>,
-    /// The bytes the `n`th call, given these argument registers, writes.
+    /// The bytes the `n`th call, given these observed argument slots, writes.
     pub writes: &'a dyn Fn(usize, &[u64]) -> Vec<(u64, u8)>,
 }
 
@@ -831,7 +832,7 @@ fn collect_memory_access_audit(
 /// Complete by construction: escapes decide whether excluding the frame is
 /// justified, so they are never truncated to a sample size. The list is
 /// bounded by the run itself (at most [`MAX_STUBBED_CALLS`] calls times the
-/// argument registers, plus one entry per pointer-sized observable store).
+/// argument registers and bounded stack slots, plus observable stores).
 fn collect_escaped_frame_pointers(
     returned: Option<u64>,
     calls: &[ObservedCall],
@@ -2102,6 +2103,17 @@ impl EmulatorHarness {
         flow: &crate::call_sites::MachineFlow,
         stub: &CallStub<'_>,
     ) -> Result<StubbedRun> {
+        self.run_prepared_with_slots(flow, stub, &|_, _| 0)
+    }
+
+    /// The caller supplies only how many integer slots to inspect at this
+    /// dynamic call and site. All values come from the machine.
+    pub(crate) fn run_prepared_with_slots(
+        &mut self,
+        flow: &crate::call_sites::MachineFlow,
+        stub: &CallStub<'_>,
+        requested: &dyn Fn(usize, u64) -> usize,
+    ) -> Result<StubbedRun> {
         // The counters live on the emulator for its whole life; this run's
         // share is the difference. It is kept even when the run fails: a
         // fault the machine reached after a made-up value is not evidence
@@ -2112,6 +2124,7 @@ impl EmulatorHarness {
         let result = self.run_prepared_counting(
             flow,
             stub,
+            requested,
             &before,
             &mut calls,
             &mut calls_before_unanswered,
@@ -2144,6 +2157,7 @@ impl EmulatorHarness {
         &mut self,
         flow: &crate::call_sites::MachineFlow,
         stub: &CallStub<'_>,
+        requested: &dyn Fn(usize, u64) -> usize,
         unanswered_before: &BTreeMap<String, u64>,
         calls: &mut Vec<ObservedCall>,
         calls_before_unanswered: &mut Option<usize>,
@@ -2272,6 +2286,7 @@ impl EmulatorHarness {
                 && !instructions_arc.contains(&pc)
                 && !flow.fallthrough_exits.contains_key(&pc)
         };
+        let mut write_cursor = 0;
         let end = loop {
             // The emulator does not stop at a breakpoint on the PC it starts
             // from -- a debugger has to be able to continue past one -- so a
@@ -2318,11 +2333,16 @@ impl EmulatorHarness {
                 {
                     break StubbedEnd::Other(self.finish_outcome(outcome)?);
                 }
-                let args = arg_regs
+                let mut args = arg_regs
                     .iter()
                     .map(|reg| self.emu.read_register_u64(reg))
                     .collect::<Result<Vec<_>>>()?;
                 let n = calls.len();
+                let site = self.loader_addr(*fell_from.unwrap_or(&pc));
+                // A tail transfer reuses the incoming frame. Its slots are
+                // not outgoing stores at an ordinary call instruction.
+                let slots = if is_call { requested(n, site) } else { 0 };
+                self.observe_stack_arguments(&mut args, slots, &mut write_cursor);
                 // The arguments above were read from the machine; whether a
                 // made-up value could already have reached them is known
                 // here and nowhere else.
@@ -2334,10 +2354,7 @@ impl EmulatorHarness {
                 }
                 let writes = (stub.writes)(n, &args);
                 let ends_run = is_call && flow.call_ends_run(pc, args.first().copied());
-                calls.push(ObservedCall {
-                    site: self.loader_addr(*fell_from.unwrap_or(&pc)),
-                    args,
-                });
+                calls.push(ObservedCall { site, args });
                 if ends_run {
                     break StubbedEnd::NoReturnCall(self.loader_addr(pc));
                 }
@@ -2603,6 +2620,66 @@ impl EmulatorHarness {
             return_pair,
             read_seeded_zero_init: obs.read_seeded,
             read_unseeded_zero_init: obs.read_unseeded,
+        })
+    }
+
+    /// Snapshot an initialized prefix of outgoing integer words before
+    /// the stub can change RAM. Never manufacture a slot from lazy memory,
+    /// an earlier call's stores, or a partial write into an old frame.
+    fn observe_stack_arguments(
+        &mut self,
+        args: &mut Vec<u64>,
+        requested: usize,
+        cursor: &mut usize,
+    ) {
+        let Some(run) = self.harness_observer().run.as_ref() else {
+            return;
+        };
+        let start = std::mem::replace(cursor, run.writes.len());
+        if requested <= args.len() || !self.emu.arch.cc.takes_call_arguments() {
+            return;
+        }
+        let width = self.emu.arch.pointer_size;
+        if !matches!(width, 4 | 8) || self.emu.arch.cc.stack_grows_up() {
+            return;
+        }
+        let Ok(sp) = self.emu.read_register_u64(self.emu.arch.sp_reg) else {
+            return;
+        };
+        // stack_arg_offset is relative to callee entry. The intercepted
+        // call has not yet pushed its return address. Keep any home area.
+        let pushed = u64::from(self.emu.arch.cc.return_addr_reg().is_none()) * u64::from(width);
+        let ram = self.emu.state.ram_space();
+        for slot in 0..requested - args.len() {
+            let offset = self.emu.arch.cc.stack_arg_offset(slot);
+            let Some(addr) = offset.checked_sub(pushed).and_then(|n| sp.checked_add(n)) else {
+                break;
+            };
+            if !self.stack_word_written_since(start, addr, width) {
+                break;
+            }
+            let Ok(value) = self.emu.state.read_space_u64(ram, addr, usize::from(width)) else {
+                break;
+            };
+            args.push(value);
+        }
+    }
+
+    fn stack_word_written_since(&mut self, start: usize, addr: u64, width: u8) -> bool {
+        let Some(run) = self.harness_observer().run.as_ref() else {
+            return false;
+        };
+        let Some(end) = addr.checked_add(u64::from(width)) else {
+            return false;
+        };
+        if addr < run.below_entry.start || end > run.below_entry.end {
+            return false;
+        }
+        run.writes[start..].iter().rev().any(|&(base, size)| {
+            base <= addr
+                && base
+                    .checked_add(u64::from(size))
+                    .is_some_and(|limit| limit >= end)
         })
     }
 

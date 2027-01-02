@@ -71,6 +71,9 @@ pub struct Grounding {
     /// `PreHirHirPair::debug_info_declares_void`. Only then is the return
     /// register left out of the comparison.
     pub debug_info_declares_void: bool,
+    /// An explicit built-in int return in the binary's debug information.
+    /// Inferred types and aliases are not independent width evidence.
+    pub debug_info_declares_int: bool,
 }
 
 impl Grounding {
@@ -100,6 +103,10 @@ impl Grounding {
             frame_offsets,
             declared_callees: pair.declared_callees.clone(),
             debug_info_declares_void: pair.debug_info_declares_void,
+            debug_info_declares_int: matches!(
+                pair.debug_info_return_type.as_deref(),
+                Some("int" | "signed int" | "unsigned int")
+            ),
             image: sections
                 .iter()
                 .filter(|s| s.virtual_size > 0)
