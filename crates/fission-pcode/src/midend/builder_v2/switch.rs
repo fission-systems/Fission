@@ -1178,6 +1178,39 @@ fn recover_successor_bounded_cases(
     (entries.len() >= 2).then_some((idx_canon, entries))
 }
 
+/// Whether every other indirect branch in the unpruned CFG owns a disjoint
+/// non-empty successor set from `dispatch`, guaranteeing no unresolved indirect
+/// branch hides a path that could overwrite a hoisted jump-table base.
+pub(super) fn indirect_branches_own_their_successors(split: &SplitCfg, dispatch: usize) -> bool {
+    if let Some(&owns) = split.indirect_dispatch_owns_successors.get(dispatch) {
+        return owns;
+    }
+    let own: BTreeSet<usize> = match split.term_targets.get(dispatch) {
+        Some(SplitTermTarget::IndirectBranch { targets }) if !targets.is_empty() => {
+            targets.iter().copied().collect()
+        }
+        _ => return false,
+    };
+    split
+        .term_targets
+        .iter()
+        .enumerate()
+        .filter(|(idx, term)| {
+            *idx != dispatch
+                && (matches!(term, SplitTermTarget::IndirectBranch { .. })
+                    || split.pcode.blocks.get(*idx).is_some_and(|b| {
+                        b.ops.iter().any(|op| op.opcode == PcodeOpcode::BranchInd)
+                    }))
+        })
+        .all(|(_, term)| {
+            let other: BTreeSet<usize> = match term {
+                SplitTermTarget::IndirectBranch { targets } => targets.iter().copied().collect(),
+                _ => BTreeSet::new(),
+            };
+            !other.is_empty() && !other.is_superset(&own) && !own.is_superset(&other)
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn try_recover_switch(
     split: &SplitCfg,
@@ -1191,6 +1224,9 @@ fn try_recover_switch(
     target_val: SsaValueId,
     lookup_block: &impl Fn(u64) -> Option<usize>,
 ) -> Option<RecoveredSwitch> {
+    if !indirect_branches_own_their_successors(split, block_idx) {
+        return None;
+    }
     let chain = peel_to_load(ctx, target_val)?;
     let ptr = resolve_table_pointer(ctx, chain.load_site, chain.ptr_idx, register_namer, control)?;
     let ptr_size = options.pointer_size.max(1);

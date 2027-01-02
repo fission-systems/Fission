@@ -13,7 +13,7 @@ use fission_midend_core::ir::{
 use fission_pcode_ir::space::PcodeSpaceNumbering;
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
-use super::calls::is_call_clobber_value;
+use super::calls::{SelectedCallReturns, is_call_clobber_value};
 use super::cfg_split::SplitTermTarget;
 use super::liveness::{
     eval_const_value, is_self_cancelling_int_op, is_terminal_callother_artifact,
@@ -188,6 +188,7 @@ fn push_op_return_defs(
     term_targets: &[SplitTermTarget],
     resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
     ssa: &NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
     block: usize,
     op_idx: usize,
     active_reg_space: u64,
@@ -219,16 +220,34 @@ fn push_op_return_defs(
     let Some(effect) = ssa.call_effects.get(&site) else {
         return;
     };
+    if let Some(chosen) = selected_call_returns.get(&site) {
+        for piece in chosen {
+            push_ret_value(
+                ssa,
+                piece.value,
+                active_reg_space,
+                primary_span,
+                float_span,
+                stacks,
+                pushed,
+            );
+        }
+    }
     for piece in effect.return_outputs.iter().flatten() {
-        push_ret_value(
-            ssa,
-            piece.value,
-            active_reg_space,
-            primary_span,
-            float_span,
-            stacks,
-            pushed,
-        );
+        let is_chosen = selected_call_returns
+            .get(&site)
+            .is_some_and(|c| c.iter().any(|cp| cp.value == piece.value));
+        if !is_chosen {
+            push_ret_value(
+                ssa,
+                piece.value,
+                active_reg_space,
+                primary_span,
+                float_span,
+                stacks,
+                pushed,
+            );
+        }
     }
     for &clob_id in &effect.clobber_outputs {
         push_ret_value(
@@ -531,6 +550,7 @@ fn walk_return_dominator_tree(
     term_targets: &[SplitTermTarget],
     resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
     ssa: &NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
     children: &[Vec<usize>],
     primary_span: Option<(u64, u64)>,
     float_span: Option<(u64, u64)>,
@@ -562,6 +582,7 @@ fn walk_return_dominator_tree(
                 term_targets,
                 resolved_branch_inds,
                 ssa,
+                selected_call_returns,
                 block,
                 op_idx,
                 active_reg_space,
@@ -579,6 +600,7 @@ fn walk_return_dominator_tree(
             term_targets,
             resolved_branch_inds,
             ssa,
+            selected_call_returns,
             children,
             primary_span,
             float_span,
@@ -649,6 +671,7 @@ pub(super) fn compute_return_reaching_values(
     term_targets: &[SplitTermTarget],
     resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
     ssa: &NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
     idom: &[Option<usize>],
     active_reg_space: u64,
     options: &MlilPreviewOptions,
@@ -702,6 +725,7 @@ pub(super) fn compute_return_reaching_values(
             term_targets,
             resolved_branch_inds,
             ssa,
+            selected_call_returns,
             &children,
             primary_span,
             float_span,
@@ -741,6 +765,7 @@ pub(super) fn compute_return_reaching_values(
                 off,
                 w,
                 ssa,
+                selected_call_returns,
                 options.is_big_endian,
                 require_primary_all_paths,
             );
@@ -752,6 +777,7 @@ pub(super) fn compute_return_reaching_values(
                 off,
                 w,
                 ssa,
+                selected_call_returns,
                 options.is_big_endian,
                 require_float_all_paths,
             );
@@ -775,6 +801,7 @@ fn contiguous_written_run(
     base_off: u64,
     width: u32,
     ssa: &NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
     is_big_endian: bool,
     require_all_paths_written: bool,
 ) -> Option<Vec<(SsaStorageKey, SsaValueId)>> {
@@ -784,7 +811,7 @@ fn contiguous_written_run(
         .copied()
         .filter(|(_, val_id)| {
             value_is_written(ssa, *val_id)
-                && !is_call_clobber_value(ssa, *val_id)
+                && !is_call_clobber_value(ssa, selected_call_returns, *val_id)
                 && (!require_all_paths_written || !value_reaches_entry_input(ssa, *val_id))
         })
         .collect();

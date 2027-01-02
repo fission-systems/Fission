@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use fission_midend_core::ir::{
     BindingId, NirScalarSsa, NirType, SSA_ENTRY_PREDECESSOR, SsaValueId, StmtOrigin,
 };
-use fission_midend_prehir::{BlockId, FlatBlock, FlatTerm, PreHirExpr, PreHirLValue, PreHirStmt};
+use fission_midend_prehir::{
+    BlockId, FlatBlock, FlatTerm, PreHirExpr, PreHirLValue, PreHirStmt, PreHirUnaryOp,
+};
 use fission_pcode_ir::block_cfg::encode_duplicate_block_key;
 
 use super::storage::V2Tables;
@@ -461,7 +463,10 @@ pub(super) fn place_edge_copies(
     compact_reachable_blocks(blocks, landing_pads);
 }
 
-fn compact_reachable_blocks(blocks: &mut Vec<FlatBlock>, landing_pads: &mut Vec<BlockId>) {
+pub(super) fn compact_reachable_blocks(
+    blocks: &mut Vec<FlatBlock>,
+    landing_pads: &mut Vec<BlockId>,
+) {
     let n = blocks.len();
     if n == 0 {
         return;
@@ -771,4 +776,339 @@ pub(super) fn prune_unused_piece_extracts(tables: &mut V2Tables, blocks: &mut [F
         .iter()
         .filter_map(|old| old_to_new.get(old).copied())
         .collect();
+}
+
+fn expr_is_pure_atom(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Var(_) | PreHirExpr::Const(..) | PreHirExpr::AddressOfGlobal(_) => true,
+        PreHirExpr::AddressOfLocal(_) => true,
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. } => expr_is_pure_atom(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => expr_is_pure_atom(lhs) && expr_is_pure_atom(rhs),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_is_pure_atom(cond) && expr_is_pure_atom(then_expr) && expr_is_pure_atom(else_expr)
+        }
+        PreHirExpr::Load { .. }
+        | PreHirExpr::Index { .. }
+        | PreHirExpr::FieldAccess { .. }
+        | PreHirExpr::AggregateCopy { .. }
+        | PreHirExpr::Call { .. } => false,
+    }
+}
+
+fn canonical_bool_atom(expr: &PreHirExpr) -> Option<(&PreHirExpr, bool)> {
+    let mut cur = expr;
+    let mut negated = false;
+    loop {
+        match cur {
+            PreHirExpr::Cast {
+                ty: NirType::Bool,
+                expr: inner,
+            } => cur = inner.as_ref(),
+            PreHirExpr::Unary {
+                op: PreHirUnaryOp::Not,
+                expr: inner,
+                ..
+            } => {
+                negated = !negated;
+                cur = inner.as_ref();
+            }
+            _ => break,
+        }
+    }
+    expr_is_pure_atom(cur).then_some((cur, negated))
+}
+
+fn stmt_may_clobber_or_have_effect(stmt: &PreHirStmt, watched: &BTreeSet<String>) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            if !expr_is_pure_atom(rhs) {
+                return true;
+            }
+            match lhs {
+                PreHirLValue::Var(name) => watched.contains(name),
+                PreHirLValue::Deref { .. }
+                | PreHirLValue::Index { .. }
+                | PreHirLValue::FieldAccess { .. } => true,
+            }
+        }
+        _ => true,
+    }
+}
+
+fn compute_block_preds(blocks: &[FlatBlock]) -> Vec<Vec<usize>> {
+    let n = blocks.len();
+    let mut preds = vec![Vec::new(); n];
+    for (src, block) in blocks.iter().enumerate() {
+        let mut push = |target: BlockId| {
+            let t = target.index();
+            if t < n {
+                preds[t].push(src);
+            }
+        };
+        match &block.term {
+            FlatTerm::Jump { target } => push(*target),
+            FlatTerm::Branch {
+                then_target,
+                else_target,
+                ..
+            } => {
+                push(*then_target);
+                if else_target != then_target {
+                    push(*else_target);
+                }
+            }
+            FlatTerm::Switch { cases, default, .. } => {
+                for case in cases {
+                    push(case.target);
+                }
+                if let Some(d) = default {
+                    push(*d);
+                }
+            }
+            FlatTerm::Return { .. } | FlatTerm::Leave { .. } | FlatTerm::Trap { .. } => {}
+        }
+    }
+    for p in &mut preds {
+        p.sort_unstable();
+        p.dedup();
+    }
+    preds
+}
+
+fn collect_edge_facts(
+    blocks: &[FlatBlock],
+    preds: &[Vec<usize>],
+    src: usize,
+    seed_fact: Option<(PreHirExpr, bool)>,
+) -> Vec<(PreHirExpr, bool)> {
+    let mut facts = Vec::new();
+    let mut watched = BTreeSet::new();
+    if let Some((atom, val)) = seed_fact {
+        collect_expr_vars(&atom, &mut watched);
+        facts.push((atom, val));
+    }
+    let mut cur = src;
+    for _ in 0..4 {
+        let Some(block) = blocks.get(cur) else {
+            break;
+        };
+        if block
+            .stmts
+            .iter()
+            .any(|s| stmt_may_clobber_or_have_effect(s, &watched))
+        {
+            break;
+        }
+        if preds[cur].len() != 1 {
+            break;
+        }
+        let pred = preds[cur][0];
+        if pred == cur {
+            break;
+        }
+        match &blocks[pred].term {
+            FlatTerm::Branch {
+                cond,
+                then_target,
+                else_target,
+                origin: _,
+            } if then_target != else_target => {
+                if let Some((atom, neg)) = canonical_bool_atom(cond) {
+                    let implied = if then_target.index() == cur {
+                        Some(!neg)
+                    } else if else_target.index() == cur {
+                        Some(neg)
+                    } else {
+                        None
+                    };
+                    if let Some(val) = implied {
+                        let atom_owned = atom.clone();
+                        let mut atom_vars = BTreeSet::new();
+                        collect_expr_vars(&atom_owned, &mut atom_vars);
+                        let clobbered = blocks[cur]
+                            .stmts
+                            .iter()
+                            .any(|s| stmt_may_clobber_or_have_effect(s, &atom_vars));
+                        if !clobbered {
+                            watched.extend(atom_vars);
+                            facts.push((atom_owned, val));
+                        }
+                    }
+                }
+                cur = pred;
+            }
+            FlatTerm::Jump { target } if target.index() == cur => {
+                cur = pred;
+            }
+            _ => break,
+        }
+    }
+    facts
+}
+
+fn block_reaches(blocks: &[FlatBlock], start: usize, goal: usize) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![start];
+    while let Some(cur) = stack.pop() {
+        if cur == goal {
+            return true;
+        }
+        if cur >= blocks.len() || !visited.insert(cur) {
+            continue;
+        }
+        match &blocks[cur].term {
+            FlatTerm::Jump { target } => stack.push(target.index()),
+            FlatTerm::Branch {
+                then_target,
+                else_target,
+                ..
+            } => {
+                stack.push(then_target.index());
+                stack.push(else_target.index());
+            }
+            FlatTerm::Switch { cases, default, .. } => {
+                for case in cases {
+                    stack.push(case.target.index());
+                }
+                if let Some(d) = default {
+                    stack.push(d.index());
+                }
+            }
+            FlatTerm::Return { .. } | FlatTerm::Leave { .. } | FlatTerm::Trap { .. } => {}
+        }
+    }
+    false
+}
+
+fn threaded_target_for_edge(
+    blocks: &[FlatBlock],
+    pad_set: &BTreeSet<usize>,
+    target: BlockId,
+    facts: &[(PreHirExpr, bool)],
+) -> Option<BlockId> {
+    let t = target.index();
+    if t >= blocks.len() || pad_set.contains(&t) || !blocks[t].stmts.is_empty() {
+        return None;
+    }
+    let FlatTerm::Branch {
+        cond,
+        then_target,
+        else_target,
+        origin: _,
+    } = &blocks[t].term
+    else {
+        return None;
+    };
+    let (j_atom, j_neg) = canonical_bool_atom(cond)?;
+    let &(_, known_val) = facts.iter().find(|(atom, _)| atom == j_atom)?;
+    let eff = if j_neg { !known_val } else { known_val };
+    let next = if eff { *then_target } else { *else_target };
+    // Never thread past a loop header: bypassing a cycle node splits a
+    // reducible loop into an irreducible multi-entry cycle.
+    if next == target || block_reaches(blocks, next.index(), t) {
+        return None;
+    }
+    Some(next)
+}
+
+/// Thread jumps and branch arms through empty branch-only join blocks whose
+/// condition is already implied along dominating pure edges, and merge trivial
+/// single-predecessor `Jump` chains so subsequent folding cleans up dead copies.
+pub(super) fn thread_redundant_branch_jumps(
+    blocks: &mut [FlatBlock],
+    landing_pads: &[BlockId],
+) -> bool {
+    let pad_set: BTreeSet<usize> = landing_pads.iter().map(|p| p.index()).collect();
+    let mut any_changed = false;
+    for _ in 0..8 {
+        let preds = compute_block_preds(blocks);
+        let mut updates: Vec<(usize, u8, BlockId)> = Vec::new();
+        for src in 0..blocks.len() {
+            match blocks[src].term.clone() {
+                FlatTerm::Jump { target } => {
+                    let facts = collect_edge_facts(blocks, &preds, src, None);
+                    if let Some(next) = threaded_target_for_edge(blocks, &pad_set, target, &facts) {
+                        updates.push((src, 0, next));
+                    }
+                }
+                FlatTerm::Branch {
+                    cond,
+                    then_target,
+                    else_target,
+                    origin: _,
+                } => {
+                    let seed_then = canonical_bool_atom(&cond).map(|(a, n)| (a.clone(), !n));
+                    let seed_else = canonical_bool_atom(&cond).map(|(a, n)| (a.clone(), n));
+                    let then_facts = collect_edge_facts(blocks, &preds, src, seed_then);
+                    if let Some(next) =
+                        threaded_target_for_edge(blocks, &pad_set, then_target, &then_facts)
+                    {
+                        updates.push((src, 1, next));
+                    }
+                    let else_facts = collect_edge_facts(blocks, &preds, src, seed_else);
+                    if let Some(next) =
+                        threaded_target_for_edge(blocks, &pad_set, else_target, &else_facts)
+                    {
+                        updates.push((src, 2, next));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if updates.is_empty() {
+            break;
+        }
+        any_changed = true;
+        for (src, kind, next) in updates {
+            match &mut blocks[src].term {
+                FlatTerm::Jump { target } if kind == 0 => *target = next,
+                FlatTerm::Branch { then_target, .. } if kind == 1 => *then_target = next,
+                FlatTerm::Branch { else_target, .. } if kind == 2 => *else_target = next,
+                _ => {}
+            }
+        }
+    }
+
+    // Merge trivial single-predecessor `Jump` chains (`src -> dst`).
+    loop {
+        let preds = compute_block_preds(blocks);
+        let mut merged_one = false;
+        for src in 0..blocks.len() {
+            let FlatTerm::Jump { target } = blocks[src].term else {
+                continue;
+            };
+            let dst = target.index();
+            if dst == src
+                || dst == 0
+                || dst >= blocks.len()
+                || pad_set.contains(&dst)
+                || preds[dst].len() != 1
+                || preds[dst][0] != src
+            {
+                continue;
+            }
+            let dst_stmts = std::mem::take(&mut blocks[dst].stmts);
+            let dst_term = blocks[dst].term.clone();
+            let dst_only_computes = blocks[dst].only_computes;
+            blocks[src].stmts.extend(dst_stmts);
+            blocks[src].term = dst_term;
+            blocks[src].only_computes &= dst_only_computes;
+            blocks[dst].term = FlatTerm::Trap { stmt: None };
+            any_changed = true;
+            merged_one = true;
+            break;
+        }
+        if !merged_one {
+            break;
+        }
+    }
+
+    any_changed
 }

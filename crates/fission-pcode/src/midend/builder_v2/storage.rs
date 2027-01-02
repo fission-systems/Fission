@@ -1049,6 +1049,7 @@ impl V2Tables {
     pub(super) fn build(
         pcode: &PcodeFunction,
         ssa: &NirScalarSsa,
+        selected_call_returns: &super::calls::SelectedCallReturns,
         liveness: &LiveSlice,
         options: &MlilPreviewOptions,
         type_context: Option<&PreviewTypeContext>,
@@ -1230,6 +1231,178 @@ impl V2Tables {
             register_namer,
         );
 
+        // Coalesce split independent-bank float entry parameters (e.g. an 8-byte
+        // `double` register refined into two 4-byte `Input` pieces) into one
+        // `EntryFloatRegister` binding before general enclosing-register recovery.
+        if !suppress_entry_register_params && let Some(abi) = float_abi.as_ref() {
+            let mut full_span_reads: BTreeMap<(u64, u32), Vec<Vec<SsaValueId>>> = BTreeMap::new();
+            let mut narrow_piece_reads = BTreeSet::<SsaValueId>::new();
+            let mut float_span_reads = BTreeSet::<(u64, u32)>::new();
+            for &site in &liveness.live_ops {
+                let Some(op) = pcode
+                    .blocks
+                    .get(site.block as usize)
+                    .and_then(|b| b.ops.get(site.op as usize))
+                else {
+                    continue;
+                };
+                for in_idx in 0..op.inputs.len() {
+                    let use_site = SsaUseSite {
+                        block: site.block,
+                        op: site.op,
+                        input: in_idx as u32,
+                    };
+                    let Some(pieces) = ssa.operation_inputs.get(&use_site) else {
+                        continue;
+                    };
+                    if pieces.len() == 1 {
+                        if ssa
+                            .value(pieces[0].value)
+                            .is_some_and(|v| v.definition == SsaValueDefinition::Input)
+                        {
+                            narrow_piece_reads.insert(pieces[0].value);
+                        }
+                        continue;
+                    }
+                    let mut parts = Vec::with_capacity(pieces.len());
+                    let mut all_entry_reg = true;
+                    for p in pieces {
+                        let Some(val) = ssa.value(p.value) else {
+                            all_entry_reg = false;
+                            break;
+                        };
+                        if val.definition != SsaValueDefinition::Input
+                            || val.storage.space_id != active_reg_space
+                            || control.is_hard_control_storage(val.storage)
+                        {
+                            all_entry_reg = false;
+                            break;
+                        }
+                        parts.push((val.storage.offset, val.storage.size, p.value));
+                    }
+                    if !all_entry_reg || parts.is_empty() {
+                        continue;
+                    }
+                    parts.sort_by_key(|&(off, sz, _)| (off, sz));
+                    let span_off = parts[0].0;
+                    let mut cursor = span_off;
+                    let mut span_sz = 0u32;
+                    let mut contiguous = true;
+                    for &(off, sz, _) in &parts {
+                        if sz == 0 || off != cursor {
+                            contiguous = false;
+                            break;
+                        }
+                        cursor = cursor.saturating_add(u64::from(sz));
+                        span_sz = span_sz.saturating_add(sz);
+                    }
+                    if contiguous && matches!(span_sz, 4 | 8) {
+                        if is_float_consuming_op(op.opcode) {
+                            float_span_reads.insert((span_off, span_sz));
+                        }
+                        let ids: Vec<SsaValueId> = parts.into_iter().map(|(_, _, id)| id).collect();
+                        full_span_reads
+                            .entry((span_off, span_sz))
+                            .or_default()
+                            .push(ids);
+                    }
+                }
+            }
+            for ((span_off, span_sz), reads) in full_span_reads {
+                let span_end = span_off.saturating_add(u64::from(span_sz));
+                let overlaps_param = reg_param_bindings.iter().any(|&(_, off, sz, _)| {
+                    span_off < off.saturating_add(u64::from(sz)) && off < span_end
+                });
+                if overlaps_param {
+                    continue;
+                }
+                let mut piece_ids = BTreeSet::new();
+                for read in &reads {
+                    piece_ids.extend(read.iter().copied());
+                }
+                if piece_ids.iter().any(|id| narrow_piece_reads.contains(id)) {
+                    continue;
+                }
+                if piece_ids
+                    .iter()
+                    .any(|&id| is_only_self_cancelling_entry_use(pcode, ssa, liveness, id))
+                {
+                    continue;
+                }
+                let Some(hw) = options
+                    .sla_register_map
+                    .as_ref()
+                    .and_then(|m| m.get(&(span_off, span_sz)))
+                    .cloned()
+                    .or_else(|| register_namer.hw_name_at(span_off, span_sz))
+                else {
+                    continue;
+                };
+                let Some(carrier) = abi.independent_float_param_carrier_for_name(&hw) else {
+                    continue;
+                };
+                let Some(positions) = abi.independent_float_bank_positions(&hw) else {
+                    continue;
+                };
+                if carrier.bits != span_sz * 8 {
+                    continue;
+                }
+                let as_bits = !float_span_reads.contains(&(span_off, span_sz))
+                    && piece_ids.iter().all(|&id| !float_values.contains(&id))
+                    && piece_ids.iter().all(|&id| {
+                        input_value_used_as_int_bits(
+                            pcode,
+                            ssa,
+                            liveness,
+                            &float_values,
+                            abi,
+                            register_namer,
+                            id,
+                        )
+                    });
+                let hw_lower = hw.to_ascii_lowercase();
+                let base = if as_bits {
+                    format!("in_{hw_lower}_bits")
+                } else {
+                    format!("in_{hw_lower}")
+                };
+                let name = if used_names.insert(base.clone()) {
+                    base
+                } else {
+                    let mut suffix = 1u32;
+                    loop {
+                        let cand = format!("{base}_{suffix}");
+                        if used_names.insert(cand.clone()) {
+                            break cand;
+                        }
+                        suffix += 1;
+                    }
+                };
+                let ty = if as_bits {
+                    uint_type(span_sz)
+                } else {
+                    float_type(span_sz)
+                };
+                let storage = tables.intern_storage(FlatStorage::Register {
+                    space_id: active_reg_space,
+                    offset: span_off,
+                    size: span_sz,
+                });
+                let bid = tables.alloc_binding(
+                    name,
+                    ty,
+                    storage,
+                    Some(NirBindingOrigin::EntryFloatRegister {
+                        position: positions.start,
+                        bits: carrier.bits,
+                    }),
+                    Some((span_off, span_sz)),
+                    Vec::new(),
+                );
+                tables.enclosing_hw_inputs.push((span_off, span_sz, bid));
+            }
+        }
+
         // Recover one enclosing canonical SLA register binding whenever a
         // demand-live non-parameter register `Input` is split into an unnamed
         // sub-piece (e.g. the upper half of a 64-bit register under
@@ -1276,7 +1449,11 @@ impl V2Tables {
             let overlaps_param = reg_param_bindings
                 .iter()
                 .any(|&(_, off, sz, _)| r_off < off.saturating_add(u64::from(sz)) && off < r_end);
-            if !overlaps_param {
+            let overlaps_existing_hw = tables
+                .enclosing_hw_inputs
+                .iter()
+                .any(|&(off, sz, _)| r_off < off.saturating_add(u64::from(sz)) && off < r_end);
+            if !overlaps_param && !overlaps_existing_hw {
                 enclosing_candidates.entry((r_off, r_sz)).or_insert(lower);
             }
         }
@@ -1510,6 +1687,7 @@ impl V2Tables {
             if let Some((parent_off, parent_width, parent_id)) = containing_param
                 .map(|&(_, o, w, b)| (o, w, b))
                 .or(containing_hw_input)
+                && !matches!(tables.binding_type(parent_id), NirType::Float { .. })
             {
                 let byte_off = value.storage.offset - parent_off;
                 let shift_bytes = if options.is_big_endian {
@@ -1563,9 +1741,8 @@ impl V2Tables {
                 .map(Vec::as_slice)
                 .filter(|pieces| pieces.len() >= 2)
                 .or_else(|| {
-                    ssa.call_effects
+                    selected_call_returns
                         .get(&site)
-                        .and_then(|e| e.return_outputs.first())
                         .map(Vec::as_slice)
                         .filter(|pieces| pieces.len() >= 2)
                 });
@@ -1706,11 +1883,15 @@ impl V2Tables {
             let rel = offset.saturating_sub(stack_arg_base);
             let slot_delta = rel / word_i64;
             let slot_start = stack_arg_base.saturating_add(slot_delta.saturating_mul(word_i64));
+            let fits_single_slot =
+                i128::from(offset - slot_start) + i128::from(size) <= i128::from(word_i64);
+            let is_aligned_multiword =
+                offset == slot_start && size > word && size <= 8 && size % word == 0;
             if offset >= stack_arg_base
                 && is_entry_read
                 && rel >= 0
                 && usize::try_from(slot_delta).is_ok_and(|d| d < MAX_CONTIGUOUS_STACK_PARAM_SLOTS)
-                && i128::from(offset - slot_start) + i128::from(size) <= i128::from(word_i64)
+                && (fits_single_slot || is_aligned_multiword)
             {
                 let cover_sz = if offset == slot_start { size } else { word };
                 stack_param_by_offset
@@ -1824,12 +2005,19 @@ impl V2Tables {
                 })
                 .max();
             if let Some(max_delta) = max_stack_delta {
+                let mut covered_until_offset = stack_arg_base;
+                let mut next_abi_slot = int_param_offsets.len();
                 for slot_delta in 0..=max_delta {
                     let offset =
                         stack_arg_base.saturating_add((slot_delta as i64).saturating_mul(word_i64));
+                    if offset < covered_until_offset {
+                        continue;
+                    }
                     let entry_read_size = stack_param_sizes.get(&offset).copied();
                     let size = entry_read_size.unwrap_or(word);
-                    let abi_slot = int_param_offsets.len().saturating_add(slot_delta);
+                    let abi_slot = next_abi_slot;
+                    next_abi_slot = next_abi_slot.saturating_add(1);
+                    covered_until_offset = offset.saturating_add(i64::from(size.max(word)));
                     let param_name = format!("param_{}", abi_slot + 1);
                     if used_param_slots.contains(&abi_slot) || used_names.contains(&param_name) {
                         if entry_read_size.is_some() {

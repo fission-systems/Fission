@@ -8,10 +8,255 @@ use std::collections::{BTreeMap, BTreeSet};
 use fission_cspec::RegisterNamer;
 use fission_midend_core::ir::{
     MlilPreviewOptions, NirScalarSsa, PreviewTypeContext, SsaAccessPiece, SsaCallKind,
-    SsaCallSiteEffect, SsaValueDefinition, SsaValueId,
+    SsaCallSiteEffect, SsaOpSite, SsaValueDefinition, SsaValueId,
 };
+use fission_pcode_ir::{PcodeFunction, PcodeOpcode};
 
-use super::returns::value_is_written;
+use super::returns::{float_return_offset, value_is_written};
+use super::storage::{is_float_producing_op, register_width_at};
+
+/// Map from each non-void call site to its chosen (and optionally trimmed)
+/// `return_outputs` pieces.
+pub(super) type SelectedCallReturns = BTreeMap<SsaOpSite, Vec<SsaAccessPiece>>;
+
+fn is_value_consumed_in_body(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    root: SsaValueId,
+    consumers: &BTreeMap<SsaValueId, Vec<SsaOpSite>>,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Some(sites) = consumers.get(&id) {
+            for &site in sites {
+                let Some(op) = pcode
+                    .blocks
+                    .get(site.block as usize)
+                    .and_then(|b| b.ops.get(site.op as usize))
+                else {
+                    continue;
+                };
+                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
+                    && let Some(outs) = ssa.operation_outputs.get(&site)
+                {
+                    for p in outs {
+                        stack.push(p.value);
+                    }
+                    continue;
+                }
+                return true;
+            }
+        }
+        for phis in ssa.phis.values() {
+            for phi in phis {
+                if phi.operands.iter().any(|op| op.value == id) {
+                    stack.push(phi.output);
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_value_consumed_by_float_op(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    root: SsaValueId,
+    consumers: &BTreeMap<SsaValueId, Vec<SsaOpSite>>,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Some(sites) = consumers.get(&id) {
+            for &site in sites {
+                let Some(op) = pcode
+                    .blocks
+                    .get(site.block as usize)
+                    .and_then(|b| b.ops.get(site.op as usize))
+                else {
+                    continue;
+                };
+                if is_float_producing_op(op.opcode)
+                    || matches!(
+                        op.opcode,
+                        PcodeOpcode::FloatEqual
+                            | PcodeOpcode::FloatNotEqual
+                            | PcodeOpcode::FloatLess
+                            | PcodeOpcode::FloatLessEqual
+                            | PcodeOpcode::FloatTrunc
+                            | PcodeOpcode::FloatNan
+                    )
+                {
+                    return true;
+                }
+                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
+                    && let Some(outs) = ssa.operation_outputs.get(&site)
+                {
+                    for p in outs {
+                        stack.push(p.value);
+                    }
+                }
+            }
+        }
+        for phis in ssa.phis.values() {
+            for phi in phis {
+                if phi.operands.iter().any(|op| op.value == id) {
+                    stack.push(phi.output);
+                }
+            }
+        }
+    }
+    false
+}
+
+fn trim_float_return_pieces(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    pieces: &[SsaAccessPiece],
+    is_big_endian: bool,
+    consumers: &BTreeMap<SsaValueId, Vec<SsaOpSite>>,
+) -> Vec<SsaAccessPiece> {
+    let mut sorted: Vec<(u64, SsaAccessPiece)> = pieces
+        .iter()
+        .copied()
+        .filter_map(|p| Some((ssa.value(p.value)?.storage.offset, p)))
+        .collect();
+    if sorted.is_empty() {
+        return pieces.to_vec();
+    }
+    sorted.sort_by_key(|&(off, _)| off);
+    let total_bytes: u32 = sorted
+        .iter()
+        .filter_map(|(_, p)| Some(ssa.value(p.value)?.storage.size))
+        .sum();
+    let ordered: Vec<SsaAccessPiece> = if is_big_endian {
+        sorted.into_iter().rev().map(|(_, p)| p).collect()
+    } else {
+        sorted.into_iter().map(|(_, p)| p).collect()
+    };
+    let mut last_float_idx = None;
+    let mut last_used_idx = None;
+    for (idx, p) in ordered.iter().enumerate() {
+        if is_value_consumed_by_float_op(pcode, ssa, p.value, consumers) {
+            last_float_idx = Some(idx);
+        }
+        if is_value_consumed_in_body(pcode, ssa, p.value, consumers) {
+            last_used_idx = Some(idx);
+        }
+    }
+    if last_float_idx.is_none() && total_bytes <= 8 {
+        return if is_big_endian {
+            ordered.into_iter().rev().collect()
+        } else {
+            ordered
+        };
+    }
+    let keep_until = last_float_idx.or(last_used_idx);
+    let mut trimmed = if let Some(last) = keep_until {
+        let mut out = Vec::new();
+        let mut bytes = 0u32;
+        for &p in &ordered[..=last] {
+            let sz = ssa.value(p.value).map_or(0, |v| v.storage.size);
+            if bytes + sz > 8 && last_float_idx.is_some() {
+                break;
+            }
+            out.push(p);
+            bytes = bytes.saturating_add(sz);
+        }
+        out
+    } else {
+        let mut out = Vec::new();
+        let mut bytes = 0u32;
+        for &p in &ordered {
+            let sz = ssa.value(p.value).map_or(0, |v| v.storage.size);
+            if bytes + sz > 8 {
+                break;
+            }
+            out.push(p);
+            bytes = bytes.saturating_add(sz);
+        }
+        out
+    };
+    if is_big_endian {
+        trimmed.reverse();
+    }
+    if trimmed.is_empty() {
+        pieces.to_vec()
+    } else {
+        trimmed
+    }
+}
+
+/// Choose the active `return_outputs` slot (and width-trimmed pieces for wide
+/// vector/FP return registers) for every non-void call site.
+pub(super) fn select_call_return_slots(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    options: &MlilPreviewOptions,
+    register_namer: &RegisterNamer,
+) -> SelectedCallReturns {
+    let mut consumers: BTreeMap<SsaValueId, Vec<SsaOpSite>> = BTreeMap::new();
+    for (&use_site, pieces) in &ssa.operation_inputs {
+        let op_site = SsaOpSite {
+            block: use_site.block,
+            op: use_site.op,
+        };
+        for p in pieces {
+            consumers.entry(p.value).or_default().push(op_site);
+        }
+    }
+    let float_ret_off = float_return_offset(options, register_namer);
+    let mut selected = BTreeMap::new();
+    for (&site, effect) in &ssa.call_effects {
+        if effect.return_outputs.is_empty() {
+            continue;
+        }
+        let primary_used = effect.return_outputs[0]
+            .iter()
+            .any(|p| is_value_consumed_in_body(pcode, ssa, p.value, &consumers));
+        let chosen_float_idx = if !primary_used && let Some(foff) = float_ret_off {
+            let fend = foff.saturating_add(u64::from(register_width_at(foff, options)));
+            effect
+                .return_outputs
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, pieces)| {
+                    let in_float_reg = pieces.iter().any(|p| {
+                        ssa.value(p.value)
+                            .is_some_and(|v| v.storage.offset >= foff && v.storage.offset < fend)
+                    });
+                    in_float_reg
+                        && pieces
+                            .iter()
+                            .any(|p| is_value_consumed_in_body(pcode, ssa, p.value, &consumers))
+                })
+                .map(|(idx, _)| idx)
+        } else {
+            None
+        };
+        if let Some(fidx) = chosen_float_idx {
+            let trimmed = trim_float_return_pieces(
+                pcode,
+                ssa,
+                &effect.return_outputs[fidx],
+                options.is_big_endian,
+                &consumers,
+            );
+            selected.insert(site, trimmed);
+        } else {
+            selected.insert(site, effect.return_outputs[0].clone());
+        }
+    }
+    selected
+}
 
 /// One effective argument selected for a call, supervisor call, or tail call.
 #[derive(Debug, Clone, Copy)]
@@ -22,7 +267,11 @@ pub(super) enum EffectiveCallArg<'a> {
 
 /// Returns `true` when `root` is a call clobber output or a phi merging any
 /// call clobber output (and therefore holds no defined caller value).
-pub(super) fn is_call_clobber_value(ssa: &NirScalarSsa, root: SsaValueId) -> bool {
+pub(super) fn is_call_clobber_value(
+    ssa: &NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
+    root: SsaValueId,
+) -> bool {
     let mut visited = BTreeSet::new();
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
@@ -35,11 +284,19 @@ pub(super) fn is_call_clobber_value(ssa: &NirScalarSsa, root: SsaValueId) -> boo
         match value.definition {
             SsaValueDefinition::Operation(def_site) => {
                 if ssa.call_effects.get(&def_site).is_some_and(|e| {
-                    e.clobber_outputs.contains(&id)
-                        || e.return_outputs
-                            .iter()
-                            .skip(1)
-                            .any(|pieces| pieces.iter().any(|p| p.value == id))
+                    if e.clobber_outputs.contains(&id) {
+                        return true;
+                    }
+                    let in_any_ret = e
+                        .return_outputs
+                        .iter()
+                        .any(|pieces| pieces.iter().any(|p| p.value == id));
+                    if !in_any_ret {
+                        return false;
+                    }
+                    !selected_call_returns
+                        .get(&def_site)
+                        .is_some_and(|chosen| chosen.iter().any(|p| p.value == id))
                 }) {
                     return true;
                 }
@@ -74,8 +331,14 @@ fn pieces_byte_range(ssa: &NirScalarSsa, pieces: &[SsaAccessPiece]) -> Option<(u
     Some((start, width))
 }
 
-fn pieces_are_clobbered(ssa: &NirScalarSsa, pieces: &[SsaAccessPiece]) -> bool {
-    pieces.iter().any(|p| is_call_clobber_value(ssa, p.value))
+fn pieces_are_clobbered(
+    ssa: &NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
+    pieces: &[SsaAccessPiece],
+) -> bool {
+    pieces
+        .iter()
+        .any(|p| is_call_clobber_value(ssa, selected_call_returns, p.value))
 }
 
 fn match_slot_offset(base_off: u64, slot_offsets: &[u64]) -> Option<usize> {
@@ -104,6 +367,7 @@ fn match_slot_overlapping(
 
 fn filter_supervisor_args<'a>(
     ssa: &'a NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
     effect: &'a SsaCallSiteEffect,
     userop: &str,
     register_namer: &RegisterNamer,
@@ -131,14 +395,14 @@ fn filter_supervisor_args<'a>(
     let Some(&(slot0_pieces, slot0_width)) = by_slot.get(&0) else {
         return out;
     };
-    if pieces_are_clobbered(ssa, slot0_pieces) {
+    if pieces_are_clobbered(ssa, selected_call_returns, slot0_pieces) {
         out.push(EffectiveCallArg::Unrecovered(slot0_width));
     } else {
         out.push(EffectiveCallArg::Pieces(slot0_pieces));
     }
     let mut next_expected = 1usize;
     for (&slot_idx, &(pieces, _)) in by_slot.range(1..) {
-        if slot_idx != next_expected || pieces_are_clobbered(ssa, pieces) {
+        if slot_idx != next_expected || pieces_are_clobbered(ssa, selected_call_returns, pieces) {
             break;
         }
         out.push(EffectiveCallArg::Pieces(pieces));
@@ -172,6 +436,7 @@ fn trim_written_float_pieces<'a>(
 
 fn filter_abi_args<'a>(
     ssa: &'a NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
     effect: &'a SsaCallSiteEffect,
     resolved_target: Option<&str>,
     options: &MlilPreviewOptions,
@@ -224,7 +489,7 @@ fn filter_abi_args<'a>(
             break;
         }
         let forced = locked.is_some_and(|n| slot_idx < n) || slot_idx < proven_min;
-        let clobbered = pieces_are_clobbered(ssa, pieces);
+        let clobbered = pieces_are_clobbered(ssa, selected_call_returns, pieces);
         if forced {
             if clobbered {
                 out.push(EffectiveCallArg::Unrecovered(width));
@@ -243,7 +508,7 @@ fn filter_abi_args<'a>(
     let max_written_float = float_slots
         .iter()
         .filter(|(_, (pieces, _))| {
-            !pieces_are_clobbered(ssa, pieces)
+            !pieces_are_clobbered(ssa, selected_call_returns, pieces)
                 && !trim_written_float_pieces(ssa, pieces, options.is_big_endian).is_empty()
         })
         .map(|(&idx, _)| idx)
@@ -256,7 +521,7 @@ fn filter_abi_args<'a>(
             {
                 break;
             }
-            if fslot_idx != next_float || pieces_are_clobbered(ssa, pieces) {
+            if fslot_idx != next_float || pieces_are_clobbered(ssa, selected_call_returns, pieces) {
                 break;
             }
             let trimmed = trim_written_float_pieces(ssa, pieces, options.is_big_endian);
@@ -273,6 +538,7 @@ fn filter_abi_args<'a>(
 /// unobserved ABI gaps past any forced prototype arity prefix.
 pub(super) fn effective_call_args<'a>(
     ssa: &'a NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
     effect: &'a SsaCallSiteEffect,
     resolved_target: Option<&str>,
     options: &MlilPreviewOptions,
@@ -281,10 +547,11 @@ pub(super) fn effective_call_args<'a>(
 ) -> Vec<EffectiveCallArg<'a>> {
     match &effect.kind {
         SsaCallKind::Supervisor { userop } => {
-            filter_supervisor_args(ssa, effect, userop, register_namer)
+            filter_supervisor_args(ssa, selected_call_returns, effect, userop, register_namer)
         }
         SsaCallKind::Direct | SsaCallKind::Indirect => filter_abi_args(
             ssa,
+            selected_call_returns,
             effect,
             resolved_target,
             options,

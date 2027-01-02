@@ -458,7 +458,7 @@ macro_rules! define_interp {
                         Ok(Some((addr, elem_ty)))
                     }
                     $LValue::FieldAccess { base, offset, ty, .. } => {
-                        let base_addr = eval_address(base, env)?;
+                        let base_addr = eval_field_base_address(base, env)?;
                         let addr = base_addr.wrapping_add(*offset as i64) as u64;
                         ensure_fits_a_value(ty)?;
                         Ok(Some((addr, ty)))
@@ -518,6 +518,40 @@ macro_rules! define_interp {
                     "interp: floating value used as an address or index"
                 );
                 eval_expr(expr, env)
+            }
+
+            fn aggregate_or_scalar_stride(ty: &NirType, env: &Env) -> Result<i64> {
+                match ty {
+                    NirType::Aggregate { size, .. } => {
+                        anyhow::ensure!(*size > 0, "interp: zero-sized aggregate element stride");
+                        Ok(i64::from(*size))
+                    }
+                    _ => Ok(bytes_for(env.width(ty)) as i64),
+                }
+            }
+
+            fn eval_field_base_address(base: &$Expr, env: &Env) -> Result<Value> {
+                if matches!(infer_ty(base, env)?, NirType::Ptr(_)) {
+                    return eval_address(base, env);
+                }
+                match base {
+                    $Expr::Index {
+                        base: arr_base,
+                        index,
+                        elem_ty,
+                    } => {
+                        let stride = aggregate_or_scalar_stride(elem_ty, env)?;
+                        let i = eval_address(index, env)?;
+                        Ok(eval_address(arr_base, env)?.wrapping_add(i.wrapping_mul(stride)))
+                    }
+                    $Expr::Load { ptr, .. } => eval_address(ptr, env),
+                    $Expr::FieldAccess {
+                        base: inner,
+                        offset,
+                        ..
+                    } => Ok(eval_field_base_address(inner, env)?.wrapping_add(*offset as i64)),
+                    _ => bail!("interp: member access on a non-pointer base (a struct value)"),
+                }
             }
 
             fn eval_expr(expr: &$Expr, env: &Env) -> Result<Value> {
@@ -606,10 +640,7 @@ macro_rules! define_interp {
                     $Expr::FieldAccess {
                         base, offset, ty, ..
                     } => {
-                        if !matches!(infer_ty(base, env)?, NirType::Ptr(_)) {
-                            bail!("interp: member access on a non-pointer base (a struct value)");
-                        }
-                        let addr = (eval_address(base, env)?).wrapping_add(*offset as i64);
+                        let addr = eval_field_base_address(base, env)?.wrapping_add(*offset as i64);
                         Ok(env.normalize(env.mem.borrow().read(addr as u64, env.width(ty))?, ty))
                     }
                     $Expr::AddressOfGlobal(name) => env.global(name).map(|a| env.address(a as i64)).ok_or_else(|| {

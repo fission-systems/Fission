@@ -96,6 +96,64 @@ macro_rules! define_lower_sym {
                 Ok(v)
             }
 
+            fn aggregate_or_scalar_stride(ty: &NirType, env: &SymEnv) -> LowerResult<u64> {
+                match ty {
+                    NirType::Aggregate { size, .. } => {
+                        if *size == 0 {
+                            return Err(LowerSymError::UnsupportedConstruct(
+                                "lower_sym: zero-sized aggregate element stride".to_string(),
+                            ));
+                        }
+                        Ok(u64::from(*size))
+                    }
+                    _ => Ok(u64::from(checked_width(ty, env)?.div_ceil(8).clamp(1, 8))),
+                }
+            }
+
+            fn eval_field_base_address(
+                base: &$Expr,
+                env: &SymEnv,
+                guard: &SymExpr,
+                memory: &SharedMemory,
+            ) -> LowerResult<SymExpr> {
+                if matches!(infer_ty(base, env)?, NirType::Ptr(_)) {
+                    return eval_address(base, env, guard, memory);
+                }
+                match base {
+                    $Expr::Index {
+                        base: arr_base,
+                        index,
+                        elem_ty,
+                    } => {
+                        let address = eval_address(arr_base, env, guard, memory)?;
+                        let (i, i_ty) = eval_typed(index, env, guard)?;
+                        let i = convert(i, &i_ty, &address_ty(memory), env)?;
+                        let stride = aggregate_or_scalar_stride(elem_ty, env)?;
+                        let scaled = SymExpr::Mul(
+                            Box::new(i),
+                            Box::new(SymExpr::Const {
+                                val: stride,
+                                size: memory.pointer_bits(),
+                            }),
+                        );
+                        Ok(SymExpr::new_add(address, scaled))
+                    }
+                    $Expr::Load { ptr, .. } => eval_address(ptr, env, guard, memory),
+                    $Expr::FieldAccess {
+                        base: inner,
+                        offset,
+                        ..
+                    } => {
+                        let address = eval_field_base_address(inner, env, guard, memory)?;
+                        Ok(offset_address(address, *offset as i64, memory))
+                    }
+                    _ => Err(LowerSymError::UnsupportedConstruct(
+                        "lower_sym: member access on a non-pointer base (a struct value)"
+                            .to_string(),
+                    )),
+                }
+            }
+
             /// `address + offset` at pointer width, wrapping as the machine does.
             fn offset_address(address: SymExpr, offset: i64, memory: &SharedMemory) -> SymExpr {
                 let bits = memory.pointer_bits();
@@ -338,14 +396,7 @@ macro_rules! define_lower_sym {
                     }
                     $Expr::FieldAccess { base, offset, ty, .. } => {
                         let memory = memory(env, "FieldAccess")?;
-                        // A member of a struct *value* has no address to read.
-                        if !matches!(infer_ty(base, env)?, NirType::Ptr(_)) {
-                            return Err(LowerSymError::UnsupportedConstruct(
-                                "lower_sym: member access on a non-pointer base (a struct value)"
-                                    .to_string(),
-                            ));
-                        }
-                        let address = eval_address(base, env, guard, memory)?;
+                        let address = eval_field_base_address(base, env, guard, memory)?;
                         let address = offset_address(address, *offset as i64, memory);
                         read(ty, address, env, guard, memory)
                     }

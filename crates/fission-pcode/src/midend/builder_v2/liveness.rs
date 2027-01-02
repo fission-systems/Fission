@@ -17,7 +17,7 @@ use fission_midend_ssa::dynamic_guards::{PointerResolver, is_call_return_address
 use fission_pcode_ir::space::{PcodeSpaceNumbering, is_register_space_id};
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
-use super::calls::{EffectiveCallArg, effective_call_args};
+use super::calls::{EffectiveCallArg, SelectedCallReturns, effective_call_args};
 use super::cfg_split::SplitTermTarget;
 use super::lower_op::{RecoveredTailCall, TailCallArg};
 use super::pieces::const_u64;
@@ -1057,6 +1057,7 @@ pub(super) fn compute_live_slice(
     resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
     tail_calls: &BTreeMap<usize, RecoveredTailCall>,
     ssa: &NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
     exact_stack_offsets: &BTreeMap<SsaValueId, i64>,
     numbering: PcodeSpaceNumbering,
     options: &MlilPreviewOptions,
@@ -1380,10 +1381,10 @@ pub(super) fn compute_live_slice(
             }
         }
 
-        // 2d. Unresolved indirect branch target (`targets.is_empty()`).
+        // 2d. Unresolved indirect branch target (tail call or positional switch fallback).
         if matches!(
             term_targets.get(block_idx),
-            Some(SplitTermTarget::IndirectBranch { targets }) if targets.is_empty()
+            Some(SplitTermTarget::IndirectBranch { .. })
         ) && !resolved_branch_inds.contains_key(&block_idx)
             && let Some(op_idx) = block.ops.len().checked_sub(1)
         {
@@ -1422,6 +1423,7 @@ pub(super) fn compute_live_slice(
                 if let Some(effect) = effect {
                     for arg in effective_call_args(
                         ssa,
+                        selected_call_returns,
                         effect,
                         resolved_ind_name.as_deref(),
                         options,
@@ -1500,6 +1502,7 @@ pub(super) fn compute_live_slice(
                     {
                         for arg in effective_call_args(
                             ssa,
+                            selected_call_returns,
                             effect,
                             None,
                             options,

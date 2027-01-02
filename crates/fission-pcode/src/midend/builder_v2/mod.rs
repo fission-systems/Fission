@@ -41,7 +41,10 @@ use fission_pcode_ir::space::PcodeSpaceNumbering;
 use fission_pcode_ir::{PcodeFunction, PcodeOpcode};
 
 use self::cfg_split::{SplitTermTarget, split_and_normalize_cfg};
-use self::edge_copies::{place_edge_copies, prune_unused_piece_extracts};
+use self::edge_copies::{
+    compact_reachable_blocks, place_edge_copies, prune_unused_piece_extracts,
+    thread_redundant_branch_jumps,
+};
 use self::literals::LiteralResolver;
 use self::liveness::compute_live_slice;
 use self::lower_op::{OpLowerer, TailCallArg, compute_tail_call_reaching_values};
@@ -136,11 +139,14 @@ pub fn build_flat_prehir(
         &register_namer,
         &control,
     );
+    let selected_call_returns =
+        calls::select_call_return_slots(&split.pcode, &ssa, options, &register_namer);
     let return_reaching = compute_return_reaching_values(
         &split.pcode,
         &split.term_targets,
         &resolved_branch_inds,
         &ssa,
+        &selected_call_returns,
         &idom,
         active_reg_space,
         options,
@@ -156,6 +162,7 @@ pub fn build_flat_prehir(
         &split.term_targets,
         &resolved_branch_inds,
         &ssa,
+        &selected_call_returns,
         &idom,
         active_reg_space,
         options,
@@ -170,6 +177,7 @@ pub fn build_flat_prehir(
         &resolved_branch_inds,
         &tail_calls,
         &ssa,
+        &selected_call_returns,
         &exact_stack_offsets,
         numbering,
         options,
@@ -210,6 +218,7 @@ pub fn build_flat_prehir(
     let mut tables = V2Tables::build(
         &split.pcode,
         &ssa,
+        &selected_call_returns,
         &liveness,
         options,
         type_context,
@@ -225,6 +234,7 @@ pub fn build_flat_prehir(
     let mut lowerer = OpLowerer {
         pcode: &split.pcode,
         ssa: &ssa,
+        selected_call_returns: &selected_call_returns,
         numbering,
         liveness: &liveness,
         exact_stack_offsets: &exact_stack_offsets,
@@ -374,6 +384,30 @@ pub fn build_flat_prehir(
                         };
                         only_computes = false;
                         lowerer.lower_indirect_tail_call(site, op, tail_calls.get(&block_idx))?
+                    } else if let Some(op_idx) = pcode_block.ops.len().checked_sub(1)
+                        && let Some(target_vn) = pcode_block.ops[op_idx].inputs.first()
+                    {
+                        let op = &pcode_block.ops[op_idx];
+                        let site = SsaOpSite {
+                            block: block_idx as u32,
+                            op: op_idx as u32,
+                        };
+                        let selector = lowerer.read_transfer_target(site, 0, target_vn)?;
+                        let cases = targets
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &t)| FlatSwitchCase {
+                                values: vec![i as i64],
+                                target: BlockId(t as u32),
+                            })
+                            .collect();
+                        FlatTerm::Switch {
+                            selector,
+                            origin: StmtOrigin::at(op.address),
+                            cases,
+                            default: None,
+                            fallback_stmt: None,
+                        }
                     } else {
                         return Err(MlilPreviewError::UnsupportedPattern(
                             "builder_v2_branch_ind",
@@ -417,6 +451,11 @@ pub fn build_flat_prehir(
     MlilPreviewError::work_budget_checkpoint()?;
     fold::fold_single_use_temps(&mut tables, &mut blocks);
     MlilPreviewError::work_budget_checkpoint()?;
+    if thread_redundant_branch_jumps(&mut blocks, &landing_pads) {
+        compact_reachable_blocks(&mut blocks, &mut landing_pads);
+        fold::fold_single_use_temps(&mut tables, &mut blocks);
+        MlilPreviewError::work_budget_checkpoint()?;
+    }
 
     let has_bare_return = blocks.iter().any(|b| {
         matches!(b.term, FlatTerm::Return { value: None, .. })

@@ -393,17 +393,22 @@ pub fn derive_call_site_specs(
                         SsaCallKind::Indirect
                     };
                     let target = resolve_lifted_direct_call_target(op, options, type_context);
-                    let effect_summary = target
+                    let lookup_name = target.clone().or_else(|| {
+                        (op.opcode == PcodeOpcode::Call)
+                            .then(|| op.inputs.first().map(|vn| format!("sub_{:x}", vn.offset)))
+                            .flatten()
+                    });
+                    let effect_summary = lookup_name
                         .as_deref()
                         .and_then(|t| type_context?.call_effect_summaries.get(t));
-                    let proto_summary = target
+                    let proto_summary = lookup_name
                         .as_deref()
                         .and_then(|t| type_context?.call_prototype_summaries.get(t));
                     let memory_effect = call_memory_effect(effect_summary);
                     let noreturn =
                         effect_summary.is_some_and(NirCallEffectSummary::proves_no_return);
                     let returns_void = proto_summary.is_some_and(|p| p.returns_void)
-                        || target.as_deref().and_then(|t| {
+                        || lookup_name.as_deref().and_then(|t| {
                             type_context?.call_result_is_source_value.get(t).copied()
                         }) == Some(false);
 
@@ -549,45 +554,21 @@ pub fn derive_call_site_specs(
                             noreturn: false,
                         }
                     } else {
-                        let int_param_offsets = options
-                            .cspec_param_offsets
-                            .as_deref()
-                            .unwrap_or(&register_namer.int_param_offsets);
-                        let mut arg_varnodes = Vec::new();
-                        let mut forced_varnodes = Vec::new();
-                        push_abi_arg_varnodes(
-                            int_param_offsets,
-                            None,
-                            0,
-                            active_reg_space,
-                            options,
-                            &observed,
-                            &mut arg_varnodes,
-                            &mut forced_varnodes,
-                        );
-                        let mut return_varnodes = Vec::new();
-                        if op.output.is_none() {
-                            push_abi_return_varnodes(
-                                active_reg_space,
-                                options,
-                                &register_namer,
-                                &observed,
-                                true,
-                                &mut return_varnodes,
-                                &mut forced_varnodes,
-                            );
-                        }
+                        // A non-supervisor userop never reads implicit ABI
+                        // arguments, never writes implicit ABI return
+                        // registers, and does not clobber ABI registers, while
+                        // still acting as a memory barrier.
                         CallSiteSpec {
                             site,
                             kind: SsaCallKind::UnknownUserop {
                                 userop: userop_name,
                             },
                             target: None,
-                            arg_varnodes,
-                            return_varnodes,
-                            forced_varnodes,
-                            explicit_clobbers: None,
-                            preserved_ranges: base_preserved_ranges.clone(),
+                            arg_varnodes: Vec::new(),
+                            return_varnodes: Vec::new(),
+                            forced_varnodes: Vec::new(),
+                            explicit_clobbers: Some(Vec::new()),
+                            preserved_ranges: Vec::new(),
                             memory_effect: SsaMemoryEffect::ReadWrite,
                             noreturn: false,
                         }

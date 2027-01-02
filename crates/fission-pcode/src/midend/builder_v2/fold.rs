@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use fission_midend_core::ir::{BindingId, NirBindingOrigin, NirType};
 use fission_midend_prehir::{
     FlatBlock, FlatStorage, FlatTerm, PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt,
+    PreHirUnaryOp,
 };
 
 use super::storage::V2Tables;
@@ -363,8 +364,10 @@ fn infer_expr_type(expr: &PreHirExpr, binding_types: &HashMap<String, NirType>) 
 
 struct GlobalCounts {
     def_count: HashMap<String, usize>,
+    def_block: HashMap<String, usize>,
     use_count: HashMap<String, usize>,
     use_loc: HashMap<String, (usize, Option<usize>)>,
+    all_uses: HashMap<String, Vec<(usize, Option<usize>)>>,
     addressed: HashSet<String>,
 }
 
@@ -372,14 +375,17 @@ impl GlobalCounts {
     fn new() -> Self {
         Self {
             def_count: HashMap::new(),
+            def_block: HashMap::new(),
             use_count: HashMap::new(),
             use_loc: HashMap::new(),
+            all_uses: HashMap::new(),
             addressed: HashSet::new(),
         }
     }
 
-    fn record_def(&mut self, name: &str) {
+    fn record_def(&mut self, name: &str, block_idx: usize) {
         *self.def_count.entry(name.to_string()).or_insert(0) += 1;
+        self.def_block.entry(name.to_string()).or_insert(block_idx);
     }
 
     fn record_use(&mut self, name: &str, block_idx: usize, stmt_idx: Option<usize>) {
@@ -387,6 +393,12 @@ impl GlobalCounts {
         *entry += 1;
         if *entry == 1 {
             self.use_loc.insert(name.to_string(), (block_idx, stmt_idx));
+        }
+        if *entry <= 3 {
+            self.all_uses
+                .entry(name.to_string())
+                .or_default()
+                .push((block_idx, stmt_idx));
         }
     }
 
@@ -436,7 +448,7 @@ impl GlobalCounts {
         match stmt {
             PreHirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
-                    PreHirLValue::Var(name) => self.record_def(name),
+                    PreHirLValue::Var(name) => self.record_def(name, block_idx),
                     PreHirLValue::Deref { ptr, .. } => self.visit_expr(ptr, block_idx, stmt_idx),
                     PreHirLValue::Index { base, index, .. } => {
                         self.visit_expr(base, block_idx, stmt_idx);
@@ -1082,10 +1094,263 @@ fn collect_referenced_vars_term(term: &FlatTerm, out: &mut BTreeSet<String>) {
     }
 }
 
+fn block_successors(term: &FlatTerm, block_count: usize) -> Vec<usize> {
+    let mut succs = Vec::new();
+    match term {
+        FlatTerm::Jump { target } => {
+            if (target.0 as usize) < block_count {
+                succs.push(target.0 as usize);
+            }
+        }
+        FlatTerm::Branch {
+            then_target,
+            else_target,
+            ..
+        } => {
+            if (then_target.0 as usize) < block_count {
+                succs.push(then_target.0 as usize);
+            }
+            if (else_target.0 as usize) < block_count && else_target != then_target {
+                succs.push(else_target.0 as usize);
+            }
+        }
+        FlatTerm::Switch { cases, default, .. } => {
+            for case in cases {
+                let t = case.target.0 as usize;
+                if t < block_count && !succs.contains(&t) {
+                    succs.push(t);
+                }
+            }
+            if let Some(d) = default {
+                let t = d.0 as usize;
+                if t < block_count && !succs.contains(&t) {
+                    succs.push(t);
+                }
+            }
+        }
+        FlatTerm::Return { .. } | FlatTerm::Leave { .. } | FlatTerm::Trap { .. } => {}
+    }
+    succs
+}
+
+fn compute_dominators(blocks: &[FlatBlock]) -> (Vec<Vec<usize>>, Vec<BTreeSet<usize>>) {
+    let n = blocks.len();
+    let mut succs = vec![Vec::new(); n];
+    let mut preds = vec![Vec::new(); n];
+    for (i, block) in blocks.iter().enumerate() {
+        succs[i] = block_successors(&block.term, n);
+        for &s in &succs[i] {
+            preds[s].push(i);
+        }
+    }
+    let all: BTreeSet<usize> = (0..n).collect();
+    let mut dom = vec![all; n];
+    if n > 0 {
+        dom[0] = BTreeSet::from([0]);
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in 1..n {
+            if preds[b].is_empty() {
+                continue;
+            }
+            let mut next = dom[preds[b][0]].clone();
+            for &p in &preds[b][1..] {
+                next.retain(|node| dom[p].contains(node));
+            }
+            next.insert(b);
+            if next != dom[b] {
+                dom[b] = next;
+                changed = true;
+            }
+        }
+    }
+    (succs, dom)
+}
+
+fn can_reach_without_target(
+    succs: &[Vec<usize>],
+    start: usize,
+    stop: usize,
+    target_def: usize,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![start];
+    while let Some(cur) = stack.pop() {
+        if cur == stop || !visited.insert(cur) {
+            continue;
+        }
+        if cur == target_def {
+            return true;
+        }
+        for &s in &succs[cur] {
+            if s != stop {
+                stack.push(s);
+            }
+        }
+    }
+    false
+}
+
+fn is_zero_const_expr(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Const(0, _) => true,
+        PreHirExpr::Cast {
+            ty: NirType::Bool | NirType::Int { .. },
+            expr: inner,
+        } => is_zero_const_expr(inner),
+        _ => false,
+    }
+}
+
+fn is_var_or_flag_cast(expr: &PreHirExpr, target: &str) -> bool {
+    match expr {
+        PreHirExpr::Var(name) => name == target,
+        PreHirExpr::Cast {
+            ty: NirType::Bool | NirType::Int { .. },
+            expr: inner,
+        } => is_var_or_flag_cast(inner, target),
+        _ => false,
+    }
+}
+
+fn expr_uses_only_zero_or_sign_compare(
+    expr: &PreHirExpr,
+    target: &str,
+    in_truth_context: bool,
+) -> bool {
+    match expr {
+        PreHirExpr::Var(name) => name != target || in_truth_context,
+        PreHirExpr::Const(..) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::AddressOfLocal(_) => {
+            true
+        }
+        PreHirExpr::Cast {
+            ty: NirType::Bool | NirType::Int { .. },
+            expr: inner,
+        } => {
+            if in_truth_context && is_var_or_flag_cast(inner, target) {
+                true
+            } else {
+                expr_uses_only_zero_or_sign_compare(inner, target, false)
+            }
+        }
+        PreHirExpr::Cast { expr: inner, .. }
+        | PreHirExpr::Load { ptr: inner, .. }
+        | PreHirExpr::PtrOffset { base: inner, .. }
+        | PreHirExpr::FieldAccess { base: inner, .. }
+        | PreHirExpr::AggregateCopy { src: inner, .. } => {
+            expr_uses_only_zero_or_sign_compare(inner, target, false)
+        }
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: inner,
+            ..
+        } => {
+            if is_var_or_flag_cast(inner, target) {
+                true
+            } else {
+                expr_uses_only_zero_or_sign_compare(inner, target, true)
+            }
+        }
+        PreHirExpr::Unary { expr: inner, .. } => {
+            expr_uses_only_zero_or_sign_compare(inner, target, false)
+        }
+        PreHirExpr::Binary {
+            op:
+                PreHirBinaryOp::Eq
+                | PreHirBinaryOp::Ne
+                | PreHirBinaryOp::SLt
+                | PreHirBinaryOp::SLe
+                | PreHirBinaryOp::SGt
+                | PreHirBinaryOp::SGe,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let lhs_ok = (is_zero_const_expr(rhs) && is_var_or_flag_cast(lhs, target))
+                || expr_uses_only_zero_or_sign_compare(lhs, target, false);
+            let rhs_ok = (is_zero_const_expr(lhs) && is_var_or_flag_cast(rhs, target))
+                || expr_uses_only_zero_or_sign_compare(rhs, target, false);
+            lhs_ok && rhs_ok
+        }
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd | PreHirBinaryOp::LogicalOr,
+            lhs,
+            rhs,
+            ..
+        } => {
+            expr_uses_only_zero_or_sign_compare(lhs, target, true)
+                && expr_uses_only_zero_or_sign_compare(rhs, target, true)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. }
+        | PreHirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            expr_uses_only_zero_or_sign_compare(lhs, target, false)
+                && expr_uses_only_zero_or_sign_compare(rhs, target, false)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_uses_only_zero_or_sign_compare(cond, target, true)
+                && expr_uses_only_zero_or_sign_compare(then_expr, target, false)
+                && expr_uses_only_zero_or_sign_compare(else_expr, target, false)
+        }
+        PreHirExpr::Call { args, .. } => args
+            .iter()
+            .all(|arg| expr_uses_only_zero_or_sign_compare(arg, target, false)),
+    }
+}
+
+fn stmt_uses_only_zero_or_sign_compare(stmt: &PreHirStmt, target: &str) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            let lhs_ok = match lhs {
+                PreHirLValue::Var(_) => true,
+                PreHirLValue::Deref { ptr, .. } | PreHirLValue::FieldAccess { base: ptr, .. } => {
+                    expr_uses_only_zero_or_sign_compare(ptr, target, false)
+                }
+                PreHirLValue::Index { base, index, .. } => {
+                    expr_uses_only_zero_or_sign_compare(base, target, false)
+                        && expr_uses_only_zero_or_sign_compare(index, target, false)
+                }
+            };
+            lhs_ok && expr_uses_only_zero_or_sign_compare(rhs, target, false)
+        }
+        PreHirStmt::Expr(expr, _) => expr_uses_only_zero_or_sign_compare(expr, target, false),
+        PreHirStmt::VaStart { va_list, .. } => {
+            expr_uses_only_zero_or_sign_compare(va_list, target, false)
+        }
+        PreHirStmt::Return(expr, _) => expr
+            .as_ref()
+            .is_none_or(|e| expr_uses_only_zero_or_sign_compare(e, target, false)),
+        _ => false,
+    }
+}
+
+fn term_uses_only_zero_or_sign_compare(term: &FlatTerm, target: &str) -> bool {
+    match term {
+        FlatTerm::Branch { cond, .. } => expr_uses_only_zero_or_sign_compare(cond, target, true),
+        FlatTerm::Return { value, .. } => value
+            .as_ref()
+            .is_none_or(|e| expr_uses_only_zero_or_sign_compare(e, target, false)),
+        _ => false,
+    }
+}
+
 /// Fold single-definition, single-use temporaries within each basic block across
-/// effect-free spans, preserving narrow-width casts and blocking unsafe folds,
-/// then prune dead temporary bindings and compact `BindingId`s densely.
+/// effect-free spans (plus pure single-use cross-block `Bool` temps and cheap
+/// 2-use same-block `Sub` temps feeding only zero/sign comparisons), preserving
+/// narrow-width casts and blocking unsafe folds, then prune dead temporary
+/// bindings and compact `BindingId`s densely.
 pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlock]) {
+    let (succs, dom) = compute_dominators(blocks);
     let mut counts = GlobalCounts::new();
     for (block_idx, block) in blocks.iter().enumerate() {
         for (stmt_idx, stmt) in block.stmts.iter().enumerate() {
@@ -1117,6 +1382,7 @@ pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlo
     }
 
     let mut deps = Vec::new();
+
     for (block_idx, block) in blocks.iter_mut().enumerate() {
         let stmt_len = block.stmts.len();
         if stmt_len == 0 {
@@ -1157,6 +1423,95 @@ pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlo
             if uses == 0 {
                 if !expr_has_call(rhs) && !expr_reads_memory(rhs) && !expr_has_div_or_mod(rhs) {
                     tombstone[i] = true;
+                }
+                continue;
+            }
+            if uses == 2 {
+                if matches!(
+                    rhs,
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Sub,
+                        ..
+                    }
+                ) && !expr_has_call(rhs)
+                    && !expr_reads_memory(rhs)
+                    && !expr_has_div_or_mod(rhs)
+                    && !expr_mentions_var(rhs, &name)
+                    && expr_node_count(rhs) <= 5
+                    && let Some(use_locs) = counts.all_uses.get(&name)
+                    && use_locs.len() == 2
+                    && use_locs
+                        .iter()
+                        .all(|&(ub, us)| ub == block_idx && us.unwrap_or(stmt_len) > i)
+                {
+                    let mut unique_targets: Vec<Option<usize>> = Vec::new();
+                    for &(_, us) in use_locs {
+                        if !unique_targets.contains(&us) {
+                            unique_targets.push(us);
+                        }
+                    }
+                    let max_target_idx = unique_targets
+                        .iter()
+                        .map(|t| t.unwrap_or(stmt_len))
+                        .max()
+                        .unwrap_or(i);
+                    deps.clear();
+                    collect_expr_deps(rhs, &mut deps);
+                    let dep_clobbered = deps.iter().any(|dep| {
+                        var_write_positions.get(dep).is_some_and(|positions| {
+                            let lo = positions.partition_point(|&p| p <= i);
+                            let hi = positions.partition_point(|&p| p < max_target_idx);
+                            lo < hi
+                        })
+                    });
+                    let binding_ty = binding_types.get(&name);
+                    let rhs_ty = infer_expr_type(rhs, &binding_types);
+                    let float_ok = matches!(binding_ty, Some(NirType::Float { .. }))
+                        == matches!(rhs_ty, Some(NirType::Float { .. }));
+                    let sites_ok = !dep_clobbered
+                        && float_ok
+                        && unique_targets.iter().all(|&target_stmt| match target_stmt {
+                            Some(j) => {
+                                stmt_uses_only_zero_or_sign_compare(&block.stmts[j], &name)
+                                    && can_substitute_in_stmt(&block.stmts[j], &name, false, false)
+                            }
+                            None => {
+                                term_uses_only_zero_or_sign_compare(&block.term, &name)
+                                    && can_substitute_in_term(&block.term, &name, false)
+                            }
+                        });
+                    if sites_ok {
+                        let replacement = if let Some(bty) = binding_ty
+                            && !matches!(bty, NirType::Unknown)
+                            && rhs_ty.as_ref() != Some(bty)
+                        {
+                            PreHirExpr::Cast {
+                                ty: bty.clone(),
+                                expr: Box::new(rhs.clone()),
+                            }
+                        } else {
+                            rhs.clone()
+                        };
+                        let mut total_replaced = 0usize;
+                        for &target_stmt in &unique_targets {
+                            loop {
+                                let mut slot = Some(replacement.clone());
+                                let r = match target_stmt {
+                                    Some(j) => {
+                                        replace_in_stmt(&mut block.stmts[j], &name, &mut slot)
+                                    }
+                                    None => replace_in_term(&mut block.term, &name, &mut slot),
+                                };
+                                if r == 0 {
+                                    break;
+                                }
+                                total_replaced += r;
+                            }
+                        }
+                        if total_replaced == 2 {
+                            tombstone[i] = true;
+                        }
+                    }
                 }
                 continue;
             }
@@ -1259,6 +1614,150 @@ pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlo
                 keep
             });
         }
+    }
+
+    // Second pass with fresh statement indices: fold pure single-use cross-block
+    // `Bool` temps when their defining block dominates the use block and none of
+    // their dependencies can be overwritten on any intervening path.
+    let mut cb_counts = GlobalCounts::new();
+    for (block_idx, block) in blocks.iter().enumerate() {
+        for (stmt_idx, stmt) in block.stmts.iter().enumerate() {
+            cb_counts.visit_stmt(stmt, block_idx, Some(stmt_idx));
+        }
+        cb_counts.visit_term(&block.term, block_idx);
+    }
+    let mut cross_block_pending: Vec<(usize, String, usize, Option<usize>, PreHirExpr)> =
+        Vec::new();
+    for (block_idx, block) in blocks.iter().enumerate() {
+        let mut local_writes: HashMap<String, Vec<usize>> = HashMap::new();
+        for (stmt_idx, stmt) in block.stmts.iter().enumerate() {
+            if let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                ..
+            } = stmt
+            {
+                local_writes.entry(name.clone()).or_default().push(stmt_idx);
+            }
+        }
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+                ..
+            } = stmt
+            else {
+                continue;
+            };
+            if !eligible_temps.contains(name)
+                || cb_counts.def_count.get(name) != Some(&1)
+                || cb_counts.use_count.get(name) != Some(&1)
+                || binding_types.get(name) != Some(&NirType::Bool)
+            {
+                continue;
+            }
+            let Some(&(use_block, target_stmt)) = cb_counts.use_loc.get(name) else {
+                continue;
+            };
+            if use_block == block_idx
+                || expr_has_call(rhs)
+                || expr_reads_memory(rhs)
+                || expr_has_div_or_mod(rhs)
+                || expr_mentions_var(rhs, name)
+                || expr_node_count(rhs) > 8
+                || !dom.get(use_block).is_some_and(|d| d.contains(&block_idx))
+            {
+                continue;
+            }
+            deps.clear();
+            collect_expr_deps(rhs, &mut deps);
+            let dep_safe = deps.iter().all(|dep| {
+                let dcount = cb_counts.def_count.get(dep).copied().unwrap_or(0);
+                if exposed_or_stack.contains(dep) || dcount > 1 {
+                    return false;
+                }
+                let local_clobbered = local_writes
+                    .get(dep)
+                    .is_some_and(|pos| pos.partition_point(|&p| p <= i) < pos.len());
+                if local_clobbered {
+                    return false;
+                }
+                if dcount == 1
+                    && let Some(&dep_b) = cb_counts.def_block.get(dep)
+                    && succs[block_idx]
+                        .iter()
+                        .any(|&s| can_reach_without_target(&succs, s, use_block, dep_b))
+                {
+                    return false;
+                }
+                true
+            });
+            if !dep_safe {
+                continue;
+            }
+            let rhs_ty = infer_expr_type(rhs, &binding_types);
+            let replacement = if rhs_ty.as_ref() != Some(&NirType::Bool) {
+                PreHirExpr::Cast {
+                    ty: NirType::Bool,
+                    expr: Box::new(rhs.clone()),
+                }
+            } else {
+                rhs.clone()
+            };
+            cross_block_pending.push((
+                block_idx,
+                name.clone(),
+                use_block,
+                target_stmt,
+                replacement,
+            ));
+        }
+    }
+    let pending_names: HashSet<String> = cross_block_pending
+        .iter()
+        .map(|(_, name, ..)| name.clone())
+        .collect();
+    let mut cross_block_drop_names: HashMap<usize, HashSet<String>> = HashMap::new();
+    for (def_block, name, use_block, target_stmt, replacement) in cross_block_pending {
+        if let Some(j) = target_stmt
+            && matches!(
+                &blocks[use_block].stmts[j],
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(lhs_name),
+                    ..
+                } if pending_names.contains(lhs_name)
+            )
+        {
+            continue;
+        }
+        let can_sub = match target_stmt {
+            Some(j) => can_substitute_in_stmt(&blocks[use_block].stmts[j], &name, false, false),
+            None => can_substitute_in_term(&blocks[use_block].term, &name, false),
+        };
+        if !can_sub {
+            continue;
+        }
+        let mut slot = Some(replacement);
+        let replaced = match target_stmt {
+            Some(j) => replace_in_stmt(&mut blocks[use_block].stmts[j], &name, &mut slot),
+            None => replace_in_term(&mut blocks[use_block].term, &name, &mut slot),
+        };
+        if replaced == 1 {
+            cross_block_drop_names
+                .entry(def_block)
+                .or_default()
+                .insert(name);
+        }
+    }
+    for (def_block, drop_names) in cross_block_drop_names {
+        blocks[def_block].stmts.retain(|stmt| {
+            !matches!(
+                stmt,
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    ..
+                } if drop_names.contains(name)
+            )
+        });
     }
 
     let mut referenced = BTreeSet::new();
