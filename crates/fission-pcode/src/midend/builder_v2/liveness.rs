@@ -960,6 +960,73 @@ fn ranges_overlap(a_off: i64, a_sz: u32, b_off: i64, b_sz: u32) -> bool {
     i128::from(a_off) < b_end && i128::from(b_off) < a_end
 }
 
+fn push_transfer_target_inputs(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    control: &ControlRegs,
+    register_namer: &RegisterNamer,
+    site: SsaOpSite,
+    live_values: &mut BTreeSet<SsaValueId>,
+    worklist: &mut Vec<SsaValueId>,
+) {
+    let mut cur_site = site;
+    let Some(mut cur_vn) = pcode
+        .blocks
+        .get(site.block as usize)
+        .and_then(|b| b.ops.get(site.op as usize))
+        .and_then(|op| op.inputs.first())
+        .cloned()
+    else {
+        return;
+    };
+    if !control.is_non_sp_control_varnode(&cur_vn, register_namer) {
+        push_use_inputs(ssa, site, 0, live_values, worklist);
+        return;
+    }
+    for _ in 0..16 {
+        let use_site = SsaUseSite {
+            block: cur_site.block,
+            op: cur_site.op,
+            input: 0,
+        };
+        let Some(pieces) = ssa.operation_inputs.get(&use_site) else {
+            break;
+        };
+        let Some(first) = pieces.first() else {
+            break;
+        };
+        let Some(SsaValueDefinition::Operation(def_site)) =
+            ssa.value(first.value).map(|v| v.definition)
+        else {
+            break;
+        };
+        let Some(def_op) = pcode
+            .blocks
+            .get(def_site.block as usize)
+            .and_then(|b| b.ops.get(def_site.op as usize))
+        else {
+            break;
+        };
+        if !matches!(
+            def_op.opcode,
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt
+        ) {
+            break;
+        }
+        let Some(src_vn) = def_op.inputs.first().cloned() else {
+            break;
+        };
+        if src_vn.is_constant || !control.is_non_sp_control_varnode(&src_vn, register_namer) {
+            push_use_inputs(ssa, def_site, 0, live_values, worklist);
+            return;
+        }
+        cur_site = def_site;
+        cur_vn = src_vn;
+    }
+    let _ = cur_vn;
+    push_use_inputs(ssa, cur_site, 0, live_values, worklist);
+}
+
 fn push_use_inputs(
     ssa: &NirScalarSsa,
     site: SsaOpSite,
@@ -1324,7 +1391,15 @@ pub(super) fn compute_live_slice(
                 block: block_idx as u32,
                 op: op_idx as u32,
             };
-            push_use_inputs(ssa, last_site, 0, &mut live_values, &mut worklist);
+            push_transfer_target_inputs(
+                pcode,
+                ssa,
+                control,
+                register_namer,
+                last_site,
+                &mut live_values,
+                &mut worklist,
+            );
         }
 
         for (op_idx, op) in block.ops.iter().enumerate() {
@@ -1385,7 +1460,15 @@ pub(super) fn compute_live_slice(
                     && !has_effect_target
                     && resolved_ind_name.is_none()
                 {
-                    push_use_inputs(ssa, site, 0, &mut live_values, &mut worklist);
+                    push_transfer_target_inputs(
+                        pcode,
+                        ssa,
+                        control,
+                        register_namer,
+                        site,
+                        &mut live_values,
+                        &mut worklist,
+                    );
                 }
                 continue;
             }

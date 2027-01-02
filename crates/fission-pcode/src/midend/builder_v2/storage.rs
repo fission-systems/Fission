@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use fission_cspec::RegisterNamer;
 use fission_midend_core::AbiRegisterNames;
 use fission_midend_core::ir::{
-    BindingId, MlilPreviewOptions, NirBindingOrigin, NirScalarSsa, NirType, PreviewTypeContext,
-    SsaOpSite, SsaStorageKey, SsaUseSite, SsaValueDefinition, SsaValueId, StmtOrigin,
+    BindingId, MlilPreviewOptions, NirBindingOrigin, NirScalarSsa, NirType, PreviewFunctionHints,
+    PreviewTypeContext, SsaOpSite, SsaStorageKey, SsaUseSite, SsaValueDefinition, SsaValueId,
+    StmtOrigin,
 };
 use fission_midend_prehir::{
     FlatAbiContract, FlatBinding, FlatStorage, FlatStorageEntry, PreHirBinaryOp, PreHirExpr,
@@ -643,13 +644,14 @@ pub(super) struct WholeOutput {
 
 /// Names mapped to fixed constant values from `.pspec` `<context_data><tracked_set>`.
 pub(super) struct ControlRegs {
+    active_reg_space: u64,
     pc_ranges: Vec<(u64, u32)>,
     hidden_ranges: Vec<(u64, u32)>,
     tracked_constants: Vec<(u64, u32, u64)>,
 }
 
 impl ControlRegs {
-    pub(super) fn from_options(options: &MlilPreviewOptions) -> Self {
+    pub(super) fn from_options(options: &MlilPreviewOptions, active_reg_space: u64) -> Self {
         let mut pc_ranges = Vec::new();
         let mut hidden_ranges = Vec::new();
         let mut tracked_constants = Vec::new();
@@ -682,14 +684,31 @@ impl ControlRegs {
             }
         }
         Self {
+            active_reg_space,
             pc_ranges,
             hidden_ranges,
             tracked_constants,
         }
     }
 
+    fn matches_reg_space(&self, space_id: u64) -> bool {
+        if self.active_reg_space != 0 {
+            space_id == self.active_reg_space
+        } else {
+            is_register_space_id(space_id)
+        }
+    }
+
+    fn overlaps_ranges(ranges: &[(u64, u32)], offset: u64, size: u32) -> bool {
+        let end = offset.saturating_add(u64::from(size.max(1)));
+        ranges.iter().any(|&(off, sz)| {
+            let rend = off.saturating_add(u64::from(sz.max(1)));
+            offset < rend && off < end
+        })
+    }
+
     pub(super) fn tracked_constant_for(&self, vn: &Varnode) -> Option<u64> {
-        if vn.is_constant || !is_register_space_id(vn.space_id) {
+        if vn.is_constant || !self.matches_reg_space(vn.space_id) {
             return None;
         }
         self.tracked_constants
@@ -699,40 +718,34 @@ impl ControlRegs {
     }
 
     pub(super) fn is_tracked_constant_storage(&self, storage: SsaStorageKey) -> bool {
-        is_register_space_id(storage.space_id)
+        self.matches_reg_space(storage.space_id)
             && self
                 .tracked_constants
                 .iter()
                 .any(|&(off, sz, _)| off == storage.offset && sz == storage.size)
     }
 
-    /// Registers that never hold general data values (PC, hidden, tracked context),
-    /// excluding the return-target register (`lr`) which functions may reuse as scratch.
+    pub(super) fn is_pc_varnode(&self, vn: &Varnode) -> bool {
+        !vn.is_constant
+            && self.matches_reg_space(vn.space_id)
+            && Self::overlaps_ranges(&self.pc_ranges, vn.offset, vn.size)
+    }
+
+    pub(super) fn is_hidden_varnode(&self, vn: &Varnode) -> bool {
+        !vn.is_constant
+            && self.matches_reg_space(vn.space_id)
+            && Self::overlaps_ranges(&self.hidden_ranges, vn.offset, vn.size)
+    }
+
+    /// Registers replaced unconditionally by fixed constants (`.pspec` tracked context).
+    /// PC, hidden shadow registers, and return-target registers remain lowerable when
+    /// demand-live (e.g. x86-16 `ret` popping `IP`, Hexagon `R*.new`, TILEGX/Blackfin temps).
     pub(super) fn is_hard_control_varnode(&self, vn: &Varnode) -> bool {
-        if vn.is_constant || !is_register_space_id(vn.space_id) {
-            return false;
-        }
-        let end = vn.offset.saturating_add(u64::from(vn.size.max(1)));
-        let overlaps = |ranges: &[(u64, u32)]| {
-            ranges.iter().any(|&(off, sz)| {
-                let rend = off.saturating_add(u64::from(sz.max(1)));
-                vn.offset < rend && off < end
-            })
-        };
-        overlaps(&self.pc_ranges)
-            || overlaps(&self.hidden_ranges)
-            || self.tracked_constant_for(vn).is_some()
+        self.tracked_constant_for(vn).is_some()
     }
 
     pub(super) fn is_hard_control_storage(&self, storage: SsaStorageKey) -> bool {
-        let vn = Varnode {
-            space_id: storage.space_id,
-            offset: storage.offset,
-            size: storage.size,
-            is_constant: false,
-            constant_val: 0,
-        };
-        self.is_hard_control_varnode(&vn)
+        self.is_tracked_constant_storage(storage)
     }
 
     pub(super) fn is_non_sp_control_varnode(
@@ -740,11 +753,14 @@ impl ControlRegs {
         vn: &Varnode,
         register_namer: &RegisterNamer,
     ) -> bool {
-        self.is_hard_control_varnode(vn) || register_namer.is_return_target_register(vn)
+        self.is_pc_varnode(vn)
+            || self.tracked_constant_for(vn).is_some()
+            || register_namer.is_return_target_register(vn)
     }
 
     pub(super) fn is_control_varnode(&self, vn: &Varnode, register_namer: &RegisterNamer) -> bool {
         self.is_non_sp_control_varnode(vn, register_namer)
+            || self.is_hidden_varnode(vn)
             || register_namer.is_stack_pointer_varnode(vn)
     }
 
@@ -841,6 +857,101 @@ fn memory_load_may_read_input(ssa: &NirScalarSsa, load_site: SsaOpSite) -> bool 
         }
     }
     false
+}
+
+pub(super) fn is_bool_producing_op(opcode: PcodeOpcode) -> bool {
+    matches!(
+        opcode,
+        PcodeOpcode::IntEqual
+            | PcodeOpcode::IntNotEqual
+            | PcodeOpcode::IntLess
+            | PcodeOpcode::IntLessEqual
+            | PcodeOpcode::IntSLess
+            | PcodeOpcode::IntSLessEqual
+            | PcodeOpcode::IntCarry
+            | PcodeOpcode::IntSCarry
+            | PcodeOpcode::IntSBorrow
+            | PcodeOpcode::BoolNegate
+            | PcodeOpcode::BoolAnd
+            | PcodeOpcode::BoolOr
+            | PcodeOpcode::BoolXor
+            | PcodeOpcode::FloatEqual
+            | PcodeOpcode::FloatNotEqual
+            | PcodeOpcode::FloatLess
+            | PcodeOpcode::FloatLessEqual
+            | PcodeOpcode::FloatNan
+    )
+}
+
+fn parse_hint_scalar_type(surface: &str, pointer_size: u32) -> Option<NirType> {
+    let words = surface
+        .split_whitespace()
+        .filter(|word| {
+            !matches!(
+                word.to_ascii_lowercase().as_str(),
+                "const" | "volatile" | "restrict"
+            )
+        })
+        .collect::<Vec<_>>();
+    let name = words.join(" ").to_ascii_lowercase();
+    match name.as_str() {
+        "char" | "signed char" | "int8_t" => Some(sint_type(1)),
+        "unsigned char" | "uint8_t" | "uchar" => Some(uint_type(1)),
+        "short" | "signed short" | "signed short int" | "int16_t" => Some(sint_type(2)),
+        "unsigned short" | "unsigned short int" | "uint16_t" | "ushort" => Some(uint_type(2)),
+        "int" | "signed" | "signed int" | "int32_t" => Some(sint_type(4)),
+        "unsigned" | "unsigned int" | "uint32_t" | "uint" => Some(uint_type(4)),
+        "long long" | "signed long long" | "signed long long int" | "int64_t" => Some(sint_type(8)),
+        "unsigned long long" | "unsigned long long int" | "uint64_t" => Some(uint_type(8)),
+        "long" | "signed long" | "signed long int" | "ssize_t" | "intptr_t" | "ptrdiff_t" => {
+            Some(sint_type(pointer_size))
+        }
+        "unsigned long" | "unsigned long int" | "size_t" | "uintptr_t" => {
+            Some(uint_type(pointer_size))
+        }
+        "float" => Some(NirType::Float { bits: 32 }),
+        "double" | "long double" => Some(NirType::Float { bits: 64 }),
+        "bool" | "_bool" => Some(NirType::Bool),
+        _ => None,
+    }
+}
+
+fn declared_param_index_for_int_slot(
+    hints: &PreviewFunctionHints,
+    float_shares_int_slots: bool,
+    pointer_size: u32,
+    slot_idx: usize,
+) -> usize {
+    if float_shares_int_slots {
+        return slot_idx;
+    }
+    let declared = hints.param_names.len().max(hints.param_type_names.len());
+    (0..declared)
+        .filter(|idx| {
+            !matches!(
+                hints
+                    .param_type_names
+                    .get(idx)
+                    .and_then(|s| parse_hint_scalar_type(s, pointer_size)),
+                Some(NirType::Float { .. })
+            )
+        })
+        .nth(slot_idx)
+        .unwrap_or(slot_idx)
+}
+
+fn param_hint_implies_wide(type_name: Option<&str>) -> bool {
+    let Some(raw) = type_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    lower.contains('*')
+        || lower.contains("64")
+        || lower.contains("long")
+        || lower.contains("size_t")
+        || lower.contains("ptr")
+        || lower.contains("struct")
+        || lower == "void"
 }
 
 /// Owned storage, binding, parameter, and stack-slot tables for one function.
@@ -944,25 +1055,89 @@ impl V2Tables {
 
         let mut reg_param_bindings: Vec<(usize, u64, u32, BindingId)> = Vec::new();
         if let Some(max_slot) = max_param_slot {
+            let hints = type_context.and_then(|ctx| ctx.function_hints.as_ref());
             for (slot_idx, &param_off) in int_param_offsets.iter().enumerate().take(max_slot + 1) {
-                let param_width = register_width_at(param_off, options);
+                let full_width = register_width_at(param_off, options);
+                let full_end = param_off.saturating_add(u64::from(full_width));
+                let declared_idx = hints.map_or(slot_idx, |h| {
+                    declared_param_index_for_int_slot(
+                        h,
+                        options.cspec_float_shares_int_slots,
+                        options.pointer_size,
+                        slot_idx,
+                    )
+                });
+                let hint_type_name = hints
+                    .and_then(|h| h.param_type_names.get(&declared_idx))
+                    .map(String::as_str);
+                let hint_is_wide = param_hint_implies_wide(hint_type_name);
+                let mut effective_off = param_off;
+                let mut param_width = full_width;
+                if slot_idx >= min_reg_param_arity && !hint_is_wide {
+                    let mut all_low = true;
+                    let mut saw_any = false;
+                    let mut max_used = 0u32;
+                    for &val_id in &liveness.live_values {
+                        let Some(value) = ssa.value(val_id) else {
+                            continue;
+                        };
+                        if value.definition != SsaValueDefinition::Input
+                            || !is_register_space_id(value.storage.space_id)
+                        {
+                            continue;
+                        }
+                        let val_end = value
+                            .storage
+                            .offset
+                            .saturating_add(u64::from(value.storage.size));
+                        if value.storage.offset < param_off || val_end > full_end {
+                            continue;
+                        }
+                        saw_any = true;
+                        let at_low_end = if options.is_big_endian {
+                            val_end == full_end
+                        } else {
+                            value.storage.offset == param_off
+                        };
+                        if !at_low_end {
+                            all_low = false;
+                            break;
+                        }
+                        max_used = max_used.max(value.storage.size);
+                    }
+                    if saw_any && all_low && matches!(max_used, 1 | 2 | 4) && max_used < full_width
+                    {
+                        param_width = max_used;
+                        effective_off = if options.is_big_endian {
+                            param_off.saturating_add(u64::from(full_width - max_used))
+                        } else {
+                            param_off
+                        };
+                    }
+                }
                 let storage = tables.intern_storage(FlatStorage::Register {
                     space_id: active_reg_space,
-                    offset: param_off,
+                    offset: effective_off,
                     size: param_width,
                 });
+                let param_ty = hint_type_name
+                    .and_then(|name| parse_hint_scalar_type(name, options.pointer_size))
+                    .filter(|ty| {
+                        matches!(ty, NirType::Int { bits, .. } if *bits == param_width.saturating_mul(8))
+                    })
+                    .unwrap_or_else(|| uint_type(param_width));
                 let param_name = format!("param_{}", slot_idx + 1);
                 used_names.insert(param_name.clone());
                 let id = tables.alloc_binding(
                     param_name,
-                    uint_type(param_width),
+                    param_ty,
                     storage,
                     Some(NirBindingOrigin::ParamIndex(slot_idx)),
-                    Some((param_off, param_width)),
+                    Some((effective_off, param_width)),
                     Vec::new(),
                 );
                 tables.param_ids.push(id);
-                reg_param_bindings.push((slot_idx, param_off, param_width, id));
+                reg_param_bindings.push((slot_idx, effective_off, param_width, id));
             }
         }
 
@@ -970,23 +1145,12 @@ impl V2Tables {
         let float_values =
             infer_float_values(pcode, ssa, liveness, float_abi.as_ref(), register_namer);
 
-        // Allocate bindings only for demand-live, non-hard-control SSA values.
-        // Demand-live stack-pointer values are allowed so raw `offset == 0`
-        // stack reads (e.g. ELF `_start`) bind canonically to `rsp`/`sp`.
-        // Entry `Input` return-target (`lr`) stays non-data (preserved spill),
-        // while redefined demand-live `lr` values become ordinary scratch data.
+        // Allocate bindings for all demand-live non-tracked-constant SSA values.
+        // PC, hidden shadow, and return-target registers remain lowerable when
+        // demand-live (e.g. x86-16 `ret` popping `IP`, Hexagon `R*.new`, LR spills).
         for value in &ssa.values {
-            let is_entry_return_target = value.definition == SsaValueDefinition::Input
-                && register_namer.is_return_target_register(&Varnode {
-                    space_id: value.storage.space_id,
-                    offset: value.storage.offset,
-                    size: value.storage.size,
-                    is_constant: false,
-                    constant_val: 0,
-                });
             if !liveness.live_values.contains(&value.id)
                 || control.is_hard_control_storage(value.storage)
-                || is_entry_return_target
             {
                 continue;
             }
@@ -1122,10 +1286,21 @@ impl V2Tables {
                     Some(NirBindingOrigin::EntryFloatRegister { position, bits }),
                 )
             } else {
+                let is_bool_op = value.storage.size == 1
+                    && match value.definition {
+                        SsaValueDefinition::Operation(def_site) => pcode
+                            .blocks
+                            .get(def_site.block as usize)
+                            .and_then(|b| b.ops.get(def_site.op as usize))
+                            .is_some_and(|op| is_bool_producing_op(op.opcode)),
+                        SsaValueDefinition::Input | SsaValueDefinition::Phi { .. } => false,
+                    };
                 let ty = if float_values.contains(&value.id)
                     && !matches!(float_type(value.storage.size), NirType::Unknown)
                 {
                     float_type(value.storage.size)
+                } else if is_bool_op {
+                    NirType::Bool
                 } else {
                     uint_type(value.storage.size)
                 };
@@ -1634,6 +1809,11 @@ impl V2Tables {
     pub(super) fn value_is_float(&self, id: SsaValueId) -> bool {
         self.binding_for_value(id)
             .is_some_and(|bid| matches!(self.binding_type(bid), NirType::Float { .. }))
+    }
+
+    pub(super) fn value_is_bool(&self, id: SsaValueId) -> bool {
+        self.binding_for_value(id)
+            .is_some_and(|bid| matches!(self.binding_type(bid), NirType::Bool))
     }
 
     pub(super) fn stack_slot_binding(&self, offset: i64, size: u32) -> Option<BindingId> {

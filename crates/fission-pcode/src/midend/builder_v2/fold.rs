@@ -46,7 +46,9 @@ fn expr_node_count(expr: &PreHirExpr) -> usize {
 
 fn expr_has_call(expr: &PreHirExpr) -> bool {
     match expr {
-        PreHirExpr::Call { .. } => true,
+        PreHirExpr::Call { target, args, .. } => {
+            !super::lower_op::is_pure_intrinsic_target(target) || args.iter().any(expr_has_call)
+        }
         PreHirExpr::Var(_)
         | PreHirExpr::Const(..)
         | PreHirExpr::AddressOfGlobal(_)

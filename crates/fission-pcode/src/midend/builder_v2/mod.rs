@@ -121,10 +121,10 @@ pub fn build_flat_prehir(
     }
 
     let register_namer = RegisterNamer::from_options(options);
-    let control = ControlRegs::from_options(options);
     let numbering = PcodeSpaceNumbering::detect(&split.pcode);
     let reachable: BTreeSet<usize> = (0..split.pcode.blocks.len()).collect();
     let active_reg_space = active_register_space(&split.pcode, &reachable);
+    let control = ControlRegs::from_options(options, active_reg_space);
     let resolved_branch_inds = resolve_indirect_branches(
         &split,
         &ssa,

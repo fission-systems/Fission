@@ -592,39 +592,114 @@ fn match_signed_diff_sign_test(
     None
 }
 
+fn mask_low_bits(value: u64, bits: u32) -> u64 {
+    if bits == 0 {
+        0
+    } else if bits >= 64 {
+        value
+    } else {
+        value & ((1u64 << bits) - 1)
+    }
+}
+
+fn same_width_int_operand_eq(
+    diff_op: &PreHirExpr,
+    flag_op: &PreHirExpr,
+    width: Option<u32>,
+) -> bool {
+    if diff_op == flag_op {
+        return true;
+    }
+    let Some(w) = width else {
+        return false;
+    };
+    match (diff_op, flag_op) {
+        (
+            PreHirExpr::Const(v1, NirType::Int { bits: b1, .. }),
+            PreHirExpr::Const(v2, NirType::Int { bits: b2, .. }),
+        ) if *b1 == w && *b2 == w => mask_low_bits(*v1 as u64, w) == mask_low_bits(*v2 as u64, w),
+        (
+            PreHirExpr::Cast {
+                ty: NirType::Int { bits: b1, .. },
+                expr: e1,
+            },
+            PreHirExpr::Cast {
+                ty: NirType::Int { bits: b2, .. },
+                expr: e2,
+            },
+        ) if *b1 == w && *b2 == w && e1 == e2 => {
+            !matches!(expr_type(e1), NirType::Float { .. } | NirType::Vector(_))
+        }
+        (
+            PreHirExpr::Cast {
+                ty: NirType::Int { bits: b1, .. },
+                expr: e1,
+            },
+            other,
+        )
+        | (
+            other,
+            PreHirExpr::Cast {
+                ty: NirType::Int { bits: b1, .. },
+                expr: e1,
+            },
+        ) if *b1 == w
+            && e1.as_ref() == other
+            && int_type_bits(&expr_type(other)) == Some(w)
+            && !matches!(expr_type(other), NirType::Float { .. } | NirType::Vector(_)) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
 fn matches_signed_difference(expr: &PreHirExpr, a: &PreHirExpr, b: &PreHirExpr) -> bool {
-    match expr {
+    let (inner, width) = match expr {
+        PreHirExpr::Cast {
+            ty: NirType::Int { bits, signed: true },
+            expr: inner,
+        } if int_type_bits(&expr_type(inner)) == Some(*bits) => (inner.as_ref(), Some(*bits)),
+        _ => (expr, None),
+    };
+    match inner {
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Sub,
             lhs,
             rhs,
             ..
-        } => lhs.as_ref() == a && rhs.as_ref() == b,
+        } => {
+            same_width_int_operand_eq(lhs.as_ref(), a, width)
+                && same_width_int_operand_eq(rhs.as_ref(), b, width)
+        }
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
             lhs,
             rhs,
             ..
-        } => lhs.as_ref() == a && matches_negated_expr(rhs, b),
+        } => {
+            same_width_int_operand_eq(lhs.as_ref(), a, width) && matches_negated_expr(rhs, b, width)
+        }
         _ => false,
     }
 }
 
-fn matches_negated_expr(expr: &PreHirExpr, inner: &PreHirExpr) -> bool {
+fn matches_negated_expr(expr: &PreHirExpr, inner: &PreHirExpr, width: Option<u32>) -> bool {
     match expr {
         PreHirExpr::Unary {
             op: PreHirUnaryOp::Neg,
             expr,
             ..
-        } => expr.as_ref() == inner,
+        } => same_width_int_operand_eq(expr.as_ref(), inner, width),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Mul,
             lhs,
             rhs,
             ..
         } => {
-            (lhs.as_ref() == inner && is_negative_one_const(rhs))
-                || (rhs.as_ref() == inner && is_negative_one_const(lhs))
+            (same_width_int_operand_eq(lhs.as_ref(), inner, width) && is_negative_one_const(rhs))
+                || (same_width_int_operand_eq(rhs.as_ref(), inner, width)
+                    && is_negative_one_const(lhs))
         }
         _ => false,
     }
@@ -835,6 +910,90 @@ mod unsigned_compare_tests {
             ty: NirType::Bool,
         };
         assert!(canonicalize_sub_xor_zero_compare(&i32_sub_cmp).is_some());
+    }
+
+    #[test]
+    fn folds_sborrow_compare_with_same_width_signed_diff_cast() {
+        let i32_ty = int(32, true);
+        let u32_ty = int(32, false);
+        let cast_i = |e: PreHirExpr| PreHirExpr::Cast {
+            ty: i32_ty.clone(),
+            expr: Box::new(e),
+        };
+        let cast_u = |e: PreHirExpr| PreHirExpr::Cast {
+            ty: u32_ty.clone(),
+            expr: Box::new(e),
+        };
+
+        // __sborrow((int)a, (int)b) == ((int)((uint)a - (uint)b) < 0)  =>  (int)b <= (int)a
+        let var_expr = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(PreHirExpr::Call {
+                origin: None,
+                target: "__sborrow".to_string(),
+                args: vec![
+                    cast_i(PreHirExpr::Var("a".to_string())),
+                    cast_i(PreHirExpr::Var("b".to_string())),
+                ],
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(cast_i(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    lhs: Box::new(cast_u(PreHirExpr::Var("a".to_string()))),
+                    rhs: Box::new(cast_u(PreHirExpr::Var("b".to_string()))),
+                    ty: u32_ty.clone(),
+                })),
+                rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            canonicalize_flag_intrinsics(&var_expr),
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLe,
+                lhs: Box::new(cast_i(PreHirExpr::Var("b".to_string()))),
+                rhs: Box::new(cast_i(PreHirExpr::Var("a".to_string()))),
+                ty: NirType::Bool,
+            })
+        );
+
+        // __sborrow((int)a, 4) != ((int)((uint)a - 4u) < 0)  =>  (int)a < 4
+        let const_expr = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(PreHirExpr::Call {
+                origin: None,
+                target: "__sborrow".to_string(),
+                args: vec![
+                    cast_i(PreHirExpr::Var("a".to_string())),
+                    PreHirExpr::Const(4, i32_ty.clone()),
+                ],
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(cast_i(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    lhs: Box::new(cast_u(PreHirExpr::Var("a".to_string()))),
+                    rhs: Box::new(PreHirExpr::Const(4, u32_ty.clone())),
+                    ty: u32_ty,
+                })),
+                rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            canonicalize_flag_intrinsics(&const_expr),
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(cast_i(PreHirExpr::Var("a".to_string()))),
+                rhs: Box::new(PreHirExpr::Const(4, i32_ty)),
+                ty: NirType::Bool,
+            })
+        );
     }
 }
 

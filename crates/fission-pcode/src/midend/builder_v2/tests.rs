@@ -594,7 +594,7 @@ fn pointer_deref_stack_local_and_direct_call_work_via_call_effects() {
 fn parallel_copy_serializer_breaks_swap_cycle_with_temp() {
     let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
     let namer = RegisterNamer::from_options(&opts);
-    let control = ControlRegs::from_options(&opts);
+    let control = ControlRegs::from_options(&opts, 0);
     let pcode = make_func(vec![(
         0x1000,
         vec![op(0x1000, PcodeOpcode::Return, None, vec![])],
@@ -791,16 +791,14 @@ fn popcount_lzcount_indirect_and_return_target_callother_artifact() {
     )]);
     let flat = build_and_validate(&pcode, "bit_intrinsics", &opts, None);
     let stmts = &flat.blocks[0].stmts;
-    assert!(stmts.iter().any(|s| matches!(
-        s,
-        PreHirStmt::Assign { rhs: PreHirExpr::Call { target, .. }, .. } if target == "__popcount"
-    )), "expected __popcount call in {stmts:?}");
+    let body_dbg = format!("{:?}", flat.blocks[0]);
     assert!(
-        stmts.iter().any(|s| matches!(
-            s,
-            PreHirStmt::Assign { rhs: PreHirExpr::Call { target, .. }, .. } if target == "__lzcnt"
-        )),
-        "expected __lzcnt call in {stmts:?}"
+        body_dbg.contains("\"__popcount\""),
+        "expected __popcount call in {body_dbg}"
+    );
+    assert!(
+        body_dbg.contains("\"__lzcnt\""),
+        "expected __lzcnt call in {body_dbg}"
     );
     assert!(
         !stmts.iter().any(|s| matches!(
@@ -3389,7 +3387,7 @@ fn fold_single_use_temps_folds_pure_chains_and_respects_barriers() {
         &fission_midend_ssa::scalar_ssa::SsaBuildConfig::with_call_effects(),
     );
     let register_namer = RegisterNamer::from_options(&opts);
-    let control = ControlRegs::from_options(&opts);
+    let control = ControlRegs::from_options(&opts, 0);
     let mut tables = V2Tables::build(
         &split.pcode,
         &ssa,
@@ -4911,5 +4909,455 @@ fn written_gap_and_mutated_stack_param_slots_use_stack_offset_locals() {
         format!("{:?}", &flat.blocks[0]).contains(&format!("Var(\"{param10}\")")),
         "read-only [rsp + 0x20] must read directly from {param10}: {:?}",
         flat.blocks[0]
+    );
+}
+
+#[test]
+fn hidden_shadow_and_live_pc_registers_lower_without_varnode_error() {
+    let mut opts = abi_options(CallingConvention::Arm32, "ELF", false, false);
+    let r0 = reg_vn(&opts, "r0", 4);
+    let r1 = reg_vn(&opts, "r1", 4);
+    let r0_new = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x100,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ip = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x200,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let map = opts.sla_register_map.as_mut().expect("sla register map");
+    map.insert((0x100, 4), "r0_new".to_string());
+    map.insert((0x200, 4), "ip".to_string());
+    opts.pspec_hidden_registers.insert("r0_new".to_string());
+    opts.pspec_programcounter = Some("ip".to_string());
+    opts.userops.insert(7, "segment".to_string());
+
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::Copy, Some(r0_new.clone()), vec![r1]),
+            op(0x1004, PcodeOpcode::Copy, Some(ip.clone()), vec![r0_new]),
+            op(
+                0x1008,
+                PcodeOpcode::CallOther,
+                Some(r0),
+                vec![Varnode::constant(7, 4), ip],
+            ),
+            op(0x100c, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "hidden_and_live_pc", &opts, None);
+    assert_eq!(
+        flat.param_ids.len(),
+        2,
+        "hidden shadow register and PC must not become formal parameters: {:?}",
+        flat.bindings
+    );
+    let calls_segment = format!("{:?}", flat.blocks[0]).contains("segment");
+    assert!(
+        calls_segment,
+        "CallOther segment reading live PC must be lowered: {:?}",
+        flat.blocks[0]
+    );
+}
+
+#[test]
+fn signed_borrow_flag_emits_sborrow_intrinsic_without_uchar_cast() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let edi = reg_vn(&opts, "edi", 4);
+    let esi = reg_vn(&opts, "esi", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let sub = uniq(0x10, 4);
+    let of = uniq(0x14, 1);
+    let sf = uniq(0x18, 1);
+    let lt = uniq(0x1c, 1);
+    let pcode = make_func(vec![
+        (
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::IntSub,
+                    Some(sub.clone()),
+                    vec![edi.clone(), esi.clone()],
+                ),
+                op(
+                    0x1000,
+                    PcodeOpcode::IntSBorrow,
+                    Some(of.clone()),
+                    vec![edi, esi],
+                ),
+                op(
+                    0x1000,
+                    PcodeOpcode::IntSLess,
+                    Some(sf.clone()),
+                    vec![sub, Varnode::constant(0, 4)],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::IntNotEqual,
+                    Some(lt.clone()),
+                    vec![of, sf],
+                ),
+                op(
+                    0x1008,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![ram_target(0x1020, 8), lt],
+                ),
+            ],
+        ),
+        (
+            0x1010,
+            vec![
+                op(
+                    0x1010,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![Varnode::constant(1, 4)],
+                ),
+                op(0x1014, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+        (
+            0x1020,
+            vec![
+                op(
+                    0x1020,
+                    PcodeOpcode::Copy,
+                    Some(eax),
+                    vec![Varnode::constant(2, 4)],
+                ),
+                op(0x1024, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ]);
+    let flat = build_and_validate(&pcode, "sborrow_flag", &opts, None);
+    let term_dbg = format!("{:?}", flat.blocks[0].term);
+    assert!(
+        term_dbg.contains("__sborrow"),
+        "IntSBorrow must emit canonical __sborrow intrinsic folded into branch cond: {term_dbg}"
+    );
+    assert!(
+        !term_dbg.contains("Cast { ty: Int { bits: 8, signed: false }"),
+        "Bool flag comparison must not insert (uchar) casts: {term_dbg}"
+    );
+}
+
+#[test]
+fn zero_extended_multi_piece_return_trims_provably_zero_upper_half() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let edi = reg_vn(&opts, "edi", 4);
+    let esi = reg_vn(&opts, "esi", 4);
+    let edx = reg_vn(&opts, "edx", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let rax = reg_vn(&opts, "rax", 8);
+    let cond = uniq(0x10, 1);
+    let pcode = make_func(vec![
+        (
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::IntEqual,
+                    Some(cond.clone()),
+                    vec![edi, Varnode::constant(0, 4)],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![ram_target(0x1020, 8), cond],
+                ),
+            ],
+        ),
+        (
+            0x1010,
+            vec![
+                op(0x1010, PcodeOpcode::IntZExt, Some(rax.clone()), vec![esi]),
+                op(
+                    0x1014,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![ram_target(0x1030, 8)],
+                ),
+            ],
+        ),
+        (
+            0x1020,
+            vec![
+                op(0x1020, PcodeOpcode::IntZExt, Some(rax), vec![edx]),
+                op(
+                    0x1024,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![ram_target(0x1030, 8)],
+                ),
+            ],
+        ),
+        (
+            0x1030,
+            vec![
+                // Read low 32-bit lane so SSA refines rax into [0..4] and [4..8].
+                op(0x1030, PcodeOpcode::Copy, Some(eax.clone()), vec![eax]),
+                op(0x1034, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ]);
+    let flat = build_and_validate(&pcode, "zext_ret_trim", &opts, None);
+    assert_eq!(
+        flat.return_type,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+        "provably-zero upper half of IntZExt return must trim return_type to 32-bit: {flat:?}"
+    );
+    let blocks_dbg = format!("{:?}", flat.blocks);
+    assert!(
+        !blocks_dbg.contains("Shl"),
+        "trimmed 32-bit return must not assemble a dead `<< 32` high half: {blocks_dbg}"
+    );
+}
+
+#[test]
+fn narrow_only_register_param_binds_directly_without_widening_entry_copy() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let edi = reg_vn(&opts, "edi", 4);
+    let esi = reg_vn(&opts, "esi", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::IntAdd, Some(eax), vec![edi, esi]),
+            op(0x1004, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "narrow_params", &opts, None);
+    assert_eq!(flat.param_ids.len(), 2);
+    for pid in &flat.param_ids {
+        let b = flat.binding(*pid).expect("param binding");
+        assert_eq!(
+            b.ty,
+            NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            "narrow-only register param {} must have 32-bit type: {b:?}",
+            b.name
+        );
+    }
+    assert!(
+        flat.blocks[0].stmts.is_empty(),
+        "narrow-only register params must bind directly with zero entry cast copies: {:?}",
+        flat.blocks[0]
+    );
+}
+
+#[test]
+fn zext_multi_piece_with_whole_consumer_assigns_matched_whole_and_zeros_high_piece() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let edi = reg_vn(&opts, "edi", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let ecx = reg_vn(&opts, "ecx", 4);
+    let rax = reg_vn(&opts, "rax", 8);
+    let rax_hi = Varnode {
+        space_id: rax.space_id,
+        offset: rax.offset + 4,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rsi = reg_vn(&opts, "rsi", 8);
+    let rdx = reg_vn(&opts, "rdx", 8);
+    let cond = uniq(0x10, 1);
+    let ram = 0i64;
+    let pcode = make_func(vec![
+        (
+            0x1000,
+            vec![
+                op(0x1000, PcodeOpcode::IntZExt, Some(rax.clone()), vec![edi]),
+                op(
+                    0x1004,
+                    PcodeOpcode::IntEqual,
+                    Some(cond.clone()),
+                    vec![rsi.clone(), Varnode::constant(0, 8)],
+                ),
+                op(
+                    0x1008,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![ram_target(0x1020, 8), cond],
+                ),
+            ],
+        ),
+        (
+            0x1010,
+            vec![
+                // Read low 32-bit lane so SSA splits rax into [0..4] and [4..8],
+                // and read whole 64-bit rax so `whole_op_outputs` creates `w_0_0`.
+                op(
+                    0x1010,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![Varnode::constant(ram, 4), rsi.clone(), eax.clone()],
+                ),
+                op(
+                    0x1014,
+                    PcodeOpcode::IntAdd,
+                    Some(rdx.clone()),
+                    vec![rax.clone(), rsi.clone()],
+                ),
+                op(
+                    0x1018,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![Varnode::constant(ram, 4), rsi.clone(), rdx],
+                ),
+                op(0x101c, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+        (
+            0x1020,
+            vec![
+                op(0x1020, PcodeOpcode::Copy, Some(ecx.clone()), vec![rax_hi]),
+                op(
+                    0x1024,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![Varnode::constant(ram, 4), rsi, ecx],
+                ),
+                op(0x1028, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ]);
+    let flat = build_and_validate(&pcode, "zext_whole_and_split", &opts, None);
+    let whole_names: Vec<String> = flat
+        .bindings
+        .iter()
+        .filter(|b| b.name.starts_with("w_"))
+        .map(|b| b.name.clone())
+        .collect();
+    assert!(
+        !whole_names.is_empty(),
+        "test must trigger whole_op_outputs (`w_*`) on IntZExt: {:?}",
+        flat.bindings
+    );
+    let mut assigned = std::collections::BTreeSet::new();
+    let mut saw_zero_piece = false;
+    for stmt in &flat.blocks[0].stmts {
+        if let PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            ..
+        } = stmt
+        {
+            assigned.insert(name.clone());
+            if matches!(
+                rhs,
+                PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false
+                    }
+                )
+            ) {
+                saw_zero_piece = true;
+            }
+        }
+    }
+    for w in &whole_names {
+        assert!(
+            assigned.contains(w),
+            "matched_whole binding {w} must be assigned in entry block before use: {:?}",
+            flat.blocks[0].stmts
+        );
+    }
+    assert!(
+        saw_zero_piece,
+        "high 4B piece of IntZExt must be assigned Const(0): {:?}",
+        flat.blocks[0].stmts
+    );
+}
+
+#[test]
+fn narrowed_register_param_honors_signed_scalar_hint_and_float_slot_skipping() {
+    let mut opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    opts.cspec_float_shares_int_slots = false;
+    let edi = reg_vn(&opts, "edi", 4);
+    let esi = reg_vn(&opts, "esi", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::IntAdd, Some(eax), vec![edi, esi]),
+            op(0x1004, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+
+    // Direct signed int hint on slot 0 and unsigned hint on slot 1.
+    let mut ctx = PreviewTypeContext::default();
+    let mut hints = fission_midend_core::ir::PreviewFunctionHints::default();
+    hints.param_names = vec!["n".to_string(), "u".to_string()];
+    hints.param_type_names.insert(0, "int".to_string());
+    hints.param_type_names.insert(1, "unsigned int".to_string());
+    ctx.function_hints = Some(hints);
+    let flat = build_and_validate(&pcode, "signed_hint_params", &opts, Some(&ctx));
+    assert_eq!(
+        flat.binding(flat.param_ids[0]).expect("param 0").ty,
+        NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        "narrowed param with 'int' hint must be signed 32-bit"
+    );
+    assert_eq!(
+        flat.binding(flat.param_ids[1]).expect("param 1").ty,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+        "narrowed param with 'unsigned int' hint must stay unsigned 32-bit"
+    );
+
+    // Separate float/int banks: leading `double` must be skipped when mapping int slot 0.
+    let mut float_ctx = PreviewTypeContext::default();
+    let mut float_hints = fission_midend_core::ir::PreviewFunctionHints::default();
+    float_hints.param_names = vec!["x".to_string(), "n".to_string(), "u".to_string()];
+    float_hints.param_type_names.insert(0, "double".to_string());
+    float_hints.param_type_names.insert(1, "int".to_string());
+    float_hints
+        .param_type_names
+        .insert(2, "unsigned int".to_string());
+    float_ctx.function_hints = Some(float_hints);
+    let flat_float = build_and_validate(&pcode, "float_bank_hint_params", &opts, Some(&float_ctx));
+    assert_eq!(
+        flat_float
+            .binding(flat_float.param_ids[0])
+            .expect("int slot 0")
+            .ty,
+        NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        "int slot 0 must skip leading double hint and bind to declared param 1 ('int')"
+    );
+    assert_eq!(
+        flat_float
+            .binding(flat_float.param_ids[1])
+            .expect("int slot 1")
+            .ty,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+        "int slot 1 must skip leading double hint and bind to declared param 2 ('unsigned int')"
     );
 }
