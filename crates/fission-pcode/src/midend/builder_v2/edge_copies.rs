@@ -1,6 +1,6 @@
 //! Deterministic parallel-copy serialization and critical-edge splitting for `builder_v2`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use fission_midend_core::ir::{
     BindingId, NirScalarSsa, NirType, SSA_ENTRY_PREDECESSOR, SsaValueId, StmtOrigin,
@@ -192,6 +192,59 @@ pub(super) fn place_edge_copies(
         entry_block.stmts = combined;
     }
 
+    // Identify pure empty return-Phi epilogue blocks so edges targeting them
+    // can emit direct `Return(expr)` (enabling FCS Step 8 `can_leave` inlining)
+    // before compaction removes any now-unreachable epilogue block.
+    let mut return_epilogues: BTreeMap<u32, (String, BindingId, StmtOrigin)> = BTreeMap::new();
+    for (block_idx, block) in blocks.iter().enumerate().skip(1) {
+        let bid = BlockId(block_idx as u32);
+        if landing_pads.contains(&bid) || !block.stmts.is_empty() {
+            continue;
+        }
+        let FlatTerm::Return {
+            value: Some(PreHirExpr::Var(ret_var)),
+            origin,
+        } = &block.term
+        else {
+            continue;
+        };
+        let Some(ret_bid) = tables
+            .bindings
+            .iter()
+            .find(|b| b.name == *ret_var)
+            .map(|b| b.id)
+        else {
+            continue;
+        };
+        let mut saw_incoming_copy = false;
+        let mut only_ret_phi = true;
+        for (&(_, succ), copies) in &by_edge {
+            if succ != block_idx as u32 {
+                continue;
+            }
+            saw_incoming_copy = true;
+            if copies.len() != 1 || copies[0].0 != ret_bid {
+                only_ret_phi = false;
+                break;
+            }
+        }
+        if saw_incoming_copy && only_ret_phi {
+            return_epilogues.insert(block_idx as u32, (ret_var.clone(), ret_bid, *origin));
+        }
+    }
+    let resolve_return_epilogue =
+        |pred: u32, target: u32, tables: &V2Tables| -> Option<(PreHirExpr, StmtOrigin)> {
+            let (ret_var, ret_bid, ret_origin) = return_epilogues.get(&target)?;
+            match by_edge.get(&(pred, target)) {
+                Some(copies) if copies.len() == 1 && copies[0].0 == *ret_bid => {
+                    let src_name = tables.binding_name(copies[0].1).to_string();
+                    Some((PreHirExpr::Var(src_name), *ret_origin))
+                }
+                None => Some((PreHirExpr::Var(ret_var.clone()), *ret_origin)),
+                Some(_) => None,
+            }
+        };
+
     // Place edge copies inline for unconditional Jumps, and split critical edges
     // on Branch/Switch arms by appending synthetic edge blocks.
     let original_len = blocks.len();
@@ -202,7 +255,14 @@ pub(super) fn place_edge_copies(
         let term = blocks[block_idx].term.clone();
         match term {
             FlatTerm::Jump { target } => {
-                if let Some(copies) = by_edge.get(&(pred, target.0)) {
+                if let Some((val_expr, ret_origin)) =
+                    resolve_return_epilogue(pred, target.0, tables)
+                {
+                    blocks[block_idx].term = FlatTerm::Return {
+                        value: Some(val_expr),
+                        origin: ret_origin,
+                    };
+                } else if let Some(copies) = by_edge.get(&(pred, target.0)) {
                     let stmts = serialize_parallel_copies(copies, tables, StmtOrigin::NONE);
                     blocks[block_idx].stmts.extend(stmts);
                 }
@@ -214,7 +274,26 @@ pub(super) fn place_edge_copies(
                 mut else_target,
             } => {
                 if then_target == else_target {
-                    if let Some(copies) = by_edge.get(&(pred, then_target.0)) {
+                    if let Some((val_expr, ret_origin)) =
+                        resolve_return_epilogue(pred, then_target.0, tables)
+                    {
+                        let new_id = BlockId((original_len + synthetic_blocks.len()) as u32);
+                        let key = alloc_synthetic_key(&mut used_keys, seed_addr, &mut next_ordinal);
+                        synthetic_blocks.push(FlatBlock {
+                            id: new_id,
+                            target_key: key,
+                            start_address: seed_addr,
+                            stmts: Vec::new(),
+                            term: FlatTerm::Return {
+                                value: Some(val_expr),
+                                origin: ret_origin,
+                            },
+                            only_computes: true,
+                            is_synthetic_edge_block: true,
+                        });
+                        then_target = new_id;
+                        else_target = new_id;
+                    } else if let Some(copies) = by_edge.get(&(pred, then_target.0)) {
                         let stmts = serialize_parallel_copies(copies, tables, StmtOrigin::NONE);
                         let new_id = BlockId((original_len + synthetic_blocks.len()) as u32);
                         let key = alloc_synthetic_key(&mut used_keys, seed_addr, &mut next_ordinal);
@@ -233,7 +312,25 @@ pub(super) fn place_edge_copies(
                         else_target = new_id;
                     }
                 } else {
-                    if let Some(copies) = by_edge.get(&(pred, then_target.0)) {
+                    if let Some((val_expr, ret_origin)) =
+                        resolve_return_epilogue(pred, then_target.0, tables)
+                    {
+                        let new_id = BlockId((original_len + synthetic_blocks.len()) as u32);
+                        let key = alloc_synthetic_key(&mut used_keys, seed_addr, &mut next_ordinal);
+                        synthetic_blocks.push(FlatBlock {
+                            id: new_id,
+                            target_key: key,
+                            start_address: seed_addr,
+                            stmts: Vec::new(),
+                            term: FlatTerm::Return {
+                                value: Some(val_expr),
+                                origin: ret_origin,
+                            },
+                            only_computes: true,
+                            is_synthetic_edge_block: true,
+                        });
+                        then_target = new_id;
+                    } else if let Some(copies) = by_edge.get(&(pred, then_target.0)) {
                         let stmts = serialize_parallel_copies(copies, tables, StmtOrigin::NONE);
                         let new_id = BlockId((original_len + synthetic_blocks.len()) as u32);
                         let key = alloc_synthetic_key(&mut used_keys, seed_addr, &mut next_ordinal);
@@ -250,7 +347,25 @@ pub(super) fn place_edge_copies(
                         });
                         then_target = new_id;
                     }
-                    if let Some(copies) = by_edge.get(&(pred, else_target.0)) {
+                    if let Some((val_expr, ret_origin)) =
+                        resolve_return_epilogue(pred, else_target.0, tables)
+                    {
+                        let new_id = BlockId((original_len + synthetic_blocks.len()) as u32);
+                        let key = alloc_synthetic_key(&mut used_keys, seed_addr, &mut next_ordinal);
+                        synthetic_blocks.push(FlatBlock {
+                            id: new_id,
+                            target_key: key,
+                            start_address: seed_addr,
+                            stmts: Vec::new(),
+                            term: FlatTerm::Return {
+                                value: Some(val_expr),
+                                origin: ret_origin,
+                            },
+                            only_computes: true,
+                            is_synthetic_edge_block: true,
+                        });
+                        else_target = new_id;
+                    } else if let Some(copies) = by_edge.get(&(pred, else_target.0)) {
                         let stmts = serialize_parallel_copies(copies, tables, StmtOrigin::NONE);
                         let new_id = BlockId((original_len + synthetic_blocks.len()) as u32);
                         let key = alloc_synthetic_key(&mut used_keys, seed_addr, &mut next_ordinal);
@@ -287,7 +402,26 @@ pub(super) fn place_edge_copies(
                     if let Some(&mapped) = split_map.get(&target) {
                         return mapped;
                     }
-                    if let Some(copies) = by_edge.get(&(pred, target.0)) {
+                    if let Some((val_expr, ret_origin)) =
+                        resolve_return_epilogue(pred, target.0, tables)
+                    {
+                        let new_id = BlockId((original_len + synthetic_blocks.len()) as u32);
+                        let key = alloc_synthetic_key(&mut used_keys, seed_addr, &mut next_ordinal);
+                        synthetic_blocks.push(FlatBlock {
+                            id: new_id,
+                            target_key: key,
+                            start_address: seed_addr,
+                            stmts: Vec::new(),
+                            term: FlatTerm::Return {
+                                value: Some(val_expr),
+                                origin: ret_origin,
+                            },
+                            only_computes: true,
+                            is_synthetic_edge_block: true,
+                        });
+                        split_map.insert(target, new_id);
+                        new_id
+                    } else if let Some(copies) = by_edge.get(&(pred, target.0)) {
                         let stmts = serialize_parallel_copies(copies, tables, StmtOrigin::NONE);
                         let new_id = BlockId((original_len + synthetic_blocks.len()) as u32);
                         let key = alloc_synthetic_key(&mut used_keys, seed_addr, &mut next_ordinal);
@@ -324,6 +458,109 @@ pub(super) fn place_edge_copies(
         }
     }
     blocks.extend(synthetic_blocks);
+    compact_reachable_blocks(blocks, landing_pads);
+}
+
+fn compact_reachable_blocks(blocks: &mut Vec<FlatBlock>, landing_pads: &mut Vec<BlockId>) {
+    let n = blocks.len();
+    if n == 0 {
+        return;
+    }
+    let mut reachable = vec![false; n];
+    let mut queue = VecDeque::new();
+    reachable[0] = true;
+    queue.push_back(0usize);
+    for &pad in landing_pads.iter() {
+        let idx = pad.index();
+        if idx < n && !reachable[idx] {
+            reachable[idx] = true;
+            queue.push_back(idx);
+        }
+    }
+    while let Some(idx) = queue.pop_front() {
+        let mut push = |target: BlockId| {
+            let t = target.index();
+            if t < n && !reachable[t] {
+                reachable[t] = true;
+                queue.push_back(t);
+            }
+        };
+        match &blocks[idx].term {
+            FlatTerm::Jump { target } => push(*target),
+            FlatTerm::Branch {
+                then_target,
+                else_target,
+                ..
+            } => {
+                push(*then_target);
+                push(*else_target);
+            }
+            FlatTerm::Switch { cases, default, .. } => {
+                for case in cases {
+                    push(case.target);
+                }
+                if let Some(def) = default {
+                    push(*def);
+                }
+            }
+            FlatTerm::Return { .. } | FlatTerm::Leave { .. } | FlatTerm::Trap { .. } => {}
+        }
+    }
+    if reachable.iter().all(|&r| r) {
+        return;
+    }
+    let mut remap = vec![None; n];
+    let mut next_id = 0u32;
+    for (idx, &is_reach) in reachable.iter().enumerate() {
+        if is_reach {
+            remap[idx] = Some(BlockId(next_id));
+            next_id += 1;
+        }
+    }
+    let old_blocks = std::mem::take(blocks);
+    for (idx, mut block) in old_blocks.into_iter().enumerate() {
+        let Some(new_id) = remap[idx] else {
+            continue;
+        };
+        block.id = new_id;
+        match &mut block.term {
+            FlatTerm::Jump { target } => {
+                if let Some(mapped) = remap.get(target.index()).copied().flatten() {
+                    *target = mapped;
+                }
+            }
+            FlatTerm::Branch {
+                then_target,
+                else_target,
+                ..
+            } => {
+                if let Some(mapped) = remap.get(then_target.index()).copied().flatten() {
+                    *then_target = mapped;
+                }
+                if let Some(mapped) = remap.get(else_target.index()).copied().flatten() {
+                    *else_target = mapped;
+                }
+            }
+            FlatTerm::Switch { cases, default, .. } => {
+                for case in cases {
+                    if let Some(mapped) = remap.get(case.target.index()).copied().flatten() {
+                        case.target = mapped;
+                    }
+                }
+                if let Some(def) = default.as_mut()
+                    && let Some(mapped) = remap.get(def.index()).copied().flatten()
+                {
+                    *def = mapped;
+                }
+            }
+            FlatTerm::Return { .. } | FlatTerm::Leave { .. } | FlatTerm::Trap { .. } => {}
+        }
+        blocks.push(block);
+    }
+    *landing_pads = landing_pads
+        .iter()
+        .filter_map(|pad| remap.get(pad.index()).copied().flatten())
+        .collect();
 }
 
 fn collect_expr_vars(expr: &PreHirExpr, out: &mut BTreeSet<String>) {

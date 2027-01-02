@@ -601,7 +601,9 @@ fn parallel_copy_serializer_breaks_swap_cycle_with_temp() {
     )]);
     let ssa = fission_midend_core::ir::NirScalarSsa::default();
     let liveness = LiveSlice::default();
-    let mut tables = V2Tables::build(&pcode, &ssa, &liveness, &opts, None, &namer, &control, 0);
+    let mut tables = V2Tables::build(
+        &pcode, &ssa, &liveness, &opts, None, &namer, &control, 0, false,
+    );
     let ty = uint_type(8);
     let a = tables.alloc_temp(8, ty.clone());
     let b = tables.alloc_temp(8, ty.clone());
@@ -1227,13 +1229,13 @@ fn le_absolute_jump_table_recovers_flat_switch() {
             _ => None,
         })
         .expect("expected FlatTerm::Switch");
-    assert!(sw.2.is_none());
+    assert!(sw.2.is_some(), "fallthrough block 0x1100 becomes default");
     assert!(sw.3.is_none());
     assert!(matches!(sw.0, PreHirExpr::Var(_)));
     let total_cases: usize = sw.1.iter().map(|c| c.values.len()).sum();
     assert_eq!(
-        total_cases, 5,
-        "cases 0..=4 must all be recovered: {:?}",
+        total_cases, 3,
+        "non-default cases 1, 3, 4 must all be recovered: {:?}",
         sw.1
     );
 }
@@ -1400,15 +1402,18 @@ fn scaled_relative_and_be_jump_tables_recover_flat_switch() {
         Some(&thumb_bin),
         None,
     );
-    let thumb_cases: usize = thumb_flat
+    let (thumb_cases, thumb_default): (usize, Option<BlockId>) = thumb_flat
         .blocks
         .iter()
         .find_map(|b| match &b.term {
-            FlatTerm::Switch { cases, .. } => Some(cases.iter().map(|c| c.values.len()).sum()),
+            FlatTerm::Switch { cases, default, .. } => {
+                Some((cases.iter().map(|c| c.values.len()).sum(), *default))
+            }
             _ => None,
         })
         .expect("Thumb relative scaled table must recover FlatTerm::Switch");
-    assert_eq!(thumb_cases, 5);
+    assert!(thumb_default.is_some());
+    assert_eq!(thumb_cases, 3);
     assert!(
         !thumb_flat.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(
             s,
@@ -1575,15 +1580,18 @@ fn scaled_relative_and_be_jump_tables_recover_flat_switch() {
 
     let be_flat =
         build_with_binary_and_validate(&be_pcode, "switch_be", &be_opts, Some(&be_bin), None);
-    let be_cases: usize = be_flat
+    let (be_cases, be_default): (usize, Option<BlockId>) = be_flat
         .blocks
         .iter()
         .find_map(|b| match &b.term {
-            FlatTerm::Switch { cases, .. } => Some(cases.iter().map(|c| c.values.len()).sum()),
+            FlatTerm::Switch { cases, default, .. } => {
+                Some((cases.iter().map(|c| c.values.len()).sum(), *default))
+            }
             _ => None,
         })
         .expect("BE two-stage jump table must recover FlatTerm::Switch");
-    assert_eq!(be_cases, 5);
+    assert!(be_default.is_some());
+    assert_eq!(be_cases, 3);
 }
 
 #[test]
@@ -2072,15 +2080,18 @@ fn multi_lane_constant_table_base_recovers_flat_switch() {
         Some(&binary),
         None,
     );
-    let total_cases: usize = flat
+    let (total_cases, default): (usize, Option<BlockId>) = flat
         .blocks
         .iter()
         .find_map(|b| match &b.term {
-            FlatTerm::Switch { cases, .. } => Some(cases.iter().map(|c| c.values.len()).sum()),
+            FlatTerm::Switch { cases, default, .. } => {
+                Some((cases.iter().map(|c| c.values.len()).sum(), *default))
+            }
             _ => None,
         })
         .expect("multi-lane constant table base must recover FlatTerm::Switch");
-    assert_eq!(total_cases, 5);
+    assert!(default.is_some());
+    assert_eq!(total_cases, 3);
 }
 
 #[test]
@@ -2466,11 +2477,15 @@ fn successor_bounded_jump_table_recovers_without_matching_guard() {
 
     let flat =
         build_with_binary_and_validate(&pcode, "succ_bounded_switch", &opts, Some(&binary), None);
-    let total_cases: usize = match &flat.blocks[0].term {
-        FlatTerm::Switch { cases, .. } => cases.iter().map(|c| c.values.len()).sum(),
+    let (total_cases, default) = match &flat.blocks[0].term {
+        FlatTerm::Switch { cases, default, .. } => (
+            cases.iter().map(|c| c.values.len()).sum::<usize>(),
+            *default,
+        ),
         other => panic!("expected FlatTerm::Switch, got {other:?}"),
     };
-    assert_eq!(total_cases, 3);
+    assert!(default.is_some());
+    assert_eq!(total_cases, 2);
 }
 
 #[test]
@@ -3397,6 +3412,7 @@ fn fold_single_use_temps_folds_pure_chains_and_respects_barriers() {
         &register_namer,
         &control,
         0,
+        false,
     );
 
     let t_a = tables.alloc_temp(8, uint_type(8));
@@ -4955,9 +4971,13 @@ fn hidden_shadow_and_live_pc_registers_lower_without_varnode_error() {
     let flat = build_and_validate(&pcode, "hidden_and_live_pc", &opts, None);
     assert_eq!(
         flat.param_ids.len(),
-        2,
-        "hidden shadow register and PC must not become formal parameters: {:?}",
+        1,
+        "hidden shadow register, PC, and unread leading slot must not become formal parameters: {:?}",
         flat.bindings
+    );
+    assert_eq!(
+        flat.bindings[flat.param_ids[0].0 as usize].origin,
+        Some(NirBindingOrigin::ParamIndex(1))
     );
     let calls_segment = format!("{:?}", flat.blocks[0]).contains("segment");
     assert!(
@@ -5697,5 +5717,739 @@ fn arch_state_write_value_userop_stays_live_while_dead_pure_userop_drops() {
     assert!(
         !flat.blocks[0].only_computes,
         "block containing ArchStateWrite must not be marked only_computes"
+    );
+}
+
+#[test]
+fn suppress_entry_register_params_omits_reg_params_and_float_promotion() {
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    let mut opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    opts.cspec_alloca_probe_targets = vec!["__chkstk_ms".to_string()];
+    let binary = LoadedBinaryBuilder::new("ep-test".to_string(), DataBuffer::Heap(vec![0xc3; 16]))
+        .format("ELF")
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .image_base(0x1000)
+        .entry_point(0x1000)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x1000,
+            virtual_size: 16,
+            file_offset: 0,
+            file_size: 16,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("entry binary must build");
+
+    assert!(storage::should_suppress_entry_register_params(
+        "_mainCRTStartup",
+        0x2000,
+        &opts,
+        Some(&binary)
+    ));
+    assert!(storage::should_suppress_entry_register_params(
+        "__dyn_tls_init",
+        0x2000,
+        &opts,
+        Some(&binary)
+    ));
+    assert!(storage::should_suppress_entry_register_params(
+        "___chkstk_ms",
+        0x2000,
+        &opts,
+        Some(&binary)
+    ));
+    assert!(storage::should_suppress_entry_register_params(
+        "entry_fn",
+        0x1000,
+        &opts,
+        Some(&binary)
+    ));
+    assert!(!storage::should_suppress_entry_register_params(
+        "ordinary_helper",
+        0x2000,
+        &opts,
+        Some(&binary)
+    ));
+
+    let edi = reg_vn(&opts, "edi", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let xmm0 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: opts.cspec_float_return_offset.unwrap_or(0x1200),
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let xmm1 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: opts.cspec_float_return_offset.unwrap_or(0x1200) + 0x40,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::Copy, Some(eax), vec![edi]),
+            op(
+                0x1002,
+                PcodeOpcode::FloatAdd,
+                Some(xmm1),
+                vec![xmm0.clone(), xmm0],
+            ),
+            op(0x1006, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_flat_prehir(&pcode, "entry_fn", 0x1000, &opts, Some(&binary), None)
+        .expect("entry function builds");
+    assert!(flat.abi.suppress_entry_register_params);
+    assert!(
+        flat.param_ids.is_empty(),
+        "entry-suppressed function must not synthesize register params: {:?}",
+        flat.param_ids
+    );
+    assert!(
+        !flat
+            .bindings
+            .iter()
+            .any(|b| matches!(b.origin, Some(NirBindingOrigin::EntryFloatRegister { .. }))),
+        "entry-suppressed function must not promote float entry registers: {:?}",
+        flat.bindings
+    );
+}
+
+#[test]
+fn unread_leading_register_param_slots_are_omitted_preserving_abi_index() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rsi = reg_vn(&opts, "rsi", 8);
+    let rdx = reg_vn(&opts, "rdx", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::IntAdd, Some(rax), vec![rsi, rdx]),
+            op(0x1004, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "skip_leading_slot", &opts, None);
+    let params: Vec<_> = flat
+        .param_ids
+        .iter()
+        .map(|bid| {
+            let b = &flat.bindings[bid.0 as usize];
+            (b.name.as_str(), b.origin)
+        })
+        .collect();
+    assert_eq!(
+        params,
+        vec![
+            ("param_2", Some(NirBindingOrigin::ParamIndex(1))),
+            ("param_3", Some(NirBindingOrigin::ParamIndex(2))),
+        ]
+    );
+}
+
+#[test]
+fn copy_of_constant_narrows_provably_zero_upper_return_half() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let edi = reg_vn(&opts, "edi", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let rax = reg_vn(&opts, "rax", 8);
+    let cond = uniq(0x10, 1);
+    let mut pcode = make_func(vec![
+        (
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::IntEqual,
+                    Some(cond.clone()),
+                    vec![edi, Varnode::constant(0, 4)],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![ram_target(0x1020, 8), cond],
+                ),
+            ],
+        ),
+        (
+            0x1010,
+            vec![
+                op(
+                    0x1010,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![Varnode::constant(11, 4)],
+                ),
+                op(0x1014, PcodeOpcode::IntZExt, Some(rax.clone()), vec![eax]),
+                op(
+                    0x1018,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![ram_target(0x1030, 8)],
+                ),
+            ],
+        ),
+        (
+            0x1020,
+            vec![
+                op(
+                    0x1020,
+                    PcodeOpcode::Copy,
+                    Some(rax),
+                    vec![Varnode::constant(22, 8)],
+                ),
+                op(
+                    0x1028,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![ram_target(0x1030, 8)],
+                ),
+            ],
+        ),
+        (0x1030, vec![op(0x1030, PcodeOpcode::Return, None, vec![])]),
+    ]);
+    pcode.blocks[0].successors = vec![2, 1];
+    pcode.blocks[1].successors = vec![3];
+    pcode.blocks[2].successors = vec![3];
+    let flat = build_and_validate(&pcode, "const_copy_zext_ret", &opts, None);
+    assert_eq!(
+        flat.return_type,
+        NirType::Int {
+            bits: 32,
+            signed: false
+        },
+        "Copy rax(8) <- const(22, 8) upper half is provably zero and must narrow return to 32-bit"
+    );
+    // Pure empty return-Phi epilogue block must be inlined into both arms and compacted.
+    assert_eq!(
+        flat.blocks.len(),
+        3,
+        "shared empty return-Phi epilogue should be compacted away: {:?}",
+        flat.blocks
+    );
+    assert!(
+        matches!(flat.blocks[1].term, FlatTerm::Return { .. })
+            && matches!(flat.blocks[2].term, FlatTerm::Return { .. }),
+        "both arms should return directly: {:?}",
+        flat.blocks
+    );
+    for (idx, block) in flat.blocks.iter().enumerate() {
+        assert_eq!(block.id.index(), idx);
+    }
+}
+
+#[test]
+fn switch_keeps_slot_numbers_selects_guard_default_and_unwraps_zext_phi() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let edi = reg_vn(&opts, "edi", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let rax = reg_vn(&opts, "rax", 8);
+    let idx = uniq(0x10, 4);
+    let cond = uniq(0x14, 1);
+    let scaled = uniq(0x20, 8);
+    let addr = uniq(0x28, 8);
+    let target = uniq(0x30, 8);
+
+    // Table with 4 slots targeting 0x1100, 0x1110, 0x1120, and 0x1130 (also the guard exit).
+    let table_va = 0x2000u64;
+    let mut table_bytes = Vec::new();
+    for dst in [0x1100u64, 0x1110, 0x1120, 0x1130] {
+        table_bytes.extend_from_slice(&dst.to_le_bytes());
+    }
+    let binary = make_rodata_binary("x86:LE:64:default", true, table_va, table_bytes);
+
+    let mut pcode = make_func(vec![
+        (
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::IntSub,
+                    Some(idx.clone()),
+                    vec![edi, Varnode::constant(43, 4)],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::IntLessEqual,
+                    Some(cond.clone()),
+                    vec![Varnode::constant(4, 4), idx.clone()],
+                ),
+                op(
+                    0x1008,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![ram_target(0x1130, 8), cond],
+                ),
+            ],
+        ),
+        (
+            0x1010,
+            vec![
+                op(0x1010, PcodeOpcode::IntZExt, Some(rax.clone()), vec![idx]),
+                op(
+                    0x1014,
+                    PcodeOpcode::IntMult,
+                    Some(scaled.clone()),
+                    vec![rax, Varnode::constant(8, 8)],
+                ),
+                op(
+                    0x1018,
+                    PcodeOpcode::IntAdd,
+                    Some(addr.clone()),
+                    vec![Varnode::constant(table_va as i64, 8), scaled],
+                ),
+                op(
+                    0x101c,
+                    PcodeOpcode::Load,
+                    Some(target.clone()),
+                    vec![Varnode::constant(RAM as i64, 8), addr],
+                ),
+                op(0x1020, PcodeOpcode::BranchInd, None, vec![target]),
+            ],
+        ),
+        (
+            0x1100,
+            vec![
+                op(
+                    0x1100,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![Varnode::constant(11, 4)],
+                ),
+                op(0x1104, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+        (
+            0x1110,
+            vec![
+                op(
+                    0x1110,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![Varnode::constant(22, 4)],
+                ),
+                op(0x1114, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+        (
+            0x1120,
+            vec![
+                op(
+                    0x1120,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![Varnode::constant(33, 4)],
+                ),
+                op(0x1124, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+        (
+            0x1130,
+            vec![
+                op(
+                    0x1130,
+                    PcodeOpcode::Copy,
+                    Some(eax),
+                    vec![Varnode::constant(99, 4)],
+                ),
+                op(0x1134, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ]);
+    pcode.blocks[0].successors = vec![5, 1];
+    pcode.blocks[1].successors = vec![2, 3, 4, 5];
+    let flat =
+        build_with_binary_and_validate(&pcode, "switch_slots_default", &opts, Some(&binary), None);
+    let FlatTerm::Switch { cases, default, .. } = &flat.blocks[1].term else {
+        panic!("expected FlatTerm::Switch, got {:?}", flat.blocks[1].term);
+    };
+    assert_eq!(
+        *default,
+        Some(BlockId(5)),
+        "guard exit block 5 inside table must become default"
+    );
+    let labels: Vec<i64> = cases
+        .iter()
+        .flat_map(|c| c.values.iter().copied())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![0, 1, 2],
+        "guarded shifted index must keep slot numbers 0..=2 (not 43..=45)"
+    );
+
+    // Case 2: Multi-piece zero-extended Phi index (`[lo(4), provably-zero hi(4)]`).
+    let phi_edi = reg_vn(&opts, "edi", 4);
+    let phi_eax = reg_vn(&opts, "eax", 4);
+    let phi_rax = reg_vn(&opts, "rax", 8);
+    let phi_cond = uniq(0x50, 1);
+    let phi_scaled = uniq(0x60, 8);
+    let phi_addr = uniq(0x68, 8);
+    let phi_target = uniq(0x70, 8);
+    let mut phi_pcode = make_func(vec![
+        (
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::IntEqual,
+                    Some(phi_cond.clone()),
+                    vec![phi_edi, Varnode::constant(0, 4)],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![ram_target(0x1020, 8), phi_cond],
+                ),
+            ],
+        ),
+        (
+            0x1010,
+            vec![
+                op(
+                    0x1010,
+                    PcodeOpcode::Copy,
+                    Some(phi_eax.clone()),
+                    vec![Varnode::constant(0, 4)],
+                ),
+                op(
+                    0x1014,
+                    PcodeOpcode::IntZExt,
+                    Some(phi_rax.clone()),
+                    vec![phi_eax.clone()],
+                ),
+                op(
+                    0x1018,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![ram_target(0x1030, 8)],
+                ),
+            ],
+        ),
+        (
+            0x1020,
+            vec![
+                op(
+                    0x1020,
+                    PcodeOpcode::Copy,
+                    Some(phi_rax.clone()),
+                    vec![Varnode::constant(1, 8)],
+                ),
+                op(
+                    0x1028,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![ram_target(0x1030, 8)],
+                ),
+            ],
+        ),
+        (
+            0x1030,
+            vec![
+                op(
+                    0x1030,
+                    PcodeOpcode::IntMult,
+                    Some(phi_scaled.clone()),
+                    vec![phi_rax, Varnode::constant(8, 8)],
+                ),
+                op(
+                    0x1034,
+                    PcodeOpcode::IntAdd,
+                    Some(phi_addr.clone()),
+                    vec![Varnode::constant(table_va as i64, 8), phi_scaled],
+                ),
+                op(
+                    0x1038,
+                    PcodeOpcode::Load,
+                    Some(phi_target.clone()),
+                    vec![Varnode::constant(RAM as i64, 8), phi_addr],
+                ),
+                op(0x103c, PcodeOpcode::BranchInd, None, vec![phi_target]),
+            ],
+        ),
+        (
+            0x1100,
+            vec![
+                op(
+                    0x1100,
+                    PcodeOpcode::Copy,
+                    Some(phi_eax.clone()),
+                    vec![Varnode::constant(10, 4)],
+                ),
+                op(0x1104, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+        (
+            0x1110,
+            vec![
+                op(
+                    0x1110,
+                    PcodeOpcode::Copy,
+                    Some(phi_eax.clone()),
+                    vec![Varnode::constant(20, 4)],
+                ),
+                op(0x1114, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+        (
+            0x1120,
+            vec![
+                op(
+                    0x1120,
+                    PcodeOpcode::Copy,
+                    Some(phi_eax.clone()),
+                    vec![Varnode::constant(30, 4)],
+                ),
+                op(0x1124, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+        (
+            0x1130,
+            vec![
+                op(
+                    0x1130,
+                    PcodeOpcode::Copy,
+                    Some(phi_eax),
+                    vec![Varnode::constant(40, 4)],
+                ),
+                op(0x1134, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ]);
+    phi_pcode.blocks[0].successors = vec![2, 1];
+    phi_pcode.blocks[1].successors = vec![3];
+    phi_pcode.blocks[2].successors = vec![3];
+    phi_pcode.blocks[3].successors = vec![4, 5, 6, 7];
+    let phi_flat = build_with_binary_and_validate(
+        &phi_pcode,
+        "switch_zext_phi_idx",
+        &opts,
+        Some(&binary),
+        None,
+    );
+    assert!(
+        phi_flat
+            .blocks
+            .iter()
+            .any(|b| matches!(b.term, FlatTerm::Switch { .. })),
+        "multi-piece zero-extended Phi index must recover FlatTerm::Switch: {:?}",
+        phi_flat.blocks
+    );
+}
+
+#[test]
+fn split_entry_suppressed_register_input_binds_enclosing_sla_register() {
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let binary = LoadedBinaryBuilder::new("ep-split".to_string(), DataBuffer::Heap(vec![0xc3; 16]))
+        .format("ELF")
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .image_base(0x1000)
+        .entry_point(0x1000)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x1000,
+            virtual_size: 16,
+            file_offset: 0,
+            file_size: 16,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("entry binary must build");
+
+    let edi = reg_vn(&opts, "edi", 4);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let eax = reg_vn(&opts, "eax", 4);
+    let rax = reg_vn(&opts, "rax", 8);
+    let zext_edi = uniq(0x10, 8);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::Copy, Some(eax), vec![edi]),
+            op(
+                0x1004,
+                PcodeOpcode::IntZExt,
+                Some(zext_edi.clone()),
+                vec![reg_vn(&opts, "eax", 4)],
+            ),
+            op(0x1008, PcodeOpcode::IntAdd, Some(rax), vec![rdi, zext_edi]),
+            op(0x100c, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_with_binary_and_validate(&pcode, "entry_split", &opts, Some(&binary), None);
+    assert!(flat.abi.suppress_entry_register_params);
+    assert!(flat.param_ids.is_empty());
+    let rdi_binding = flat
+        .bindings
+        .iter()
+        .find(|b| b.name == "rdi")
+        .expect("enclosing 8B SLA register `rdi` must be declared");
+    assert_eq!(
+        rdi_binding.register_origin,
+        Some((reg_vn(&opts, "rdi", 8).offset, 8))
+    );
+    assert!(
+        !flat.bindings.iter().any(|b| b.name.starts_with("v_")),
+        "no split anonymous `v_N` input binding may remain: {:?}",
+        flat.bindings
+    );
+    let dbg = format!("{:?}", flat.blocks[0]);
+    assert!(
+        dbg.contains("Var(\"rdi\")"),
+        "8B read of split `rdi` must read `rdi` directly: {dbg}"
+    );
+
+    // PPC64 big-endian: `hw_name_at` falls back to `"r3"` for both 4B halves of
+    // `(r3.offset, 8)`. Exact `sla_register_map` lookup must still recover one
+    // enclosing 8B `"r3"` binding without colliding into an anonymous `v_N`.
+    let be_opts = abi_options(CallingConvention::PowerPc64, "ELF", true, true);
+    let be_bin = LoadedBinaryBuilder::new("ep-ppc64".to_string(), DataBuffer::Heap(vec![0; 16]))
+        .format("ELF")
+        .arch_spec("PowerPC:BE:64:default")
+        .is_64bit(true)
+        .image_base(0x1000)
+        .entry_point(0x1000)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x1000,
+            virtual_size: 16,
+            file_offset: 0,
+            file_size: 16,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("ppc64 entry binary must build");
+    let r3 = reg_vn(&be_opts, "r3", 8);
+    let r3_lo = Varnode {
+        space_id: r3.space_id,
+        offset: r3.offset + 4,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let be_zext = uniq(0x20, 8);
+    let be_pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::IntZExt,
+                Some(be_zext.clone()),
+                vec![r3_lo],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::IntAdd,
+                Some(r3.clone()),
+                vec![r3.clone(), be_zext],
+            ),
+            op(0x1008, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let be_flat = build_with_binary_and_validate(
+        &be_pcode,
+        "entry_split_ppc64",
+        &be_opts,
+        Some(&be_bin),
+        None,
+    );
+    let r3_binding = be_flat
+        .bindings
+        .iter()
+        .find(|b| b.name == "r3")
+        .expect("enclosing 8B SLA register `r3` must be declared");
+    assert_eq!(r3_binding.register_origin, Some((r3.offset, 8)));
+    assert!(
+        !be_flat.bindings.iter().any(|b| b.name.starts_with("v_")),
+        "no split anonymous `v_N` input binding may remain on PPC64BE: {:?}",
+        be_flat.bindings
+    );
+    let be_dbg = format!("{:?}", be_flat.blocks[0]);
+    assert!(
+        be_dbg.contains("Var(\"r3\")"),
+        "8B read of split PPC64BE `r3` must read `r3` directly: {be_dbg}"
+    );
+}
+
+#[test]
+fn suppressed_entry_tail_call_keeps_pass_through_param_slot() {
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let binary = LoadedBinaryBuilder::new("ep-tail".to_string(), DataBuffer::Heap(vec![0xc3; 16]))
+        .format("ELF")
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .image_base(0x1000)
+        .entry_point(0x1000)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x1000,
+            virtual_size: 16,
+            file_offset: 0,
+            file_size: 16,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("entry binary must build");
+
+    let rsi = reg_vn(&opts, "rsi", 8);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(rsi),
+                vec![Varnode::constant(100, 8)],
+            ),
+            op(
+                0x1008,
+                PcodeOpcode::Branch,
+                None,
+                vec![ram_target(0x1020, 8)],
+            ),
+        ],
+    )]);
+    let mut ctx = PreviewTypeContext::default();
+    ctx.call_targets.insert(0x1020, "add2".to_string());
+    ctx.call_prototype_summaries.insert(
+        "add2".to_string(),
+        fission_midend_core::ir::NirCallPrototypeSummary {
+            locked_exact_arity: Some(2),
+            ..Default::default()
+        },
+    );
+    let flat =
+        build_with_binary_and_validate(&pcode, "entry_tail", &opts, Some(&binary), Some(&ctx));
+    assert!(flat.abi.suppress_entry_register_params);
+    assert_eq!(
+        flat.param_ids.len(),
+        1,
+        "pass-through tail-call slot 0 must keep param_1 even when entry params are suppressed: {:?}",
+        flat.bindings
+    );
+    assert_eq!(
+        flat.bindings[flat.param_ids[0].0 as usize].origin,
+        Some(NirBindingOrigin::ParamIndex(0))
+    );
+    let dbg = format!("{:?}", flat.blocks[0].term);
+    assert!(
+        dbg.contains("add2") && dbg.contains("param_1") && dbg.contains("100"),
+        "tail call must pass param_1 and 100: {dbg}"
     );
 }

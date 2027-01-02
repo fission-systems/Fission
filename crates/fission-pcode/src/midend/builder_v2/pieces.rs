@@ -86,7 +86,7 @@ pub(super) fn expr_type_width(expr: &PreHirExpr, tables: &V2Tables) -> Option<u3
     }
 }
 
-fn piece_shift_bytes(
+pub(super) fn piece_shift_bytes(
     base_offset: u64,
     total_bytes: u32,
     piece_offset: u64,
@@ -201,6 +201,26 @@ pub(super) fn assemble_pieces(
                 tables.binding_name(param_bid).to_string(),
                 param_off,
                 param_width,
+                read_base,
+                total_bytes,
+                is_big_endian,
+            ));
+        }
+        if space_id == tables.active_reg_space
+            && pieces.iter().all(|&(_, vid)| {
+                ssa.value(vid)
+                    .is_some_and(|v| v.definition == SsaValueDefinition::Input)
+            })
+            && let Some(&(hw_off, hw_width, hw_bid)) =
+                tables.enclosing_hw_inputs.iter().find(|&&(off, sz, _)| {
+                    u128::from(read_base) >= u128::from(off)
+                        && read_end <= u128::from(off) + u128::from(sz)
+                })
+        {
+            return Some(extract_subrange_expr(
+                tables.binding_name(hw_bid).to_string(),
+                hw_off,
+                hw_width,
                 read_base,
                 total_bytes,
                 is_big_endian,
