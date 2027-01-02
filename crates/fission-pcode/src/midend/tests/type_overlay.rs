@@ -3,11 +3,11 @@
 //! Each rejected case compares the whole printed function against what the
 //! plain type hints print.
 
-use crate::midend::builder::apply_declared_type_hints;
 use crate::midend::ir::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirPointerTypeAlias,
     NirStructFieldHint, NirStructTypeHint, NirType, NirTypeContext,
 };
+use crate::midend::type_hints::apply_declared_type_hints;
 use crate::midend::type_overlay::apply_type_hints;
 use crate::midend::{HashMap, HirBinaryOp};
 use crate::render::{printed_hir_tree, render_final_surface};

@@ -13,9 +13,8 @@ mod state;
 pub(super) use state::PreviewBuilder;
 use state::RegisterParamWidthUndo;
 
-mod callee_summaries;
+use super::callee_summaries::seed_callee_summaries_from_type_context;
 mod calls;
-pub(in crate::midend) use callee_summaries::seed_callee_summaries_from_type_context;
 mod control;
 mod debug;
 mod entry_analysis;
@@ -45,8 +44,17 @@ pub(in crate::midend) use scalar_ssa::resolve_lifted_direct_call_target;
 mod stats;
 pub(super) mod switch_table;
 mod telemetry;
-mod type_hints;
-pub(in crate::midend) use type_hints::surface_scalar_type;
+pub(super) use super::type_hints;
+#[allow(unused_imports)]
+pub(super) use super::type_hints::{
+    apply_declared_type_hints, apply_pre_hir_debug_array_hints_with_pointer_size,
+    apply_preview_type_hints_with_stack_bias_and_pointer_size,
+};
+#[cfg(test)]
+pub(super) use super::type_hints::{
+    apply_pre_hir_debug_array_hints, apply_preview_type_hints,
+    apply_preview_type_hints_with_stack_bias, collect_local_surface_hints,
+};
 
 use self::debug::{
     preview_builder_diag_enabled, preview_debug_enabled, preview_debug_regdump_enabled,
@@ -85,95 +93,6 @@ fn retemp_name(ty: &NirType, current: &str) -> Option<String> {
     Some(format!("{want}{suffix}"))
 }
 
-pub(super) fn apply_preview_type_hints(
-    func: &mut HirFunction,
-    context: &PreviewTypeContext,
-    register_origins: &HashMap<String, (u64, u32)>,
-) -> PreviewHintStats {
-    apply_preview_type_hints_with_stack_bias_and_pointer_size(
-        func,
-        context,
-        register_origins,
-        None,
-        8,
-    )
-}
-
-#[cfg(test)]
-pub(super) fn apply_preview_type_hints_with_stack_bias(
-    func: &mut HirFunction,
-    context: &PreviewTypeContext,
-    register_origins: &HashMap<String, (u64, u32)>,
-    debug_cfa_stack_offset_bias: Option<i64>,
-) -> PreviewHintStats {
-    apply_preview_type_hints_with_stack_bias_and_pointer_size(
-        func,
-        context,
-        register_origins,
-        debug_cfa_stack_offset_bias,
-        8,
-    )
-}
-
-pub(super) fn apply_preview_type_hints_with_stack_bias_and_pointer_size(
-    func: &mut HirFunction,
-    context: &PreviewTypeContext,
-    register_origins: &HashMap<String, (u64, u32)>,
-    debug_cfa_stack_offset_bias: Option<i64>,
-    pointer_size: u32,
-) -> PreviewHintStats {
-    type_hints::apply_preview_type_hints(
-        func,
-        context,
-        register_origins,
-        debug_cfa_stack_offset_bias,
-        pointer_size,
-        type_hints::HintReach::Typedefs,
-    )
-}
-
-/// [`apply_preview_type_hints_with_stack_bias_and_pointer_size`] using only
-/// what a surface name itself spells.
-pub(super) fn apply_declared_type_hints(
-    func: &mut HirFunction,
-    context: &PreviewTypeContext,
-    register_origins: &HashMap<String, (u64, u32)>,
-    debug_cfa_stack_offset_bias: Option<i64>,
-    pointer_size: u32,
-) -> PreviewHintStats {
-    type_hints::apply_preview_type_hints(
-        func,
-        context,
-        register_origins,
-        debug_cfa_stack_offset_bias,
-        pointer_size,
-        type_hints::HintReach::Declared,
-    )
-}
-
-#[cfg(test)]
-pub(super) fn apply_pre_hir_debug_array_hints(
-    func: &mut PreHirFunction,
-    context: &PreviewTypeContext,
-    debug_cfa_stack_offset_bias: Option<i64>,
-) -> usize {
-    apply_pre_hir_debug_array_hints_with_pointer_size(func, context, debug_cfa_stack_offset_bias, 8)
-}
-
-pub(super) fn apply_pre_hir_debug_array_hints_with_pointer_size(
-    func: &mut PreHirFunction,
-    context: &PreviewTypeContext,
-    debug_cfa_stack_offset_bias: Option<i64>,
-    pointer_size: u32,
-) -> usize {
-    type_hints::apply_pre_hir_debug_array_hints(
-        func,
-        context,
-        debug_cfa_stack_offset_bias,
-        pointer_size,
-    )
-}
-
 /// Use the address-resolved symbol identity for a function definition when
 /// the same program context uses that identity at call sites. The original
 /// loader name remains in builder state for name-based analysis; this only
@@ -188,24 +107,6 @@ fn resolved_hir_function_name(
         .map(|target| target.symbol.as_str())
         .unwrap_or(name);
     sanitize_c_identifier(raw_name)
-}
-
-#[cfg(test)]
-pub(super) fn collect_local_surface_hints(
-    body: &[HirStmt],
-    pointer_hints: &HashMap<String, PreviewCallParamRule>,
-    func: &HirFunction,
-    local_hints: &mut HashMap<String, String>,
-) {
-    let alias_collector = type_hints::StackAliasCollector::new(func, 8);
-    type_hints::collect_local_surface_hints(
-        body,
-        pointer_hints,
-        func,
-        &alias_collector,
-        8,
-        local_hints,
-    );
 }
 
 // TEMP DIAGNOSTIC: memory-buffered trace of temp-name allocation, gated by

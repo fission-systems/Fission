@@ -1,5 +1,8 @@
 //! Shared pure helpers for residual structuring free functions.
 
+use crate::guarded_tail::{
+    guarded_tail_call_target_is_known_pure_helper, suffix_expr_contains_call,
+};
 use crate::regions::EmitReadyDecision;
 use fission_midend_core::SWITCH_FALLTHROUGH_SENTINEL;
 use fission_midend_core::ir::DispatcherProofUnit;
@@ -256,6 +259,18 @@ fn normalize_affine_case_expr(expr: &PreHirExpr, value: i64) -> Option<(PreHirEx
     }
 }
 
+/// Whether evaluating `expr` only computes a value: it calls nothing, or
+/// calls one of the flag helpers on operands that call nothing.
+pub(crate) fn only_computes(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Call { target, args, .. } => {
+            guarded_tail_call_target_is_known_pure_helper(target)
+                && !args.iter().any(suffix_expr_contains_call)
+        }
+        other => !suffix_expr_contains_call(other),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,5 +304,36 @@ mod tests {
             cases.iter().map(|case| case.values[0]).collect::<Vec<_>>(),
             vec![5, 7]
         );
+    }
+
+    #[test]
+    fn only_computes_allows_pure_flag_helpers_and_rejects_calls() {
+        use fission_midend_core::ir::NirType;
+        let pure_helper = PreHirExpr::Call {
+            origin: None,
+            target: "__carry".to_string(),
+            args: vec![
+                PreHirExpr::Var("a".into()),
+                PreHirExpr::Const(1, NirType::Unknown),
+            ],
+            ty: NirType::Bool,
+        };
+        assert!(only_computes(&pure_helper));
+
+        let unknown_call = PreHirExpr::Call {
+            origin: None,
+            target: "side_effect".to_string(),
+            args: vec![],
+            ty: NirType::Unknown,
+        };
+        assert!(!only_computes(&unknown_call));
+
+        let nested_call = PreHirExpr::Call {
+            origin: None,
+            target: "__carry".to_string(),
+            args: vec![unknown_call],
+            ty: NirType::Bool,
+        };
+        assert!(!only_computes(&nested_call));
     }
 }

@@ -7,7 +7,7 @@
 //! [`compare_printed_accesses`] finds every read and write unchanged. A name it
 //! faults is withdrawn for every binding that shares it.
 
-use super::builder::{
+use super::type_hints::{
     apply_declared_type_hints, apply_preview_type_hints_with_stack_bias_and_pointer_size,
 };
 use super::{

@@ -7,7 +7,7 @@ use fission_midend_core::util::var_rename::{
 };
 use tracing::trace_span;
 
-pub(super) struct StackAliasCollector {
+pub(in crate::midend) struct StackAliasCollector {
     alias_boundaries: Vec<(AbstractStackSlot, u64)>,
 }
 
@@ -32,7 +32,7 @@ struct DebugArrayRegion {
 /// separate stack view in raw PreHIR; once the normalizer has treated it as a
 /// short-lived scalar temporary, the relation to the array is no longer
 /// recoverable from the final HIR alone.
-pub(super) fn apply_pre_hir_debug_array_hints(
+pub(in crate::midend) fn apply_pre_hir_debug_array_hints_with_pointer_size(
     func: &mut PreHirFunction,
     context: &PreviewTypeContext,
     debug_cfa_stack_offset_bias: Option<i64>,
@@ -318,7 +318,7 @@ fn rewrite_pre_hir_array_base_scalar_stores(
 }
 
 impl StackAliasCollector {
-    pub(super) fn new(func: &HirFunction, pointer_size: u32) -> Self {
+    pub(in crate::midend) fn new(func: &HirFunction, pointer_size: u32) -> Self {
         let mut boundaries = Vec::new();
         for local in &func.locals {
             if let Some(slot) = AbstractStackSlot::from_binding_origin(local.origin) {
@@ -341,7 +341,100 @@ impl StackAliasCollector {
     }
 }
 
-pub(super) fn apply_preview_type_hints(
+pub(in crate::midend) fn apply_preview_type_hints(
+    func: &mut HirFunction,
+    context: &PreviewTypeContext,
+    register_origins: &HashMap<String, (u64, u32)>,
+) -> PreviewHintStats {
+    apply_preview_type_hints_with_stack_bias_and_pointer_size(
+        func,
+        context,
+        register_origins,
+        None,
+        8,
+    )
+}
+
+#[cfg(test)]
+pub(in crate::midend) fn apply_preview_type_hints_with_stack_bias(
+    func: &mut HirFunction,
+    context: &PreviewTypeContext,
+    register_origins: &HashMap<String, (u64, u32)>,
+    debug_cfa_stack_offset_bias: Option<i64>,
+) -> PreviewHintStats {
+    apply_preview_type_hints_with_stack_bias_and_pointer_size(
+        func,
+        context,
+        register_origins,
+        debug_cfa_stack_offset_bias,
+        8,
+    )
+}
+
+pub(in crate::midend) fn apply_preview_type_hints_with_stack_bias_and_pointer_size(
+    func: &mut HirFunction,
+    context: &PreviewTypeContext,
+    register_origins: &HashMap<String, (u64, u32)>,
+    debug_cfa_stack_offset_bias: Option<i64>,
+    pointer_size: u32,
+) -> PreviewHintStats {
+    apply_preview_type_hints_with_reach(
+        func,
+        context,
+        register_origins,
+        debug_cfa_stack_offset_bias,
+        pointer_size,
+        HintReach::Typedefs,
+    )
+}
+
+/// [`apply_preview_type_hints_with_stack_bias_and_pointer_size`] using only
+/// what a surface name itself spells.
+pub(in crate::midend) fn apply_declared_type_hints(
+    func: &mut HirFunction,
+    context: &PreviewTypeContext,
+    register_origins: &HashMap<String, (u64, u32)>,
+    debug_cfa_stack_offset_bias: Option<i64>,
+    pointer_size: u32,
+) -> PreviewHintStats {
+    apply_preview_type_hints_with_reach(
+        func,
+        context,
+        register_origins,
+        debug_cfa_stack_offset_bias,
+        pointer_size,
+        HintReach::Declared,
+    )
+}
+
+#[cfg(test)]
+pub(in crate::midend) fn apply_pre_hir_debug_array_hints(
+    func: &mut PreHirFunction,
+    context: &PreviewTypeContext,
+    debug_cfa_stack_offset_bias: Option<i64>,
+) -> usize {
+    apply_pre_hir_debug_array_hints_with_pointer_size(func, context, debug_cfa_stack_offset_bias, 8)
+}
+
+#[cfg(test)]
+pub(in crate::midend) fn collect_local_surface_hints(
+    body: &[HirStmt],
+    pointer_hints: &HashMap<String, PreviewCallParamRule>,
+    func: &HirFunction,
+    local_hints: &mut HashMap<String, String>,
+) {
+    let alias_collector = StackAliasCollector::new(func, 8);
+    collect_local_surface_hints_with_aliases(
+        body,
+        pointer_hints,
+        func,
+        &alias_collector,
+        8,
+        local_hints,
+    );
+}
+
+pub(in crate::midend) fn apply_preview_type_hints_with_reach(
     func: &mut HirFunction,
     context: &PreviewTypeContext,
     register_origins: &HashMap<String, (u64, u32)>,
@@ -395,7 +488,7 @@ pub(super) fn apply_preview_type_hints(
     }
 
     let mut local_hints: HashMap<String, String> = HashMap::default();
-    collect_local_surface_hints(
+    collect_local_surface_hints_with_aliases(
         &func.body,
         &pointer_hints,
         func,
@@ -3035,7 +3128,7 @@ fn resolve_struct_pointer_name<'a>(
 /// whose fields we'd be naming belongs to `**binding`, not `*binding`, so
 /// applying the struct's field layout at this binding's own offset set
 /// would be a semantic mismatch.
-pub(super) fn struct_base_name_for_single_pointer(type_name: &str) -> Option<&str> {
+pub(in crate::midend) fn struct_base_name_for_single_pointer(type_name: &str) -> Option<&str> {
     let mut name = type_name.trim();
     loop {
         if let Some(rest) = name.strip_prefix("const ") {
@@ -3073,7 +3166,7 @@ pub(super) fn struct_base_name_for_single_pointer(type_name: &str) -> Option<&st
     if inner.is_empty() { None } else { Some(inner) }
 }
 
-pub(super) fn surface_integer_return_type(type_name: &str) -> Option<NirType> {
+pub(in crate::midend) fn surface_integer_return_type(type_name: &str) -> Option<NirType> {
     let normalized = type_name
         .trim()
         .trim_start_matches("const ")
@@ -3099,7 +3192,7 @@ pub(super) fn surface_integer_return_type(type_name: &str) -> Option<NirType> {
 /// Byte size of the C or C++ type `name`, through the typedefs and layouts of
 /// `context`: 0 for `void`, `None` for a name neither they nor the language
 /// explain. `long` is as wide as a pointer, as on every ABI but Windows'.
-pub(super) fn surface_type_byte_size(
+pub(in crate::midend) fn surface_type_byte_size(
     name: &str,
     pointer_size: u32,
     context: &PreviewTypeContext,
@@ -3240,7 +3333,7 @@ fn declared_float_bits(hints: &PreviewFunctionHints, index: usize) -> Option<u32
 /// The declared parameter that arrives in integer slot `slot`. Where the ABI
 /// counts float registers separately, the declaration's floating-point
 /// parameters take no integer slot.
-pub(super) fn declared_param_in_integer_slot(
+pub(in crate::midend) fn declared_param_in_integer_slot(
     hints: &PreviewFunctionHints,
     float_shares_int_slots: bool,
     slot: usize,
@@ -3532,7 +3625,7 @@ fn collect_call_hints_from_expr(
     }
 }
 
-pub(super) fn collect_local_surface_hints(
+pub(in crate::midend) fn collect_local_surface_hints_with_aliases(
     body: &[HirStmt],
     pointer_hints: &HashMap<String, PreviewCallParamRule>,
     func: &HirFunction,
@@ -3576,7 +3669,7 @@ pub(super) fn collect_local_surface_hints(
             | HirStmt::While { body: stmts, .. }
             | HirStmt::DoWhile { body: stmts, .. }
             | HirStmt::For { body: stmts, .. } => {
-                collect_local_surface_hints(
+                collect_local_surface_hints_with_aliases(
                     stmts,
                     pointer_hints,
                     func,
@@ -3587,7 +3680,7 @@ pub(super) fn collect_local_surface_hints(
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    collect_local_surface_hints(
+                    collect_local_surface_hints_with_aliases(
                         &case.body,
                         pointer_hints,
                         func,
@@ -3596,7 +3689,7 @@ pub(super) fn collect_local_surface_hints(
                         local_hints,
                     );
                 }
-                collect_local_surface_hints(
+                collect_local_surface_hints_with_aliases(
                     default,
                     pointer_hints,
                     func,
@@ -3610,7 +3703,7 @@ pub(super) fn collect_local_surface_hints(
                 else_body,
                 ..
             } => {
-                collect_local_surface_hints(
+                collect_local_surface_hints_with_aliases(
                     then_body,
                     pointer_hints,
                     func,
@@ -3618,7 +3711,7 @@ pub(super) fn collect_local_surface_hints(
                     pointer_size,
                     local_hints,
                 );
-                collect_local_surface_hints(
+                collect_local_surface_hints_with_aliases(
                     else_body,
                     pointer_hints,
                     func,
@@ -3709,7 +3802,10 @@ fn binding_byte_size(ty: &NirType, pointer_size: u32) -> Option<u32> {
 /// * `Bool` only where the storage is one byte. Ghidra's `BOOL_*` ops are
 ///   defined on any width, but a wider operand is a flag word and printing it
 ///   `bool` loses that.
-pub(super) fn refine_with_operand_metatype(ty: &NirType, meta: InputMetatype) -> Option<NirType> {
+pub(in crate::midend) fn refine_with_operand_metatype(
+    ty: &NirType,
+    meta: InputMetatype,
+) -> Option<NirType> {
     match (ty, meta) {
         (NirType::Int { bits, signed }, InputMetatype::Signed) if !*signed => Some(NirType::Int {
             bits: *bits,
