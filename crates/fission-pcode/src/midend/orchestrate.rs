@@ -562,7 +562,7 @@ fn run_builder_v2_and_fcs_stage(
             &fission_midend_structuring::fcs::flat_adapter::FlatFcsConfig::default(),
         );
     let structuring_duration_ms = struct_start.elapsed().as_millis() as usize;
-    let hir = match outcome {
+    let mut hir = match outcome {
         fission_midend_structuring::fcs::flat_adapter::FlatFcsOutcome::Emitted {
             function, ..
         } => function,
@@ -585,6 +585,11 @@ fn run_builder_v2_and_fcs_stage(
             ));
         }
     };
+    if let Some(context) = type_context {
+        hir.callee_summaries = std::sync::Arc::new(
+            super::builder::seed_callee_summaries_from_type_context(context),
+        );
+    }
     let lsda_landing_pad_labels = flat
         .landing_pads
         .iter()
@@ -1835,5 +1840,124 @@ mod stage_metrics_tests {
         assert!(output.hir_function.is_some());
         assert!(output.printed_hir.is_some());
         assert!(output.code.contains("42"), "{}", output.code);
+    }
+
+    #[test]
+    fn v2_and_fcs_stage_seeds_callee_summaries_from_type_context() {
+        use fission_core::CallingConvention;
+        use fission_cspec::apply::apply_cspec_for_options;
+        use fission_cspec::register_model::{
+            apply_register_model_for_options, register_model_for_abi,
+        };
+        use fission_midend_core::ir::{
+            NirCallPointerPointee, NirCallPrototypeSummary, ValidationMode,
+        };
+        use fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID;
+        use fission_pcode_ir::{PcodeBasicBlock, PcodeOp, PcodeOpcode, Varnode};
+
+        let mut options = MlilPreviewOptions {
+            calling_convention: CallingConvention::SystemVAmd64,
+            is_64bit: true,
+            pointer_size: 8,
+            format: "ELF".to_string(),
+            ..MlilPreviewOptions::default()
+        };
+        assert!(apply_register_model_for_options(&mut options));
+        let model = register_model_for_abi(CallingConvention::SystemVAmd64).unwrap();
+        assert!(apply_cspec_for_options(
+            &mut options,
+            &model.to_sla_register_map()
+        ));
+        let reg = |name: &str, size: u32| -> Varnode {
+            let (&(offset, _), _) = options
+                .sla_register_map
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|((_, sz), cand)| *sz == size && cand.eq_ignore_ascii_case(name))
+                .unwrap();
+            Varnode {
+                space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+                offset,
+                size,
+                is_constant: false,
+                constant_val: 0,
+            }
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![
+                    PcodeOp {
+                        address: 0x1000,
+                        seq_num: 0,
+                        opcode: PcodeOpcode::Copy,
+                        output: Some(reg("eax", 4)),
+                        inputs: vec![reg("edi", 4)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        address: 0x1004,
+                        seq_num: 1,
+                        opcode: PcodeOpcode::Return,
+                        output: None,
+                        inputs: Vec::new(),
+                        asm_mnemonic: None,
+                    },
+                ],
+            }],
+        };
+        let mut ctx = PreviewTypeContext::default();
+        ctx.call_prototype_summaries.insert(
+            "leaf".to_string(),
+            NirCallPrototypeSummary {
+                min_arity: 1,
+                max_arity: 1,
+                locked_exact_arity: Some(1),
+                proven_min_arity: None,
+                variadic_fixed_arity: None,
+                returns_void: false,
+                param_pointer_pointees: vec![Some(NirCallPointerPointee::Int {
+                    bits: 32,
+                    signed: false,
+                })],
+                param_surface_type_names: vec![None],
+                param_exceeds_stack_slot: Vec::new(),
+                param_register_offsets: Vec::new(),
+            },
+        );
+        let debug = RenderDebugFlags {
+            diag: false,
+            preview_debug: false,
+        };
+        let debug_log = |_stage: &str| {};
+        let built = run_builder_v2_and_fcs_stage(
+            &pcode,
+            "mid",
+            0x1000,
+            &options,
+            None,
+            Some(&ctx),
+            ValidationMode::StageBoundary,
+            debug,
+            &debug_log,
+        )
+        .expect("v2 + fcs stage");
+        let leaf = built
+            .hir
+            .callee_summaries
+            .get("leaf")
+            .expect("callee_summaries must be seeded from type_context in V2");
+        assert_eq!(
+            leaf.prototype.param_lattices,
+            vec![fission_midend_core::ir::NirType::Ptr(Box::new(
+                fission_midend_core::ir::NirType::Int {
+                    bits: 32,
+                    signed: false,
+                }
+            ))]
+        );
     }
 }

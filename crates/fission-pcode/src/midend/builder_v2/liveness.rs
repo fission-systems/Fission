@@ -936,7 +936,13 @@ fn value_is_float_def_chain(
                 if is_float_producing_op(op.opcode) {
                     return true;
                 }
-                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
+                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
+                    || (op.opcode == PcodeOpcode::SubPiece
+                        && op
+                            .inputs
+                            .get(1)
+                            .is_some_and(|v| v.is_constant && super::pieces::const_u64(v) == 0))
+                {
                     let use_site = SsaUseSite {
                         block: def_site.block,
                         op: def_site.op,

@@ -121,6 +121,11 @@ fn can_carry_float_value(pcode: &PcodeFunction, ssa: &NirScalarSsa, val_id: SsaV
                             | PcodeOpcode::CallOther
                             | PcodeOpcode::ValueUserOp
                     )
+                    || (op.opcode == PcodeOpcode::SubPiece
+                        && op
+                            .inputs
+                            .get(1)
+                            .is_some_and(|v| v.is_constant && super::pieces::const_u64(v) == 0))
             }),
     }
 }
@@ -392,7 +397,13 @@ fn infer_float_values(
                 else {
                     continue;
                 };
-                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
+                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
+                    || (op.opcode == PcodeOpcode::SubPiece
+                        && op
+                            .inputs
+                            .get(1)
+                            .is_some_and(|v| v.is_constant && super::pieces::const_u64(v) == 0))
+                {
                     let use_site = SsaUseSite {
                         block: def_site.block,
                         op: def_site.op,
@@ -1466,6 +1477,111 @@ impl V2Tables {
             })
         });
         for ((r_off, r_sz), lower) in enclosing_candidates {
+            let r_end = r_off.saturating_add(u64::from(r_sz));
+            let contained_inputs: Vec<_> = ssa
+                .values
+                .iter()
+                .filter(|v| {
+                    liveness.live_values.contains(&v.id)
+                        && v.definition == SsaValueDefinition::Input
+                        && v.storage.space_id == active_reg_space
+                        && !control.is_hard_control_storage(v.storage)
+                        && v.storage.offset >= r_off
+                        && v.storage.offset.saturating_add(u64::from(v.storage.size)) <= r_end
+                })
+                .collect();
+            if contained_inputs.len() == 1 {
+                let only = contained_inputs[0];
+                let at_low_lane = if options.is_big_endian {
+                    only.storage
+                        .offset
+                        .saturating_add(u64::from(only.storage.size))
+                        == r_end
+                } else {
+                    only.storage.offset == r_off
+                };
+                if at_low_lane
+                    && float_values.contains(&only.id)
+                    && !matches!(float_type(only.storage.size), NirType::Unknown)
+                {
+                    let entry_float_meta = if !suppress_entry_register_params
+                        && let Some(abi) = float_abi.as_ref()
+                        && let Some(positions) = abi.independent_float_bank_positions(&lower)
+                        && !is_only_self_cancelling_entry_use(pcode, ssa, liveness, only.id)
+                    {
+                        let as_bits = input_value_used_as_int_bits(
+                            pcode,
+                            ssa,
+                            liveness,
+                            &float_values,
+                            abi,
+                            register_namer,
+                            only.id,
+                        );
+                        Some((positions.start, as_bits))
+                    } else {
+                        None
+                    };
+                    let (name, ty, origin) = if let Some((position, as_bits)) = entry_float_meta {
+                        let base = if as_bits {
+                            format!("in_{lower}_bits")
+                        } else {
+                            format!("in_{lower}")
+                        };
+                        let unique = if used_names.insert(base.clone()) {
+                            base
+                        } else {
+                            let mut suffix = 1u32;
+                            loop {
+                                let cand = format!("{base}_{suffix}");
+                                if used_names.insert(cand.clone()) {
+                                    break cand;
+                                }
+                                suffix += 1;
+                            }
+                        };
+                        let ty = if as_bits {
+                            uint_type(only.storage.size)
+                        } else {
+                            float_type(only.storage.size)
+                        };
+                        (
+                            unique,
+                            ty,
+                            Some(NirBindingOrigin::EntryFloatRegister {
+                                position,
+                                bits: only.storage.size * 8,
+                            }),
+                        )
+                    } else {
+                        if !used_names.insert(lower.clone()) {
+                            continue;
+                        }
+                        (
+                            lower,
+                            float_type(only.storage.size),
+                            Some(NirBindingOrigin::Temp),
+                        )
+                    };
+                    let storage = tables.intern_storage(FlatStorage::Register {
+                        space_id: active_reg_space,
+                        offset: only.storage.offset,
+                        size: only.storage.size,
+                    });
+                    let bid = tables.alloc_binding(
+                        name,
+                        ty,
+                        storage,
+                        origin,
+                        Some((only.storage.offset, only.storage.size)),
+                        Vec::new(),
+                    );
+                    tables
+                        .enclosing_hw_inputs
+                        .push((only.storage.offset, only.storage.size, bid));
+                    continue;
+                }
+            }
             if !used_names.insert(lower.clone()) {
                 continue;
             }

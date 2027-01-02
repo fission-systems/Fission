@@ -195,9 +195,11 @@ fn a_pa_risc_nullifying_branch_does_not_fall_through() {
         0xe840_c002, // 1: bv,n r0(rp)
     ];
     let code = decompile_pa_risc("hppa-slot", &slot);
-    for part in ["a1 == 0", "return 2;", "return 1;"] {
-        assert!(code.contains(part), "{part}: {code}");
-    }
+    assert!(
+        code.contains("if (a1 != 0) { return 2; } else { return 1; }")
+            || code.contains("if (a1 == 0) { return 1; } else { return 2; }"),
+        "{code}"
+    );
 }
 
 /// A nullified write that is the last instruction of its block keeps its condition.

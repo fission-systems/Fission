@@ -46,24 +46,29 @@ pub(super) enum TailCallArg {
     EntryParamSlot(usize),
 }
 
-fn expr_contains_call(expr: &PreHirExpr) -> bool {
+fn expr_contains_call(expr: &PreHirExpr, options: &MlilPreviewOptions) -> bool {
     match expr {
         PreHirExpr::Call { target, args, .. } => {
-            !is_pure_call_target(target, None) || args.iter().any(expr_contains_call)
+            !is_pure_call_target(target, Some(options))
+                || args.iter().any(|arg| expr_contains_call(arg, options))
         }
-        PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } => expr_contains_call(expr),
-        PreHirExpr::Binary { lhs, rhs, .. } => expr_contains_call(lhs) || expr_contains_call(rhs),
+        PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } => {
+            expr_contains_call(expr, options)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_contains_call(lhs, options) || expr_contains_call(rhs, options)
+        }
         PreHirExpr::Select {
             cond,
             then_expr,
             else_expr,
             ..
         } => {
-            expr_contains_call(cond)
-                || expr_contains_call(then_expr)
-                || expr_contains_call(else_expr)
+            expr_contains_call(cond, options)
+                || expr_contains_call(then_expr, options)
+                || expr_contains_call(else_expr, options)
         }
-        PreHirExpr::Load { ptr, .. } => expr_contains_call(ptr),
+        PreHirExpr::Load { ptr, .. } => expr_contains_call(ptr, options),
         _ => false,
     }
 }
@@ -1059,16 +1064,42 @@ impl<'a> OpLowerer<'a> {
             PcodeOpcode::SubPiece => {
                 let in_vn = &op.inputs[0];
                 let drop_bytes = const_u64(&op.inputs[1]);
-                let in_ty = uint_type(in_vn.size);
-                let arg = cast_expr(self.read_varnode(site, 0, in_vn)?, in_ty.clone());
-                let shifted = shift_byte_expr(arg, drop_bytes * 8, in_ty, false);
-                self.write_op_output(
-                    site,
-                    op,
-                    cast_expr(shifted, uint_type(output.size)),
-                    origin,
-                    stmts,
-                );
+                let raw_in = self.read_varnode(site, 0, in_vn)?;
+                let out_is_float =
+                    !matches!(float_type(output.size), NirType::Unknown)
+                        && self.ssa.operation_outputs.get(&site).is_some_and(|p| {
+                            p.len() == 1 && self.tables.value_is_float(p[0].value)
+                        });
+                let in_is_same_float = self
+                    .ssa
+                    .operation_inputs
+                    .get(&SsaUseSite {
+                        block: site.block,
+                        op: site.op,
+                        input: 0,
+                    })
+                    .is_some_and(|p| {
+                        p.len() == 1
+                            && self.tables.value_is_float(p[0].value)
+                            && self
+                                .ssa
+                                .value(p[0].value)
+                                .is_some_and(|v| v.storage.size == output.size)
+                    });
+                if drop_bytes == 0 && out_is_float && in_is_same_float {
+                    self.write_op_output(site, op, raw_in, origin, stmts);
+                } else {
+                    let in_ty = uint_type(in_vn.size);
+                    let arg = cast_expr(raw_in, in_ty.clone());
+                    let shifted = shift_byte_expr(arg, drop_bytes * 8, in_ty, false);
+                    self.write_op_output(
+                        site,
+                        op,
+                        cast_expr(shifted, uint_type(output.size)),
+                        origin,
+                        stmts,
+                    );
+                }
             }
             PcodeOpcode::Piece => {
                 let out_ty = uint_type(output.size);
@@ -1600,7 +1631,7 @@ impl<'a> OpLowerer<'a> {
         let ptr_idx = if op.inputs.len() >= 2 { 1 } else { 0 };
         let ptr_expr = self.read_varnode(site, ptr_idx, &op.inputs[ptr_idx])?;
         let load_expr = PreHirExpr::Load {
-            ptr: Box::new(cast_expr(ptr_expr, NirType::Ptr(Box::new(ty.clone())))),
+            ptr: Box::new(ptr_expr),
             ty,
         };
         self.write_op_output(site, op, load_expr, origin, stmts);
@@ -1726,7 +1757,7 @@ impl<'a> OpLowerer<'a> {
         let ptr_expr = self.read_varnode(site, ptr_idx, &op.inputs[ptr_idx])?;
         stmts.push(PreHirStmt::Assign {
             lhs: PreHirLValue::Deref {
-                ptr: Box::new(cast_expr(ptr_expr, NirType::Ptr(Box::new(ty.clone())))),
+                ptr: Box::new(ptr_expr),
                 ty,
             },
             rhs: val_expr,
@@ -1936,7 +1967,7 @@ impl<'a> OpLowerer<'a> {
                     op.opcode,
                     PcodeOpcode::FloatEqual | PcodeOpcode::FloatNotEqual
                 ) && lhs == rhs
-                    && !expr_contains_call(&lhs)
+                    && !expr_contains_call(&lhs, self.options)
                 {
                     let is_nan = PreHirExpr::Call {
                         origin: None,

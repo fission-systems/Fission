@@ -449,11 +449,11 @@ pub fn build_flat_prehir(
     MlilPreviewError::work_budget_checkpoint()?;
     prune_unused_piece_extracts(&mut tables, &mut blocks);
     MlilPreviewError::work_budget_checkpoint()?;
-    fold::fold_single_use_temps(&mut tables, &mut blocks);
+    fold::fold_single_use_temps(&mut tables, &mut blocks, options);
     MlilPreviewError::work_budget_checkpoint()?;
     if thread_redundant_branch_jumps(&mut blocks, &landing_pads) {
         compact_reachable_blocks(&mut blocks, &mut landing_pads);
-        fold::fold_single_use_temps(&mut tables, &mut blocks);
+        fold::fold_single_use_temps(&mut tables, &mut blocks, options);
         MlilPreviewError::work_budget_checkpoint()?;
     }
 

@@ -85,7 +85,7 @@ fn ordered_by_address(
     refs
 }
 
-pub(super) fn seed_callee_summaries_from_type_context(
+pub(in crate::midend) fn seed_callee_summaries_from_type_context(
     context: &PreviewTypeContext,
 ) -> IndexMap<String, CallSummary> {
     let call_targets = if context.call_prototype_summaries.is_empty() {

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use fission_midend_core::ir::{BindingId, NirBindingOrigin, NirType};
+use fission_midend_core::ir::{BindingId, MlilPreviewOptions, NirBindingOrigin, NirType};
 use fission_midend_prehir::{
     FlatBlock, FlatStorage, FlatTerm, PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt,
     PreHirUnaryOp,
@@ -45,10 +45,11 @@ fn expr_node_count(expr: &PreHirExpr) -> usize {
     }
 }
 
-fn expr_has_call(expr: &PreHirExpr) -> bool {
+fn expr_has_call(expr: &PreHirExpr, options: &MlilPreviewOptions) -> bool {
     match expr {
         PreHirExpr::Call { target, args, .. } => {
-            !super::semantics::is_pure_call_target(target, None) || args.iter().any(expr_has_call)
+            !super::semantics::is_pure_call_target(target, Some(options))
+                || args.iter().any(|arg| expr_has_call(arg, options))
         }
         PreHirExpr::Var(_)
         | PreHirExpr::Const(..)
@@ -59,47 +60,55 @@ fn expr_has_call(expr: &PreHirExpr) -> bool {
         | PreHirExpr::Load { ptr: expr, .. }
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::FieldAccess { base: expr, .. }
-        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_has_call(expr),
+        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_has_call(expr, options),
         PreHirExpr::Binary { lhs, rhs, .. }
         | PreHirExpr::Index {
             base: lhs,
             index: rhs,
             ..
-        } => expr_has_call(lhs) || expr_has_call(rhs),
+        } => expr_has_call(lhs, options) || expr_has_call(rhs, options),
         PreHirExpr::Select {
             cond,
             then_expr,
             else_expr,
             ..
-        } => expr_has_call(cond) || expr_has_call(then_expr) || expr_has_call(else_expr),
+        } => {
+            expr_has_call(cond, options)
+                || expr_has_call(then_expr, options)
+                || expr_has_call(else_expr, options)
+        }
     }
 }
 
-fn lvalue_has_call(lhs: &PreHirLValue) -> bool {
+fn lvalue_has_call(lhs: &PreHirLValue, options: &MlilPreviewOptions) -> bool {
     match lhs {
         PreHirLValue::Var(_) => false,
-        PreHirLValue::Deref { ptr, .. } => expr_has_call(ptr),
-        PreHirLValue::Index { base, index, .. } => expr_has_call(base) || expr_has_call(index),
-        PreHirLValue::FieldAccess { base, .. } => expr_has_call(base),
+        PreHirLValue::Deref { ptr, .. } => expr_has_call(ptr, options),
+        PreHirLValue::Index { base, index, .. } => {
+            expr_has_call(base, options) || expr_has_call(index, options)
+        }
+        PreHirLValue::FieldAccess { base, .. } => expr_has_call(base, options),
     }
 }
 
-fn stmt_has_call(stmt: &PreHirStmt) -> bool {
+fn stmt_has_call(stmt: &PreHirStmt, options: &MlilPreviewOptions) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs, .. } => lvalue_has_call(lhs) || expr_has_call(rhs),
-        PreHirStmt::Expr(e, _) => expr_has_call(e),
-        PreHirStmt::VaStart { va_list, .. } => expr_has_call(va_list),
-        PreHirStmt::Return(e, _) => e.as_ref().is_some_and(expr_has_call),
-        PreHirStmt::Block(body) => body.iter().any(stmt_has_call),
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            lvalue_has_call(lhs, options) || expr_has_call(rhs, options)
+        }
+        PreHirStmt::Expr(e, _) => expr_has_call(e, options),
+        PreHirStmt::VaStart { va_list, .. } => expr_has_call(va_list, options),
+        PreHirStmt::Return(e, _) => e.as_ref().is_some_and(|e| expr_has_call(e, options)),
+        PreHirStmt::Block(body) => body.iter().any(|s| stmt_has_call(s, options)),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
             ..
         } => {
-            expr_has_call(cond)
-                || then_body.iter().any(stmt_has_call)
-                || else_body.iter().any(stmt_has_call)
+            expr_has_call(cond, options)
+                || then_body.iter().any(|s| stmt_has_call(s, options))
+                || else_body.iter().any(|s| stmt_has_call(s, options))
         }
         PreHirStmt::Switch {
             expr,
@@ -107,12 +116,14 @@ fn stmt_has_call(stmt: &PreHirStmt) -> bool {
             default,
             ..
         } => {
-            expr_has_call(expr)
-                || cases.iter().any(|c| c.body.iter().any(stmt_has_call))
-                || default.iter().any(stmt_has_call)
+            expr_has_call(expr, options)
+                || cases
+                    .iter()
+                    .any(|c| c.body.iter().any(|s| stmt_has_call(s, options)))
+                || default.iter().any(|s| stmt_has_call(s, options))
         }
         PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
-            expr_has_call(cond) || body.iter().any(stmt_has_call)
+            expr_has_call(cond, options) || body.iter().any(|s| stmt_has_call(s, options))
         }
         PreHirStmt::For {
             init,
@@ -121,10 +132,10 @@ fn stmt_has_call(stmt: &PreHirStmt) -> bool {
             body,
             ..
         } => {
-            init.as_deref().is_some_and(stmt_has_call)
-                || cond.as_ref().is_some_and(expr_has_call)
-                || update.as_deref().is_some_and(stmt_has_call)
-                || body.iter().any(stmt_has_call)
+            init.as_deref().is_some_and(|s| stmt_has_call(s, options))
+                || cond.as_ref().is_some_and(|e| expr_has_call(e, options))
+                || update.as_deref().is_some_and(|s| stmt_has_call(s, options))
+                || body.iter().any(|s| stmt_has_call(s, options))
         }
         PreHirStmt::Label(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
             false
@@ -132,18 +143,23 @@ fn stmt_has_call(stmt: &PreHirStmt) -> bool {
     }
 }
 
-fn term_has_call(term: &FlatTerm) -> bool {
+fn term_has_call(term: &FlatTerm, options: &MlilPreviewOptions) -> bool {
     match term {
         FlatTerm::Jump { .. } => false,
-        FlatTerm::Branch { cond, .. } => expr_has_call(cond),
+        FlatTerm::Branch { cond, .. } => expr_has_call(cond, options),
         FlatTerm::Switch {
             selector,
             fallback_stmt,
             ..
-        } => expr_has_call(selector) || fallback_stmt.as_ref().is_some_and(stmt_has_call),
-        FlatTerm::Return { value, .. } => value.as_ref().is_some_and(expr_has_call),
-        FlatTerm::Leave { stmt } => stmt_has_call(stmt),
-        FlatTerm::Trap { stmt } => stmt.as_ref().is_some_and(stmt_has_call),
+        } => {
+            expr_has_call(selector, options)
+                || fallback_stmt
+                    .as_ref()
+                    .is_some_and(|s| stmt_has_call(s, options))
+        }
+        FlatTerm::Return { value, .. } => value.as_ref().is_some_and(|e| expr_has_call(e, options)),
+        FlatTerm::Leave { stmt } => stmt_has_call(stmt, options),
+        FlatTerm::Trap { stmt } => stmt.as_ref().is_some_and(|s| stmt_has_call(s, options)),
     }
 }
 
@@ -276,30 +292,34 @@ fn collect_expr_deps(expr: &PreHirExpr, out: &mut Vec<String>) {
     }
 }
 
-fn stmt_has_memory_or_call_effect(stmt: &PreHirStmt, exposed_or_stack: &HashSet<String>) -> bool {
+fn stmt_has_memory_or_call_effect(
+    stmt: &PreHirStmt,
+    exposed_or_stack: &HashSet<String>,
+    options: &MlilPreviewOptions,
+) -> bool {
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
             !matches!(lhs, PreHirLValue::Var(name) if !exposed_or_stack.contains(name))
-                || lvalue_has_call(lhs)
-                || expr_has_call(rhs)
+                || lvalue_has_call(lhs, options)
+                || expr_has_call(rhs, options)
         }
-        PreHirStmt::Expr(e, _) => expr_has_call(e),
+        PreHirStmt::Expr(e, _) => expr_has_call(e, options),
         PreHirStmt::VaStart { .. } => true,
-        PreHirStmt::Return(e, _) => e.as_ref().is_some_and(expr_has_call),
+        PreHirStmt::Return(e, _) => e.as_ref().is_some_and(|e| expr_has_call(e, options)),
         PreHirStmt::Block(body) => body
             .iter()
-            .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack)),
+            .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack, options)),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
             ..
         } => {
-            expr_has_call(cond)
+            expr_has_call(cond, options)
                 || then_body
                     .iter()
                     .chain(else_body.iter())
-                    .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack))
+                    .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack, options))
         }
         PreHirStmt::Switch {
             expr,
@@ -307,18 +327,18 @@ fn stmt_has_memory_or_call_effect(stmt: &PreHirStmt, exposed_or_stack: &HashSet<
             default,
             ..
         } => {
-            expr_has_call(expr)
+            expr_has_call(expr, options)
                 || cases
                     .iter()
                     .flat_map(|c| c.body.iter())
                     .chain(default.iter())
-                    .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack))
+                    .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack, options))
         }
         PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
-            expr_has_call(cond)
+            expr_has_call(cond, options)
                 || body
                     .iter()
-                    .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack))
+                    .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack, options))
         }
         PreHirStmt::For {
             init,
@@ -328,14 +348,14 @@ fn stmt_has_memory_or_call_effect(stmt: &PreHirStmt, exposed_or_stack: &HashSet<
             ..
         } => {
             init.as_deref()
-                .is_some_and(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack))
-                || cond.as_ref().is_some_and(expr_has_call)
+                .is_some_and(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack, options))
+                || cond.as_ref().is_some_and(|e| expr_has_call(e, options))
                 || update
                     .as_deref()
-                    .is_some_and(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack))
+                    .is_some_and(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack, options))
                 || body
                     .iter()
-                    .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack))
+                    .any(|s| stmt_has_memory_or_call_effect(s, exposed_or_stack, options))
         }
         PreHirStmt::Label(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
             false
@@ -1349,7 +1369,11 @@ fn term_uses_only_zero_or_sign_compare(term: &FlatTerm, target: &str) -> bool {
 /// 2-use same-block `Sub` temps feeding only zero/sign comparisons), preserving
 /// narrow-width casts and blocking unsafe folds, then prune dead temporary
 /// bindings and compact `BindingId`s densely.
-pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlock]) {
+pub(super) fn fold_single_use_temps(
+    tables: &mut V2Tables,
+    blocks: &mut [FlatBlock],
+    options: &MlilPreviewOptions,
+) {
     let (succs, dom) = compute_dominators(blocks);
     let mut counts = GlobalCounts::new();
     for (block_idx, block) in blocks.iter().enumerate() {
@@ -1392,7 +1416,11 @@ pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlo
         mem_barrier_prefix.push(0usize);
         let mut var_write_positions: HashMap<String, Vec<usize>> = HashMap::new();
         for (stmt_idx, stmt) in block.stmts.iter().enumerate() {
-            let eff = usize::from(stmt_has_memory_or_call_effect(stmt, &exposed_or_stack));
+            let eff = usize::from(stmt_has_memory_or_call_effect(
+                stmt,
+                &exposed_or_stack,
+                options,
+            ));
             mem_barrier_prefix.push(mem_barrier_prefix[stmt_idx] + eff);
             if let PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
@@ -1421,7 +1449,10 @@ pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlo
 
             let uses = counts.use_count.get(&name).copied().unwrap_or(0);
             if uses == 0 {
-                if !expr_has_call(rhs) && !expr_reads_memory(rhs) && !expr_has_div_or_mod(rhs) {
+                if !expr_has_call(rhs, options)
+                    && !expr_reads_memory(rhs)
+                    && !expr_has_div_or_mod(rhs)
+                {
                     tombstone[i] = true;
                 }
                 continue;
@@ -1433,7 +1464,7 @@ pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlo
                         op: PreHirBinaryOp::Sub,
                         ..
                     }
-                ) && !expr_has_call(rhs)
+                ) && !expr_has_call(rhs, options)
                     && !expr_reads_memory(rhs)
                     && !expr_has_div_or_mod(rhs)
                     && !expr_mentions_var(rhs, &name)
@@ -1529,7 +1560,7 @@ pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlo
             if target_idx <= i {
                 continue;
             }
-            if expr_has_call(rhs)
+            if expr_has_call(rhs, options)
                 || expr_mentions_var(rhs, &name)
                 || expr_node_count(rhs) > MAX_FOLDED_EXPR_NODES
             {
@@ -1583,11 +1614,11 @@ pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlo
 
             let can_sub = match target_stmt {
                 Some(j) => {
-                    !(may_trap && stmt_has_call(&block.stmts[j]))
+                    !(may_trap && stmt_has_call(&block.stmts[j], options))
                         && can_substitute_in_stmt(&block.stmts[j], &name, may_trap, false)
                 }
                 None => {
-                    !(may_trap && term_has_call(&block.term))
+                    !(may_trap && term_has_call(&block.term, options))
                         && can_substitute_in_term(&block.term, &name, may_trap)
                 }
             };
@@ -1659,7 +1690,7 @@ pub(super) fn fold_single_use_temps(tables: &mut V2Tables, blocks: &mut [FlatBlo
                 continue;
             };
             if use_block == block_idx
-                || expr_has_call(rhs)
+                || expr_has_call(rhs, options)
                 || expr_reads_memory(rhs)
                 || expr_has_div_or_mod(rhs)
                 || expr_mentions_var(rhs, name)

@@ -3634,7 +3634,7 @@ fn fold_single_use_temps_folds_pure_chains_and_respects_barriers() {
         is_synthetic_edge_block: false,
     }];
 
-    fold::fold_single_use_temps(&mut tables, &mut blocks);
+    fold::fold_single_use_temps(&mut tables, &mut blocks, &MlilPreviewOptions::default());
 
     let names: BTreeSet<&str> = tables.bindings.iter().map(|b| b.name.as_str()).collect();
     // (a) Pure chain folded and bindings pruned.
@@ -6637,7 +6637,7 @@ fn fold_handles_two_use_sub_with_casted_zero_and_guarded_cross_block_bool() {
         },
     ];
 
-    fold::fold_single_use_temps(&mut tables, &mut blocks);
+    fold::fold_single_use_temps(&mut tables, &mut blocks, &MlilPreviewOptions::default());
 
     let b0_dbg = format!("{:?}", blocks[0].stmts);
     let b0_term = format!("{:?}", blocks[0].term);
@@ -7201,4 +7201,288 @@ fn cfg_split_evaluates_indirect_ownership_on_unpruned_cfg_and_positional_switch_
         split_disjoint.indirect_dispatch_owns_successors[0],
         "disjoint indirect branch targets must own their successors"
     );
+}
+
+#[test]
+fn nan_boxed_float_entry_and_return_preserve_float_type_without_int_cast() {
+    let mut opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    // Synthetic 64-bit float register with no 4-byte SLA alias (mirrors NaN-boxing ISAs).
+    let fa0_off = 0x2000u64;
+    opts.sla_register_map
+        .get_or_insert_with(Default::default)
+        .retain(|&(off, _), _| off != fa0_off);
+    opts.sla_register_map
+        .as_mut()
+        .unwrap()
+        .insert((fa0_off, 8), "fa0".to_string());
+    opts.cspec_float_return_offset = Some(fa0_off);
+    opts.cspec_float_param_offsets = Some(vec![fa0_off]);
+    opts.cspec_float_shares_int_slots = false;
+
+    let fa0_lo = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: fa0_off,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let fa0_hi = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: fa0_off + 4,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cval = |v: u64, size: u32| Varnode {
+        space_id: 0,
+        offset: v,
+        size,
+        is_constant: true,
+        constant_val: v as i64,
+    };
+    let tmp4 = uniq(0x100, 4);
+    let tmp4_sub = uniq(0x104, 4);
+
+    // Positive: 4B float read from 8B-only `fa0`, SubPiece(0) stays float, NaN-box 0xffffffff trimmed.
+    let nan_boxed = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::FloatAdd,
+                Some(tmp4.clone()),
+                vec![fa0_lo.clone(), fa0_lo.clone()],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::SubPiece,
+                Some(tmp4_sub.clone()),
+                vec![tmp4.clone(), cval(0, 4)],
+            ),
+            op(
+                0x1008,
+                PcodeOpcode::Copy,
+                Some(fa0_lo.clone()),
+                vec![tmp4_sub],
+            ),
+            op(
+                0x100c,
+                PcodeOpcode::Copy,
+                Some(fa0_hi.clone()),
+                vec![cval(0xffff_ffff, 4)],
+            ),
+            op(0x1010, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&nan_boxed, "nan_boxed_fadd", &opts, None);
+    let float_names: BTreeSet<&str> = flat
+        .bindings
+        .iter()
+        .filter(|b| matches!(b.ty, NirType::Float { .. }))
+        .map(|b| b.name.as_str())
+        .collect();
+    let has_int_cast_to_float = flat.blocks.iter().flat_map(|b| b.stmts.iter()).any(|s| {
+        matches!(
+            s,
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs_name),
+                rhs: PreHirExpr::Cast { ty: NirType::Int { .. }, .. },
+                ..
+            } if float_names.contains(lhs_name.as_str())
+        )
+    });
+    assert!(
+        !has_int_cast_to_float,
+        "float entry binding must not receive an integer cast init: {:?}",
+        flat.blocks
+    );
+    assert_eq!(
+        flat.return_type,
+        NirType::Float { bits: 32 },
+        "NaN-boxed 0xffffffff upper half must trim to f32 return: {:?} {:?}",
+        flat.return_type,
+        flat.blocks[0].term
+    );
+    let ret_dbg = format!("{:?}", flat.blocks[0].term);
+    assert!(
+        !ret_dbg.contains("4294967295") && !ret_dbg.contains("Shl"),
+        "trimmed NaN-boxed float return must not reassemble upper bits: {ret_dbg}"
+    );
+    let subpiece_cast_dbg = format!("{:?}", flat.blocks[0].stmts);
+    assert!(
+        !subpiece_cast_dbg.contains("Cast { ty: Int"),
+        "SubPiece(0) on matching-width float must preserve float without int cast: {subpiece_cast_dbg}"
+    );
+
+    // Negative control: non-all-ones upper half (0x3ff00000) must NOT be trimmed.
+    let real_wide = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::FloatAdd,
+                Some(tmp4.clone()),
+                vec![fa0_lo.clone(), fa0_lo.clone()],
+            ),
+            op(0x1004, PcodeOpcode::Copy, Some(fa0_lo), vec![tmp4]),
+            op(
+                0x1008,
+                PcodeOpcode::Copy,
+                Some(fa0_hi),
+                vec![cval(0x3ff0_0000, 4)],
+            ),
+            op(0x100c, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat_wide = build_and_validate(&real_wide, "wide_float_bits", &opts, None);
+    assert_ne!(
+        flat_wide.return_type,
+        NirType::Float { bits: 32 },
+        "non-all-ones upper 32 bits must never be trimmed as NaN-boxing: {:?}",
+        flat_wide.blocks[0].term
+    );
+}
+
+#[test]
+fn pure_value_userop_folds_while_ordered_userop_does_not() {
+    let cval = |v: u64, size: u32| Varnode {
+        space_id: 0,
+        offset: v,
+        size,
+        is_constant: true,
+        constant_val: v as i64,
+    };
+    let make_case = |class: crate::UseropClass, name: &str| {
+        let mut opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+        opts.userops.insert(7, name.to_string());
+        opts.userop_classes.insert(7, class);
+        let rdi = reg_vn(&opts, "RDI", 8);
+        let rsi = reg_vn(&opts, "RSI", 8);
+        let tmp = uniq(0x200, 8);
+        let pcode = make_func(vec![(
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::ValueUserOp,
+                    Some(tmp.clone()),
+                    vec![cval(7, 4), rsi],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cval(RAM, 8), rdi, tmp],
+                ),
+                op(0x1008, PcodeOpcode::Return, None, vec![]),
+            ],
+        )]);
+        build_and_validate(&pcode, "userop_fold", &opts, None)
+    };
+
+    let pure_flat = make_case(crate::UseropClass::Value, "SYNTH_pure_vec");
+    assert_eq!(
+        pure_flat.blocks[0].stmts.len(),
+        1,
+        "pure UseropClass::Value call must fold into single-use store: {:?}",
+        pure_flat.blocks[0].stmts
+    );
+    assert!(
+        matches!(
+            &pure_flat.blocks[0].stmts[0],
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Deref { .. },
+                rhs,
+                ..
+            } if matches!(
+                match rhs {
+                    PreHirExpr::Cast { expr, .. } => expr.as_ref(),
+                    other => other,
+                },
+                PreHirExpr::Call { target, .. } if target == "SYNTH_pure_vec"
+            )
+        ),
+        "folded store rhs must be the pure userop call: {:?}",
+        pure_flat.blocks[0].stmts[0]
+    );
+
+    // Negative control: UseropClass::Ordered must remain a separate barrier statement.
+    let ordered_flat = make_case(crate::UseropClass::Ordered, "SYNTH_ordered_vec");
+    assert_eq!(
+        ordered_flat.blocks[0].stmts.len(),
+        2,
+        "UseropClass::Ordered call must not fold across statements: {:?}",
+        ordered_flat.blocks[0].stmts
+    );
+}
+
+#[test]
+fn load_and_store_do_not_wrap_pointer_in_redundant_ptr_cast() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "RDI", 8);
+    let rsi = reg_vn(&opts, "RSI", 8);
+    let tmp = uniq(0x300, 4);
+    let cval = |v: u64, size: u32| Varnode {
+        space_id: 0,
+        offset: v,
+        size,
+        is_constant: true,
+        constant_val: v as i64,
+    };
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::Load,
+                Some(tmp.clone()),
+                vec![cval(RAM, 8), rsi],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::Store,
+                None,
+                vec![cval(RAM, 8), rdi, tmp],
+            ),
+            op(0x1008, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "no_ptr_cast", &opts, None);
+    assert_eq!(flat.blocks[0].stmts.len(), 1, "{:?}", flat.blocks[0].stmts);
+    match &flat.blocks[0].stmts[0] {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Deref { ptr: store_ptr, .. },
+            rhs,
+            ..
+        } => {
+            let load = match rhs {
+                PreHirExpr::Cast { expr, .. } => expr.as_ref(),
+                other => other,
+            };
+            let PreHirExpr::Load { ptr: load_ptr, .. } = load else {
+                panic!("expected Deref = Load (optionally cast), got {rhs:?}");
+            };
+            assert!(
+                !matches!(
+                    store_ptr.as_ref(),
+                    PreHirExpr::Cast {
+                        ty: NirType::Ptr(_),
+                        ..
+                    }
+                ),
+                "Deref ptr must not carry a redundant pointer cast: {store_ptr:?}"
+            );
+            assert!(
+                !matches!(
+                    load_ptr.as_ref(),
+                    PreHirExpr::Cast {
+                        ty: NirType::Ptr(_),
+                        ..
+                    }
+                ),
+                "Load ptr must not carry a redundant pointer cast: {load_ptr:?}"
+            );
+        }
+        other => panic!("expected Deref = Load, got {other:?}"),
+    }
 }

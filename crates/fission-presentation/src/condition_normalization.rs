@@ -141,7 +141,65 @@ pub(super) fn canonicalize_conditions_in_expr(
     changed
 }
 
+fn simplify_presentation_bool_select(
+    cond: &HirExpr,
+    then_expr: &HirExpr,
+    else_expr: &HirExpr,
+    globals: &HashSet<String>,
+) -> Option<HirExpr> {
+    if !matches!(expr_result_type(cond), NirType::Bool)
+        || !expr_is_presentation_pure(cond)
+        || expr_reads_global(cond, globals)
+    {
+        return None;
+    }
+    let is_zero = |e: &HirExpr| matches!(e, HirExpr::Const(0, NirType::Bool | NirType::Int { .. }));
+    let is_nonzero = |e: &HirExpr| {
+        matches!(
+            e,
+            HirExpr::Const(v, NirType::Bool | NirType::Int { .. }) if *v != 0
+        )
+    };
+    if is_zero(then_expr) && is_nonzero(else_expr) {
+        Some(HirExpr::Unary {
+            op: HirUnaryOp::Not,
+            expr: Box::new(cond.clone()),
+            ty: NirType::Bool,
+        })
+    } else if is_nonzero(then_expr) && is_zero(else_expr) {
+        Some(cond.clone())
+    } else {
+        None
+    }
+}
+
 fn rewrite_presentation_condition_form(expr: &mut HirExpr, globals: &HashSet<String>) -> bool {
+    if let HirExpr::Cast {
+        ty: NirType::Bool,
+        expr: inner,
+    } = expr
+        && let HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } = inner.as_ref()
+        && let Some(next) = simplify_presentation_bool_select(cond, then_expr, else_expr, globals)
+    {
+        *expr = next;
+        return true;
+    }
+    if let HirExpr::Select {
+        cond,
+        then_expr,
+        else_expr,
+        ty: NirType::Bool,
+    } = expr
+        && let Some(next) = simplify_presentation_bool_select(cond, then_expr, else_expr, globals)
+    {
+        *expr = next;
+        return true;
+    }
     // `!(x == 0)` → `x != 0`, `!(x != 0)` → `x == 0`.
     // `!!e` only when the outer result is Bool (value `!!x` ≠ `x` for int x∉{0,1}).
     if let HirExpr::Unary {
@@ -151,6 +209,22 @@ fn rewrite_presentation_condition_form(expr: &mut HirExpr, globals: &HashSet<Str
     } = expr
     {
         if matches!(outer_ty, NirType::Bool) {
+            if let HirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } = inner.as_ref()
+                && let Some(next) =
+                    simplify_presentation_bool_select(cond, then_expr, else_expr, globals)
+            {
+                *expr = HirExpr::Unary {
+                    op: HirUnaryOp::Not,
+                    expr: Box::new(next),
+                    ty: NirType::Bool,
+                };
+                return true;
+            }
             if let HirExpr::Unary {
                 op: HirUnaryOp::Not,
                 expr: inner2,
@@ -1003,5 +1077,84 @@ mod tests {
             &HashSet::new()
         ));
         assert_eq!(stmts.len(), 2);
+    }
+
+    #[test]
+    fn simplifies_presentation_bool_select_and_preserves_int_select() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let ne_zero = HirExpr::Binary {
+            op: HirBinaryOp::Ne,
+            lhs: Box::new(HirExpr::Var("a1".into())),
+            rhs: Box::new(HirExpr::Const(0, u32_ty.clone())),
+            ty: NirType::Bool,
+        };
+        let int_select = HirExpr::Select {
+            cond: Box::new(ne_zero.clone()),
+            then_expr: Box::new(HirExpr::Const(0, u32_ty.clone())),
+            else_expr: Box::new(HirExpr::Const(1, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        let mut cond_expr = HirExpr::Unary {
+            op: HirUnaryOp::Not,
+            expr: Box::new(HirExpr::Cast {
+                ty: NirType::Bool,
+                expr: Box::new(int_select.clone()),
+            }),
+            ty: NirType::Bool,
+        };
+        let globals = HashSet::new();
+        assert!(canonicalize_conditions_in_expr(&mut cond_expr, &globals));
+        assert_eq!(cond_expr, ne_zero);
+
+        // Full presentation firewall check.
+        let mut func = HirFunction {
+            name: "f".into(),
+            params: Vec::new(),
+            locals: Vec::new(),
+            return_type: u32_ty.clone(),
+            surface_return_type_name: None,
+            body: vec![HirStmt::If {
+                cond: HirExpr::Unary {
+                    op: HirUnaryOp::Not,
+                    expr: Box::new(HirExpr::Cast {
+                        ty: NirType::Bool,
+                        expr: Box::new(int_select.clone()),
+                    }),
+                    ty: NirType::Bool,
+                },
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(2, u32_ty.clone())),
+                    Default::default(),
+                )],
+                else_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(1, u32_ty.clone())),
+                    Default::default(),
+                )],
+                origin: Default::default(),
+            }],
+            callee_summaries: Default::default(),
+            ..Default::default()
+        };
+        let report = apply_hir_presentation_with_globals_reported(&mut func, &globals);
+        assert!(!report.rolled_back, "{report:?}");
+        assert!(
+            matches!(
+                &func.body[0],
+                HirStmt::If { cond, .. } if cond == &ne_zero
+            ) || matches!(
+                &func.body[0],
+                HirStmt::Return(Some(HirExpr::Select { cond, .. }), _) if cond.as_ref() == &ne_zero
+            ),
+            "unexpected body: {:?}",
+            func.body
+        );
+
+        // Negative control: integer-typed Select without Bool cast or Not stays intact.
+        let mut untouched = int_select.clone();
+        assert!(!canonicalize_conditions_in_expr(&mut untouched, &globals));
+        assert_eq!(untouched, int_select);
     }
 }
