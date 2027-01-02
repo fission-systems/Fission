@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "fission-wasm-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+fission-wasm = { path = ".." }
+libfuzzer-sys = "0.4"
+serde_json = "1"
+
+[[bin]]
+name = "fuzz_wasm_request"
+path = "fuzz_targets/fuzz_wasm_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_wasm_binary"
+path = "fuzz_targets/fuzz_wasm_binary.rs"
+test = false
+doc = false
+bench = false

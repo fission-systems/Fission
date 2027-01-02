@@ -1,8 +1,12 @@
 name: Fuzz
 
-# Fuzzing is not a gate: a run finds what it finds in its time budget, so it
-# runs on a schedule and reports into an issue instead of turning a push red.
+# Nightly campaigns are discovery-only and report-only. Pull requests changing
+# fission-wasm also run fixed-seed, bounded smokes against its two new targets.
 on:
+  pull_request:
+    paths:
+      - .github/workflows/fuzz.yml
+      - crates/fission-wasm/**
   schedule:
     # Run nightly at 02:00 UTC
     - cron: "0 2 * * *"
@@ -26,6 +30,7 @@ concurrency:
 
 jobs:
   fuzz:
+    if: github.event_name != 'pull_request'
     name: Fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -64,6 +69,14 @@ jobs:
             timeout: 60
             # a string: the number 0 is falsy in `||` and would fall back
             len_control: '0'
+          # The module's request ABI and its untrusted binary load path. The
+          # binary target is seeded from the shared synthetic ELF fixture.
+          - target: fuzz_wasm_request
+            crate_dir: crates/fission-wasm
+            timeout: 10
+          - target: fuzz_wasm_binary
+            crate_dir: crates/fission-wasm
+            timeout: 10
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -93,8 +106,7 @@ jobs:
             cargo install cargo-fuzz --locked
           fi
 
-      # Real inputs reach the deep parser paths a random start never does.
-      # The seed helper this step used to look for was never checked in.
+      # Real inputs and reviewed API seeds reach parser paths random bytes miss.
       - name: Seed corpus from checked-in fixtures
         env:
           CRATE_DIR: ${{ matrix.crate_dir }}
@@ -113,6 +125,14 @@ jobs:
                 -exec cp {} "$corpus"/ \;
             fi
           done
+          seed_dir="${CRATE_DIR}/fuzz/seeds/${TARGET}"
+          if [ -d "$seed_dir" ]; then
+            find "$seed_dir" -type f -size -2M -exec cp {} "$corpus"/ \;
+          fi
+          if [ "$TARGET" = fuzz_wasm_binary ]; then
+            cp crates/fission-dir/fixtures/ground_truth_fixture.elf \
+              "$corpus/ground_truth_fixture.elf"
+          fi
           echo "seeds: $(find "$corpus" -type f | wc -l)"
 
       # Each run starts from what earlier runs found. The corpus used to be
@@ -132,11 +152,28 @@ jobs:
       # spec and format constants, so a restored one can hide the output of
       # the current compiler from the fuzzer.
       - name: Cache compiled SLEIGH specs
-        if: matrix.target == 'fuzz_sleigh_decode' || matrix.target == 'fuzz_decompile_raw'
+        if: matrix.target == 'fuzz_sleigh_decode' || matrix.target == 'fuzz_decompile_raw' || matrix.target == 'fuzz_wasm_binary'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .sleigh-cache/sla
           key: fuzz-sla-${{ matrix.target }}-${{ hashFiles('crates/fission-sleigh/specs/**', 'crates/fission-slacomp/src/**') }}
+
+      # A valid ELF load compiles its SLEIGH language on first use. Warm that
+      # one-time cache outside libFuzzer's per-input timeout so the campaign
+      # measures binary parsing rather than SLEIGH cold start.
+      - name: Warm SLEIGH cache for WASM binary loader
+        if: matrix.target == 'fuzz_wasm_binary'
+        working-directory: crates/fission-wasm
+        env:
+          FISSION_RESOURCE_ROOT: ${{ github.workspace }}/utils
+          FISSION_SLEIGH_CACHE_DIR: ${{ github.workspace }}/.sleigh-cache
+        run: |
+          cargo fuzz run fuzz_wasm_binary -- \
+            -runs=1 \
+            -max_len=65536 \
+            -timeout=120 \
+            -seed=1 \
+            -print_final_stats=1
 
       - name: Run fuzzer — ${{ matrix.target }}
         working-directory: ${{ matrix.crate_dir }}
@@ -171,10 +208,95 @@ jobs:
           path: ${{ matrix.crate_dir }}/fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
 
+  build-wasm-fuzz:
+    if: github.event_name == 'pull_request'
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - fuzz_wasm_request
+          - fuzz_wasm_binary
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          lfs: false
+          submodules: recursive
+
+      - name: Setup Utils
+        uses: ./.github/actions/setup-utils
+      - name: Install Rust (nightly)
+        uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
+        with:
+          toolchain: nightly
+          components: llvm-tools-preview
+      - name: Cache cargo-fuzz
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ runner.os }}-v1
+      - name: Install cargo-fuzz
+        run: |
+          if ! command -v cargo-fuzz &> /dev/null; then
+            cargo install cargo-fuzz --locked
+          fi
+      - name: Build fuzz target
+        working-directory: crates/fission-wasm
+        run: cargo fuzz build ${{ matrix.target }}
+
+      - name: Seed fuzz smoke corpus
+        working-directory: crates/fission-wasm
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          corpus="fuzz/corpus/${TARGET}"
+          mkdir -p "$corpus"
+          if [ "$TARGET" = fuzz_wasm_request ]; then
+            cp "fuzz/seeds/${TARGET}/"* "$corpus"/
+          elif [ "$TARGET" = fuzz_wasm_binary ]; then
+            cp ../fission-dir/fixtures/ground_truth_fixture.elf \
+              "$corpus/ground_truth_fixture.elf"
+          else
+            echo "unexpected target: $TARGET" >&2
+            exit 1
+          fi
+
+      - name: Warm SLEIGH cache for WASM binary loader
+        if: matrix.target == 'fuzz_wasm_binary'
+        working-directory: crates/fission-wasm
+        env:
+          FISSION_RESOURCE_ROOT: ${{ github.workspace }}/utils
+          FISSION_SLEIGH_CACHE_DIR: ${{ github.workspace }}/.sleigh-cache
+        run: |
+          cargo fuzz run fuzz_wasm_binary -- \
+            -runs=1 \
+            -max_len=65536 \
+            -timeout=120 \
+            -seed=1 \
+            -print_final_stats=1
+
+      - name: Run bounded fuzz smoke
+        working-directory: crates/fission-wasm
+        env:
+          TARGET: ${{ matrix.target }}
+          FISSION_RESOURCE_ROOT: ${{ github.workspace }}/utils
+          FISSION_SLEIGH_CACHE_DIR: ${{ github.workspace }}/.sleigh-cache
+        run: |
+          cargo fuzz run "$TARGET" -- \
+            -runs=1000 \
+            -max_total_time=30 \
+            -max_len=65536 \
+            -timeout=10 \
+            -seed=1 \
+            -print_final_stats=1
+
   # Report-only: each crash input as a Sentry event (reusable-sentry-defects.yml).
   sentry-defects:
     needs: fuzz
-    if: always() && github.repository == 'fission-systems/Fission'
+    if: always() && github.event_name != 'pull_request' && github.repository == 'fission-systems/Fission'
     uses: ./.github/workflows/reusable-sentry-defects.yml
     with:
       pattern: fuzz-crashes-*
@@ -183,7 +305,7 @@ jobs:
 
   report:
     needs: fuzz
-    if: always()
+    if: always() && github.event_name != 'pull_request'
     permissions:
       issues: write
     uses: ./.github/workflows/reusable-report-red.yml

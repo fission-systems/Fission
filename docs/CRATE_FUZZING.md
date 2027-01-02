@@ -78,7 +78,7 @@ in the nightly matrix yet.
 | fission-slacomp | Bounded SLEIGH grammar fragments, no external includes | Planned |
 | fission-static | Synthetic functions: graph and range invariants | Planned |
 | fission-sym | Small bounded symbolic states: path constraints and budget classification | Planned |
-| fission-wasm | In-memory API requests: typed errors and serialization | Planned |
+| fission-wasm | Native C ABI request bytes and bounded binary loads, seeded with reviewed JSON and ELF inputs | PR build and fixed-seed smoke; scheduled |
 | fission-sleigh/specs | Resource-only member: assess deterministic spec manifest/lookup contract; no empty harness | Planned |
 | xtask | Pure command/config parsing without dispatching commands or changing files | Planned |
 
@@ -93,6 +93,9 @@ in the nightly matrix yet.
 4. Add a separate deterministic manifest/target inventory check so a new
    crate cannot accidentally disappear from the coverage ledger.
 
-The existing scheduled workflow runs the original seven targets. This
-initial rollout does not enable additional runner jobs or claim coverage
-for planned members.
+The scheduled workflow now runs nine targets: the original seven plus the
+WASM request and binary boundaries. Pull requests that change `fission-wasm`
+also build both new fuzz targets and run a fixed-seed smoke capped at 1,000
+inputs or 30 seconds per target. Before the binary-input campaign, one valid
+ELF seed warms the SLEIGH cache with a 120-second one-input limit; this keeps
+the per-input campaign timeout focused on binary loading after cold setup.
