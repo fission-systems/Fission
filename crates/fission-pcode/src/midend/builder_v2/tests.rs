@@ -3377,7 +3377,8 @@ fn fold_single_use_temps_folds_pure_chains_and_respects_barriers() {
             op(0x1004, PcodeOpcode::Return, None, vec![]),
         ],
     )]);
-    let split = cfg_split::split_and_normalize_cfg(&pcode, None);
+    let opts = MlilPreviewOptions::default();
+    let split = cfg_split::split_and_normalize_cfg(&pcode, &opts, None, None);
     let (ssa, _) = fission_midend_ssa::scalar_ssa::build_scalar_ssa_with_config(
         &split.pcode,
         &split.successors,
@@ -3682,4 +3683,648 @@ fn fold_single_use_temps_folds_pure_chains_and_respects_barriers() {
     );
     // Also confirm references stay valid for the out_mut/out_load/out_sc stmts.
     let _ = (n_out_mut, n_out_load, n_out_sc);
+}
+
+#[test]
+fn work_budget_metering_charges_nir_build_and_fails_closed() {
+    use fission_core::work_budget::{
+        BudgetExhausted, StageWorkLimits, WorkMeter, WorkStage, with_work_scope,
+    };
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::Copy, Some(rax), vec![rdi]),
+            op(0x1004, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+
+    let unlimited = WorkMeter::new(StageWorkLimits::UNLIMITED);
+    let flat = with_work_scope(unlimited.clone(), || {
+        build_flat_prehir(&pcode, "metered", 0x1000, &opts, None, None)
+    })
+    .expect("unlimited build must succeed");
+    validate_flat_prehir(&flat).expect("valid flat prehir");
+    let need = unlimited.usage().nir_build;
+    assert!(need > 0, "builder_v2 must charge WorkStage::NirBuild");
+
+    let tight = WorkMeter::new(StageWorkLimits {
+        nir_build: need - 1,
+        ..StageWorkLimits::UNLIMITED
+    });
+    let err = with_work_scope(tight.clone(), || {
+        build_flat_prehir(&pcode, "metered", 0x1000, &opts, None, None)
+    });
+    let expected = BudgetExhausted {
+        stage: WorkStage::NirBuild,
+        limit: need - 1,
+    };
+    assert_eq!(
+        err.unwrap_err(),
+        MlilPreviewError::BudgetExhausted(expected)
+    );
+    assert_eq!(tight.exhausted(), Some(expected));
+}
+
+#[test]
+fn primary_return_register_fallback_recovers_return_without_cspec_override() {
+    let mut opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    opts.cspec_return_offset = None;
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::Copy, Some(rax), vec![rdi]),
+            op(0x1004, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "ret_fallback", &opts, None);
+    assert!(
+        matches!(
+            flat.blocks.last().map(|b| &b.term),
+            Some(FlatTerm::Return { value: Some(_), .. })
+        ),
+        "return register must fall back to RegisterNamer::primary_return_registers(): {:?}",
+        flat.blocks
+    );
+}
+
+#[test]
+fn non_param_partial_path_return_register_yields_void() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    let cond = uniq(0x100, 1);
+    let one = Varnode {
+        space_id: 0,
+        offset: 1,
+        size: 8,
+        is_constant: true,
+        constant_val: 1,
+    };
+    let zero = Varnode {
+        space_id: 0,
+        offset: 0,
+        size: 8,
+        is_constant: true,
+        constant_val: 0,
+    };
+    let pcode = make_func(vec![
+        (
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::IntNotEqual,
+                    Some(cond.clone()),
+                    vec![rdi, zero],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![call_target(0x1010, 8), cond],
+                ),
+            ],
+        ),
+        (
+            0x1008,
+            vec![op(
+                0x1008,
+                PcodeOpcode::Branch,
+                None,
+                vec![call_target(0x1020, 8)],
+            )],
+        ),
+        (
+            0x1010,
+            vec![
+                op(0x1010, PcodeOpcode::Copy, Some(rax), vec![one]),
+                op(
+                    0x1014,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![call_target(0x1020, 8)],
+                ),
+            ],
+        ),
+        (0x1020, vec![op(0x1020, PcodeOpcode::Return, None, vec![])]),
+    ]);
+    let flat = build_and_validate(&pcode, "partial_ret", &opts, None);
+    for b in &flat.blocks {
+        if let FlatTerm::Return { value, .. } = &b.term {
+            assert!(
+                value.is_none(),
+                "non-param return register unwritten on one path must yield void: {value:?}"
+            );
+        }
+    }
+    assert!(
+        !flat.bindings.iter().any(|b| b.name == "rax"),
+        "entry rax must not leak into bindings: {:?}",
+        flat.bindings
+    );
+    assert_eq!(flat.surface_return_type_name.as_deref(), Some("void"));
+}
+
+#[test]
+fn assemble_pieces_casts_narrow_pieces_unsigned_before_widening() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let rsi = reg_vn(&opts, "rsi", 8);
+    let eax = reg_vn(&opts, "eax", 4);
+    let rax = reg_vn(&opts, "rax", 8);
+    let edi = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: rdi.offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let esi = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: rsi.offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rax_hi = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: rax.offset + 4,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rdi_hi = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: rdi.offset + 4,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rdx = reg_vn(&opts, "rdx", 8);
+    let ram_space = Varnode {
+        space_id: 0,
+        offset: RAM,
+        size: 8,
+        is_constant: true,
+        constant_val: RAM as i64,
+    };
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![edi, esi],
+            ),
+            // Keep `eax` multi-use so `fold_single_use_temps` leaves `Var` in `assemble_pieces`.
+            op(
+                0x1002,
+                PcodeOpcode::Store,
+                None,
+                vec![ram_space, rdx.clone(), eax],
+            ),
+            op(0x1004, PcodeOpcode::Copy, Some(rax_hi), vec![rdi_hi]),
+            // Read full 64-bit `rax` assembled from two distinct 32-bit defs.
+            op(
+                0x1008,
+                PcodeOpcode::IntAdd,
+                Some(rax.clone()),
+                vec![rax, rdx],
+            ),
+            op(0x100c, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "join_halves", &opts, None);
+    fn has_u64_of_u32_cast_var(expr: &PreHirExpr) -> bool {
+        match expr {
+            PreHirExpr::Cast {
+                ty:
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                expr: inner,
+            } => {
+                matches!(
+                    inner.as_ref(),
+                    PreHirExpr::Cast {
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                        expr: leaf,
+                    } if matches!(leaf.as_ref(), PreHirExpr::Var(_))
+                ) || has_u64_of_u32_cast_var(inner)
+            }
+            PreHirExpr::Cast { expr: inner, .. } | PreHirExpr::Unary { expr: inner, .. } => {
+                has_u64_of_u32_cast_var(inner)
+            }
+            PreHirExpr::Binary { lhs, rhs, .. } => {
+                has_u64_of_u32_cast_var(lhs) || has_u64_of_u32_cast_var(rhs)
+            }
+            PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                has_u64_of_u32_cast_var(cond)
+                    || has_u64_of_u32_cast_var(then_expr)
+                    || has_u64_of_u32_cast_var(else_expr)
+            }
+            _ => false,
+        }
+    }
+    let found = flat.blocks.iter().any(|b| {
+        b.stmts.iter().any(|s| match s {
+            PreHirStmt::Assign { rhs, .. } | PreHirStmt::Expr(rhs, _) => {
+                has_u64_of_u32_cast_var(rhs)
+            }
+            PreHirStmt::Return(Some(rhs), _) => has_u64_of_u32_cast_var(rhs),
+            _ => false,
+        }) || matches!(
+            &b.term,
+            FlatTerm::Return { value: Some(rhs), .. } if has_u64_of_u32_cast_var(rhs)
+        )
+    });
+    assert!(
+        found,
+        "narrow 32-bit pieces widened to 64-bit must cast Var to u32 before u64: {:?}",
+        flat.blocks
+    );
+}
+
+#[test]
+fn proven_noreturn_call_terminates_block_and_drops_fallthrough() {
+    use fission_midend_core::ir::{
+        CallEdgeKind, CallEffectSummarySource, CallTargetProvenance, CallTargetRef,
+        NirCallEffectSummary,
+    };
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let eax = reg_vn(&opts, "eax", 4);
+    let forty_two = Varnode {
+        space_id: 0,
+        offset: 42,
+        size: 4,
+        is_constant: true,
+        constant_val: 42,
+    };
+    let mut ctx = PreviewTypeContext::default();
+    ctx.call_target_refs.insert(
+        0x2000,
+        CallTargetRef {
+            address: Some(0x2000),
+            symbol: "die".to_string(),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Import,
+            confidence: 100,
+        },
+    );
+    ctx.call_effect_summaries.insert(
+        "die".to_string(),
+        NirCallEffectSummary {
+            may_exit: Some(true),
+            source: Some(CallEffectSummarySource::GhidraNoReturnData),
+            ..NirCallEffectSummary::default()
+        },
+    );
+    let pcode = make_func(vec![
+        (
+            0x1000,
+            vec![op(
+                0x1000,
+                PcodeOpcode::Call,
+                None,
+                vec![ram_target(0x2000, 8)],
+            )],
+        ),
+        (
+            0x1008,
+            vec![
+                op(0x1008, PcodeOpcode::Copy, Some(eax), vec![forty_two]),
+                op(0x100c, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ]);
+    let flat = build_and_validate(&pcode, "call_die", &opts, Some(&ctx));
+    assert_eq!(flat.blocks.len(), 1, "fallthrough block must be dropped");
+    assert!(
+        matches!(flat.blocks[0].term, FlatTerm::Trap { .. }),
+        "proven noreturn call block must terminate with Trap: {:?}",
+        flat.blocks[0].term
+    );
+}
+
+#[test]
+fn independent_float_bank_param_and_bits_origin() {
+    let opts = abi_options(CallingConvention::AArch64, "ELF", true, false);
+    assert!(
+        !opts.cspec_float_shares_int_slots,
+        "AArch64 must use independent float bank"
+    );
+    let s0 = reg_vn(&opts, "s0", 4);
+    let s1 = reg_vn(&opts, "s1", 4);
+    let w0 = reg_vn(&opts, "w0", 4);
+
+    // Float arithmetic consumer -> EntryFloatRegister + Float type (`in_s0`).
+    let float_pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::FloatAdd,
+                Some(s0.clone()),
+                vec![s0.clone(), s1],
+            ),
+            op(0x1004, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let float_flat = build_and_validate(&float_pcode, "fadd_s", &opts, None);
+    let in_s0 = float_flat
+        .bindings
+        .iter()
+        .find(|b| b.name == "in_s0")
+        .unwrap_or_else(|| panic!("expected in_s0 binding: {:?}", float_flat.bindings));
+    assert_eq!(
+        in_s0.origin,
+        Some(NirBindingOrigin::EntryFloatRegister {
+            position: 0,
+            bits: 32
+        })
+    );
+    assert_eq!(in_s0.ty, NirType::Float { bits: 32 });
+
+    // Integer/bit consumer -> EntryFloatRegister + Int type (`in_s0_bits`).
+    let bits_pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::Copy, Some(w0), vec![s0]),
+            op(0x1004, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let bits_flat = build_and_validate(&bits_pcode, "fbits_s", &opts, None);
+    let in_s0_bits = bits_flat
+        .bindings
+        .iter()
+        .find(|b| b.name == "in_s0_bits")
+        .unwrap_or_else(|| panic!("expected in_s0_bits binding: {:?}", bits_flat.bindings));
+    assert_eq!(
+        in_s0_bits.origin,
+        Some(NirBindingOrigin::EntryFloatRegister {
+            position: 0,
+            bits: 32
+        })
+    );
+    assert_eq!(
+        in_s0_bits.ty,
+        NirType::Int {
+            bits: 32,
+            signed: false
+        }
+    );
+}
+
+#[test]
+fn call_ind_resolves_iat_target_refs_and_drops_dead_load() {
+    use fission_midend_core::ir::{
+        CallEdgeKind, CallTargetProvenance, CallTargetRef, sanitize_c_identifier,
+    };
+    let opts = abi_options(CallingConvention::WindowsX64, "PE", true, false);
+    let rax = reg_vn(&opts, "rax", 8);
+    let iat_addr = 0x1400082b8u64;
+    let iat_ptr = Varnode {
+        space_id: 0,
+        offset: iat_addr,
+        size: 8,
+        is_constant: true,
+        constant_val: iat_addr as i64,
+    };
+    let ram_space = Varnode {
+        space_id: 0,
+        offset: RAM,
+        size: 8,
+        is_constant: true,
+        constant_val: RAM as i64,
+    };
+    let mut ctx = PreviewTypeContext::default();
+    ctx.iat_target_refs.insert(
+        iat_addr,
+        CallTargetRef {
+            address: Some(iat_addr),
+            symbol: "kernel32.CreateFileA".to_string(),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Import,
+            confidence: 100,
+        },
+    );
+    let pcode = make_func(vec![(
+        0x140001000,
+        vec![
+            op(
+                0x140001000,
+                PcodeOpcode::Load,
+                Some(rax.clone()),
+                vec![ram_space, iat_ptr],
+            ),
+            op(0x140001007, PcodeOpcode::CallInd, None, vec![rax]),
+            op(0x140001009, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "iat_call", &opts, Some(&ctx));
+    let expected = sanitize_c_identifier("kernel32.CreateFileA");
+    let dbg = format!("{:#?}", flat.blocks);
+    assert!(
+        dbg.contains(&format!("target: \"{expected}\"")),
+        "CallInd via IAT must resolve to {expected}: {dbg}"
+    );
+    assert!(
+        !dbg.contains("Load {"),
+        "dead IAT pointer Load must drop out of live slice: {dbg}"
+    );
+}
+
+#[test]
+fn call_ind_resolves_ram_copy_iat_target_refs() {
+    use fission_midend_core::ir::{
+        CallEdgeKind, CallTargetProvenance, CallTargetRef, sanitize_c_identifier,
+    };
+    let opts = abi_options(CallingConvention::WindowsX64, "PE", true, false);
+    let tmp = uniq(0x79600, 8);
+    let iat_addr = 0x140008328u64;
+    let mut ctx = PreviewTypeContext::default();
+    ctx.iat_target_refs.insert(
+        iat_addr,
+        CallTargetRef {
+            address: Some(iat_addr),
+            symbol: "kernel32.InitializeCriticalSection".to_string(),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Import,
+            confidence: 255,
+        },
+    );
+    let pcode = make_func(vec![(
+        0x140001450,
+        vec![
+            op(
+                0x140001458,
+                PcodeOpcode::Copy,
+                Some(tmp.clone()),
+                vec![ram_target(iat_addr, 8)],
+            ),
+            op(0x140001458, PcodeOpcode::CallInd, None, vec![tmp]),
+            op(0x14000145f, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "setup_sync", &opts, Some(&ctx));
+    let expected = sanitize_c_identifier("kernel32.InitializeCriticalSection");
+    let dbg = format!("{:#?}", flat.blocks);
+    assert!(
+        dbg.contains(&format!("target: \"{expected}\"")),
+        "CallInd via RAM-space Copy from IAT must resolve to {expected}: {dbg}"
+    );
+}
+
+#[test]
+fn indirect_tail_call_in_void_function_emits_expr_and_void_surface_type() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    let cond = uniq(0x200, 1);
+    let zero = Varnode {
+        space_id: 0,
+        offset: 0,
+        size: 8,
+        is_constant: true,
+        constant_val: 0,
+    };
+    let pcode = make_func(vec![
+        (
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::IntNotEqual,
+                    Some(cond.clone()),
+                    vec![rdi.clone(), zero],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![call_target(0x1010, 8), cond],
+                ),
+            ],
+        ),
+        (0x1008, vec![op(0x1008, PcodeOpcode::Return, None, vec![])]),
+        (
+            0x1010,
+            vec![
+                op(
+                    0x1010,
+                    PcodeOpcode::Load,
+                    Some(rax.clone()),
+                    vec![
+                        Varnode {
+                            space_id: 0,
+                            offset: RAM,
+                            size: 8,
+                            is_constant: true,
+                            constant_val: RAM as i64,
+                        },
+                        rdi,
+                    ],
+                ),
+                op(0x1014, PcodeOpcode::BranchInd, None, vec![rax]),
+            ],
+        ),
+    ]);
+    let flat = build_and_validate(&pcode, "void_ind_tail", &opts, None);
+    assert_eq!(flat.surface_return_type_name.as_deref(), Some("void"));
+    assert!(
+        flat.blocks.iter().any(|b| matches!(
+            &b.term,
+            FlatTerm::Leave {
+                stmt: PreHirStmt::Expr(PreHirExpr::Call { .. }, _)
+            }
+        )),
+        "indirect tail call inside void function must emit PreHirStmt::Expr: {:?}",
+        flat.blocks
+    );
+    assert!(
+        !flat.blocks.iter().any(|b| matches!(
+            &b.term,
+            FlatTerm::Leave {
+                stmt: PreHirStmt::Return(Some(_), _)
+            }
+        )),
+        "indirect tail call inside void function must not emit Return(Some): {:?}",
+        flat.blocks
+    );
+}
+
+#[test]
+fn unwritten_xmm_after_earlier_call_does_not_fabricate_float_param() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let xmm0 = reg_vn(&opts, "xmm0", 16);
+    let ram_space = Varnode {
+        space_id: 0,
+        offset: RAM,
+        size: 8,
+        is_constant: true,
+        constant_val: RAM as i64,
+    };
+    let global_addr = Varnode {
+        space_id: 0,
+        offset: 0x4000,
+        size: 8,
+        is_constant: true,
+        constant_val: 0x4000,
+    };
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::Call, None, vec![ram_target(0x2000, 8)]),
+            op(
+                0x1005,
+                PcodeOpcode::Load,
+                Some(xmm0.clone()),
+                vec![ram_space.clone(), global_addr],
+            ),
+            op(0x100c, PcodeOpcode::Store, None, vec![ram_space, rdi, xmm0]),
+            op(0x1010, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "no_bogus_xmm_param", &opts, None);
+    assert!(
+        !flat
+            .bindings
+            .iter()
+            .any(|b| matches!(b.origin, Some(NirBindingOrigin::EntryFloatRegister { .. }))),
+        "unwritten xmm0 read after earlier call must not fabricate EntryFloatRegister: {:?}",
+        flat.bindings
+    );
+    let has_float_call_arg = flat.blocks.iter().any(|b| {
+        b.stmts.iter().any(|s| match s {
+            PreHirStmt::Expr(PreHirExpr::Call { target, args, .. }, _)
+            | PreHirStmt::Assign {
+                rhs: PreHirExpr::Call { target, args, .. },
+                ..
+            } if target == "sub_2000" => {
+                args.len() != 1 || format!("{args:?}") != "[Var(\"param_1\")]"
+            }
+            _ => false,
+        })
+    });
+    assert!(
+        !has_float_call_arg,
+        "earlier non-float call must receive only integer param_1 and zero float args: {:?}",
+        flat.blocks
+    );
 }

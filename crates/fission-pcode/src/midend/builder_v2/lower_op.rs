@@ -11,7 +11,7 @@ use fission_midend_core::ir::{
     CallOrigin, MlilPreviewError, MlilPreviewOptions, NirScalarSsa, NirType, PreviewTypeContext,
     SsaAccessPiece, SsaCallKind, SsaCallSiteEffect, SsaDynamicGuardKind, SsaGuardRangePrecision,
     SsaMemoryRegion, SsaOpSite, SsaStorageKey, SsaUseSite, SsaValueDefinition, SsaValueId,
-    StmtOrigin,
+    StmtOrigin, sanitize_c_identifier,
 };
 use fission_midend_core::labels::{OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT};
 use fission_midend_prehir::{
@@ -27,6 +27,7 @@ use super::cfg_split::SplitTermTarget;
 use super::literals::LiteralResolver;
 use super::liveness::{
     LiveSlice, eval_const_value, is_terminal_callother_artifact, resolve_call_ind_target,
+    resolve_target_name_by_addr,
 };
 use super::storage::{ControlRegs, V2Tables, float_type, register_width_at, sint_type, uint_type};
 use super::switch::ResolvedBranchInd;
@@ -94,9 +95,83 @@ fn expr_type_width(expr: &PreHirExpr, tables: &V2Tables) -> Option<u32> {
     }
 }
 
+/// Resolve the primary ABI return register offset via explicit cspec override
+/// or `fission-cspec::RegisterNamer::primary_return_registers()`.
+pub(super) fn primary_return_offset(
+    options: &MlilPreviewOptions,
+    register_namer: &RegisterNamer,
+) -> Option<u64> {
+    options
+        .cspec_return_offset
+        .or(register_namer.return_offset)
+        .or_else(|| {
+            register_namer
+                .primary_return_registers()
+                .first()
+                .map(|vn| vn.offset)
+        })
+}
+
+/// Resolve the floating-point ABI return register offset via explicit cspec
+/// override or `fission-cspec::RegisterNamer::float_return_registers()`.
+pub(super) fn float_return_offset(
+    options: &MlilPreviewOptions,
+    register_namer: &RegisterNamer,
+) -> Option<u64> {
+    options.cspec_float_return_offset.or_else(|| {
+        register_namer
+            .float_return_registers()
+            .first()
+            .map(|vn| vn.offset)
+    })
+}
+
+/// Returns `true` when `root` transitively reaches any entry `Input` value
+/// through `Phi` nodes, indicating at least one path never wrote the value.
+fn value_reaches_entry_input(ssa: &NirScalarSsa, root: SsaValueId) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(value) = ssa.value(id) else {
+            continue;
+        };
+        match value.definition {
+            SsaValueDefinition::Input => return true,
+            SsaValueDefinition::Operation(_) => {}
+            SsaValueDefinition::Phi { block } => {
+                if let Some(phis) = ssa.phis.get(&block)
+                    && let Some(phi) = phis.iter().find(|p| p.output == id)
+                {
+                    for operand in &phi.operands {
+                        stack.push(operand.value);
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn range_overlaps_any_offset(
+    ret_off: u64,
+    ret_width: u32,
+    param_offsets: &[u64],
+    options: &MlilPreviewOptions,
+) -> bool {
+    let ret_end = ret_off.saturating_add(u64::from(ret_width));
+    param_offsets.iter().any(|&param_off| {
+        let param_w = register_width_at(param_off, options);
+        let param_end = param_off.saturating_add(u64::from(param_w));
+        ret_off < param_end && param_off < ret_end
+    })
+}
+
 /// Returns `true` when `value_id` transitively depends on at least one operation
 /// definition rather than exclusively on entry `Input` values.
-fn value_is_written(ssa: &NirScalarSsa, root: SsaValueId) -> bool {
+pub(super) fn value_is_written(ssa: &NirScalarSsa, root: SsaValueId) -> bool {
     let mut visited = BTreeSet::new();
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
@@ -224,6 +299,7 @@ pub(super) fn compute_tail_call_reaching_values(
     options: &MlilPreviewOptions,
     type_context: Option<&PreviewTypeContext>,
     register_namer: &RegisterNamer,
+    func_returns_void: bool,
 ) -> BTreeMap<usize, RecoveredTailCall> {
     let mut tail_targets: BTreeMap<usize, Option<u64>> = BTreeMap::new();
     for (block_idx, term) in term_targets.iter().enumerate() {
@@ -450,19 +526,19 @@ pub(super) fn compute_tail_call_reaching_values(
         }
 
         let target_name = maybe_addr.map(|addr| {
-            type_context
-                .and_then(|ctx| ctx.call_targets.get(&addr))
-                .cloned()
+            resolve_target_name_by_addr(addr, type_context)
                 .unwrap_or_else(|| format!("sub_{addr:x}"))
         });
         let proto_summary = target_name
             .as_deref()
             .and_then(|name| type_context?.call_prototype_summaries.get(name));
-        let returns_void = target_name.as_deref().is_some_and(|name| {
-            proto_summary.is_some_and(|p| p.returns_void)
-                || type_context.and_then(|ctx| ctx.call_result_is_source_value.get(name).copied())
-                    == Some(false)
-        });
+        let returns_void = func_returns_void
+            || target_name.as_deref().is_some_and(|name| {
+                proto_summary.is_some_and(|p| p.returns_void)
+                    || type_context
+                        .and_then(|ctx| ctx.call_result_is_source_value.get(name).copied())
+                        == Some(false)
+            });
         let locked = proto_summary.and_then(|p| p.locked_exact_arity);
         let proven_min = proto_summary.and_then(|p| p.proven_min_arity).unwrap_or(0);
         let snap = snaps.get(&block_idx).map(Vec::as_slice).unwrap_or(&[]);
@@ -531,11 +607,14 @@ pub(super) fn compute_tail_call_reaching_values(
     out
 }
 
-/// Snapshot of reaching primary and optional float ABI return register values.
+/// Snapshot of reaching primary and optional float ABI return register values
+/// plus their resolved function-consistent return runs.
 #[derive(Debug, Default, Clone)]
 pub(super) struct ReturnReaching {
     pub primary: Vec<(SsaStorageKey, SsaValueId)>,
     pub float: Vec<(SsaStorageKey, SsaValueId)>,
+    pub primary_run: Option<Vec<(SsaStorageKey, SsaValueId)>>,
+    pub float_run: Option<Vec<(SsaStorageKey, SsaValueId)>>,
 }
 
 /// Walk the dominator tree once to snapshot reaching SSA values of the primary
@@ -549,25 +628,25 @@ pub(super) fn compute_return_reaching_values(
     idom: &[Option<usize>],
     active_reg_space: u64,
     options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
     register_namer: &RegisterNamer,
 ) -> BTreeMap<usize, ReturnReaching> {
-    let primary_range = options
-        .cspec_return_offset
-        .or(register_namer.return_offset)
-        .map(|off| {
-            let w = register_width_at(off, options);
-            (off, off.saturating_add(u64::from(w)))
-        });
-    let float_range = options
-        .cspec_float_return_offset
-        .filter(|&off| primary_range.is_none_or(|(p, _)| p != off))
-        .map(|off| {
-            let w = register_width_at(off, options);
-            (off, off.saturating_add(u64::from(w)))
-        });
+    let primary_off = primary_return_offset(options, register_namer);
+    let float_off =
+        float_return_offset(options, register_namer).filter(|&off| primary_off != Some(off));
+    let primary_range = primary_off.map(|off| {
+        let w = register_width_at(off, options);
+        (off, w, off.saturating_add(u64::from(w)))
+    });
+    let float_range = float_off.map(|off| {
+        let w = register_width_at(off, options);
+        (off, w, off.saturating_add(u64::from(w)))
+    });
     if primary_range.is_none() && float_range.is_none() {
         return BTreeMap::new();
     }
+    let primary_span = primary_range.map(|(off, _, end)| (off, end));
+    let float_span = float_range.map(|(off, _, end)| (off, end));
     let matches_range = |s: SsaStorageKey, r: Option<(u64, u64)>| {
         r.is_some_and(|(off, end)| {
             s.space_id == active_reg_space
@@ -576,7 +655,7 @@ pub(super) fn compute_return_reaching_values(
         })
     };
     let is_ret_storage =
-        |s: SsaStorageKey| matches_range(s, primary_range) || matches_range(s, float_range);
+        |s: SsaStorageKey| matches_range(s, primary_span) || matches_range(s, float_span);
 
     let n = pcode.blocks.len();
     let mut roots = Vec::new();
@@ -643,7 +722,15 @@ pub(super) fn compute_return_reaching_values(
                             float.push((s, vid));
                         }
                     }
-                    out.insert(block, ReturnReaching { primary, float });
+                    out.insert(
+                        block,
+                        ReturnReaching {
+                            primary,
+                            float,
+                            primary_run: None,
+                            float_run: None,
+                        },
+                    );
                 }
                 let site = SsaOpSite {
                     block: block as u32,
@@ -718,12 +805,76 @@ pub(super) fn compute_return_reaching_values(
             resolved_branch_inds,
             ssa,
             &children,
-            primary_range,
-            float_range,
+            primary_span,
+            float_span,
             active_reg_space,
             &mut stacks,
             &mut out,
         );
+    }
+
+    let hint_ret = type_context
+        .and_then(|ctx| ctx.function_hints.as_ref())
+        .and_then(|h| h.return_type_name.as_deref())
+        .map(str::trim);
+    let explicit_void = hint_ret.is_some_and(|t| t.eq_ignore_ascii_case("void"));
+    let explicit_non_void =
+        hint_ret.is_some_and(|t| !t.is_empty() && !t.eq_ignore_ascii_case("void"));
+    if explicit_void {
+        return out;
+    }
+
+    let int_param_offsets: &[u64] = options
+        .cspec_param_offsets
+        .as_deref()
+        .unwrap_or(&register_namer.int_param_offsets);
+    let float_param_offsets: &[u64] = options.cspec_float_param_offsets.as_deref().unwrap_or(&[]);
+    let primary_is_param_reg = primary_range
+        .is_some_and(|(off, w, _)| range_overlaps_any_offset(off, w, int_param_offsets, options));
+    let float_is_param_reg = float_range
+        .is_some_and(|(off, w, _)| range_overlaps_any_offset(off, w, float_param_offsets, options));
+    let require_primary_all_paths = !primary_is_param_reg && !explicit_non_void;
+    let require_float_all_paths = !float_is_param_reg && !explicit_non_void;
+
+    let mut any_primary_missing = false;
+    let mut any_float_missing = false;
+    for entry in out.values_mut() {
+        if let Some((off, w, _)) = primary_range {
+            entry.primary_run = contiguous_written_run(
+                &entry.primary,
+                off,
+                w,
+                ssa,
+                options.is_big_endian,
+                require_primary_all_paths,
+            );
+            if entry.primary_run.is_none() {
+                any_primary_missing = true;
+            }
+        }
+        if let Some((off, w, _)) = float_range {
+            entry.float_run = contiguous_written_run(
+                &entry.float,
+                off,
+                w,
+                ssa,
+                options.is_big_endian,
+                require_float_all_paths,
+            );
+            if entry.float_run.is_none() {
+                any_float_missing = true;
+            }
+        }
+    }
+    if require_primary_all_paths && any_primary_missing {
+        for entry in out.values_mut() {
+            entry.primary_run = None;
+        }
+    }
+    if require_float_all_paths && any_float_missing {
+        for entry in out.values_mut() {
+            entry.float_run = None;
+        }
     }
     out
 }
@@ -869,10 +1020,13 @@ fn assemble_pieces(
         } else {
             rel_off
         };
-        let mut piece_expr = cast_expr(
-            PreHirExpr::Var(tables.binding_name(binding_id).to_string()),
-            target_ty.clone(),
-        );
+        let piece_var = PreHirExpr::Var(tables.binding_name(binding_id).to_string());
+        let piece_unsigned = if storage.size < total_bytes {
+            cast_expr(piece_var, uint_type(storage.size))
+        } else {
+            piece_var
+        };
+        let mut piece_expr = cast_expr(piece_unsigned, target_ty.clone());
         if shift_bytes > 0 {
             piece_expr = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Shl,
@@ -903,13 +1057,16 @@ fn contiguous_written_run(
     width: u32,
     ssa: &NirScalarSsa,
     is_big_endian: bool,
+    require_all_paths_written: bool,
 ) -> Option<Vec<(SsaStorageKey, SsaValueId)>> {
     let end = base_off.saturating_add(u64::from(width));
     let mut written: Vec<(SsaStorageKey, SsaValueId)> = snap
         .iter()
         .copied()
         .filter(|(_, val_id)| {
-            value_is_written(ssa, *val_id) && !is_call_clobber_value(ssa, *val_id)
+            value_is_written(ssa, *val_id)
+                && !is_call_clobber_value(ssa, *val_id)
+                && (!require_all_paths_written || !value_reaches_entry_input(ssa, *val_id))
         })
         .collect();
     if written.is_empty() {
@@ -945,33 +1102,25 @@ fn contiguous_written_run(
 }
 
 /// Compute the contiguous written return-register pieces reaching `block_idx`'s
-/// `Return` terminator, honoring target endianness.
+/// `Return` terminator, honoring target endianness and whole-function agreement.
 pub(super) fn return_reaching_run(
     block_idx: usize,
-    ssa: &NirScalarSsa,
+    _ssa: &NirScalarSsa,
     reaching: &BTreeMap<usize, ReturnReaching>,
-    options: &MlilPreviewOptions,
-    register_namer: &RegisterNamer,
+    _options: &MlilPreviewOptions,
+    _register_namer: &RegisterNamer,
 ) -> Option<Vec<(SsaStorageKey, SsaValueId)>> {
-    let ret_off = options
-        .cspec_return_offset
-        .or(register_namer.return_offset)?;
-    let word = register_width_at(ret_off, options);
-    let snap = &reaching.get(&block_idx)?.primary;
-    contiguous_written_run(snap, ret_off, word, ssa, options.is_big_endian)
+    reaching.get(&block_idx)?.primary_run.clone()
 }
 
 /// Compute the contiguous written float return-register pieces reaching `block_idx`.
 pub(super) fn float_return_reaching_run(
     block_idx: usize,
-    ssa: &NirScalarSsa,
+    _ssa: &NirScalarSsa,
     reaching: &BTreeMap<usize, ReturnReaching>,
-    options: &MlilPreviewOptions,
+    _options: &MlilPreviewOptions,
 ) -> Option<Vec<(SsaStorageKey, SsaValueId)>> {
-    let float_off = options.cspec_float_return_offset?;
-    let word = register_width_at(float_off, options);
-    let snap = &reaching.get(&block_idx)?.float;
-    contiguous_written_run(snap, float_off, word, ssa, options.is_big_endian)
+    reaching.get(&block_idx)?.float_run.clone()
 }
 
 /// Recover the return expression and width for a block ending in `Return`.
@@ -1169,9 +1318,12 @@ impl<'a> OpLowerer<'a> {
             args,
             ty: NirType::Unknown,
         };
-        Ok(FlatTerm::Leave {
-            stmt: PreHirStmt::Return(Some(call_expr), stmt_origin),
-        })
+        let stmt = if tc.is_some_and(|t| t.returns_void) {
+            PreHirStmt::Expr(call_expr, stmt_origin)
+        } else {
+            PreHirStmt::Return(Some(call_expr), stmt_origin)
+        };
+        Ok(FlatTerm::Leave { stmt })
     }
 
     fn read_transfer_target(
@@ -2733,11 +2885,19 @@ impl<'a> OpLowerer<'a> {
         let mut args = Vec::new();
         let (target, resolved_ind, resolved_target_name) = if let Some(name) = effect.target.clone()
         {
-            (name, false, None)
+            (sanitize_c_identifier(&name), false, None)
         } else if op.opcode == PcodeOpcode::Call
             && let Some(first) = op.inputs.first()
         {
-            (format!("sub_{:x}", first.offset), false, None)
+            let name = self
+                .options
+                .relocation_names
+                .get(&op.address)
+                .filter(|n| !n.is_empty())
+                .map(|n| sanitize_c_identifier(n))
+                .or_else(|| resolve_target_name_by_addr(first.offset, self.type_context))
+                .unwrap_or_else(|| format!("sub_{:x}", first.offset));
+            (name, false, None)
         } else if let Some((_, name)) =
             resolve_call_ind_target(self.pcode, self.ssa, site, op, self.type_context)
         {

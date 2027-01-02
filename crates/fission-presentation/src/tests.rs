@@ -1029,7 +1029,7 @@ fn trivial_assign_return_and_seed_if_do_not_fold_across_labels() {
         },
     ];
     assert!(
-        !fold_seed_if_overwrite_assign(&mut seed_stmts, &HashSet::new()),
+        !fold_seed_if_overwrite_assign(&mut seed_stmts, &HashSet::new(), &HashMap::new()),
         "seed-if must not fold across Label(L_mid): {seed_stmts:?}"
     );
     assert!(
@@ -2888,4 +2888,69 @@ fn propagate_pure_var_aliases_keeps_narrowing_copy() {
             ..
         } if lhs == "x" && rhs == "param_1"
     ));
+}
+
+#[test]
+fn select_folds_preserve_type_for_var_arms() {
+    let i32_ty = int_ty(32, true);
+    let u32_ty = int_ty(32, false);
+    let mut binding_types = HashMap::new();
+    binding_types.insert("a", &u32_ty);
+    binding_types.insert("b", &i32_ty);
+    binding_types.insert("x", &u32_ty);
+
+    let mut ret_stmts = vec![
+        HirStmt::If {
+            origin: Default::default(),
+            cond: HirExpr::Var("c".into()),
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Var("a".into())),
+                Default::default(),
+            )],
+            else_body: vec![],
+        },
+        HirStmt::Return(Some(HirExpr::Var("b".into())), Default::default()),
+    ];
+    assert!(fold_if_return_fallthrough_return(
+        &mut ret_stmts,
+        &HashSet::new(),
+        &binding_types,
+        &i32_ty,
+    ));
+    assert!(
+        matches!(
+            &ret_stmts[0],
+            HirStmt::Return(Some(HirExpr::Select { ty, .. }), _) if ty == &u32_ty
+        ),
+        "return select must resolve type from binding_types: {ret_stmts:?}"
+    );
+
+    let mut assign_stmts = vec![HirStmt::If {
+        origin: Default::default(),
+        cond: HirExpr::Var("c".into()),
+        then_body: vec![HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var("x".into()),
+            rhs: HirExpr::Var("a".into()),
+        }],
+        else_body: vec![HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var("x".into()),
+            rhs: HirExpr::Var("b".into()),
+        }],
+    }];
+    assert!(fold_if_else_pure_same_var_assign(
+        &mut assign_stmts,
+        &binding_types,
+    ));
+    assert!(
+        matches!(
+            &assign_stmts[0],
+            HirStmt::Assign {
+                rhs: HirExpr::Select { ty, .. },
+                ..
+            } if ty == &u32_ty
+        ),
+        "if/else assign select must resolve type from binding_types: {assign_stmts:?}"
+    );
 }

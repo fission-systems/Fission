@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use crate::midend::HashMap;
 
 use fission_loader::loader::LoadedBinary;
+use fission_midend_core::ir::{MlilPreviewOptions, PreviewTypeContext};
 use fission_pcode_ir::block_cfg::{
     block_ends_in_terminal_userop, build_address_to_index_map, build_block_target_keys,
     build_layout_fallthrough_map, canonical_block_index_for_address, encode_duplicate_block_key,
@@ -132,7 +133,9 @@ fn resolve_target_subblock(
 /// Split mid-block branches/returns, attach LSDA edges, and compact to reachable blocks.
 pub(super) fn split_and_normalize_cfg(
     pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
     binary: Option<&LoadedBinary>,
+    type_context: Option<&PreviewTypeContext>,
 ) -> SplitCfg {
     if pcode.blocks.is_empty() {
         return SplitCfg {
@@ -284,7 +287,15 @@ pub(super) fn split_and_normalize_cfg(
             }
             _ => {
                 let orig_block = &pcode.blocks[sub.orig_idx];
-                if sub.ends_orig_block && block_ends_in_terminal_userop(pcode, orig_block) {
+                if sub.ends_orig_block
+                    && (block_ends_in_terminal_userop(pcode, orig_block)
+                        || crate::midend::cfg::block_ends_in_proven_noreturn_call(
+                            orig_block,
+                            options,
+                            binary,
+                            type_context,
+                        ))
+                {
                     SplitTermTarget::Fallthrough(None)
                 } else {
                     SplitTermTarget::Fallthrough(fallthrough)

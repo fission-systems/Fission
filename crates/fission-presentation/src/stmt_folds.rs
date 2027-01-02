@@ -52,8 +52,45 @@ pub(super) fn flatten_redundant_blocks(stmts: &mut Vec<HirStmt>) -> bool {
 mod complementary_pairs;
 pub(super) use complementary_pairs::{fold_complementary_if_pairs, stmts_may_alter_cond};
 
+fn expr_type_with_bindings(expr: &HirExpr, binding_types: &HashMap<&str, &NirType>) -> NirType {
+    let ty = expr_result_type(expr);
+    if !matches!(ty, NirType::Unknown) {
+        return ty;
+    }
+    if let HirExpr::Var(name) = expr
+        && let Some(bound) = binding_types.get(name.as_str())
+        && !matches!(bound, NirType::Unknown)
+    {
+        return (*bound).clone();
+    }
+    NirType::Unknown
+}
+
+fn resolve_select_type(
+    then_expr: &HirExpr,
+    else_expr: &HirExpr,
+    binding_types: &HashMap<&str, &NirType>,
+    fallback: Option<&NirType>,
+) -> NirType {
+    let then_ty = expr_type_with_bindings(then_expr, binding_types);
+    if !matches!(then_ty, NirType::Unknown) {
+        return then_ty;
+    }
+    let else_ty = expr_type_with_bindings(else_expr, binding_types);
+    if !matches!(else_ty, NirType::Unknown) {
+        return else_ty;
+    }
+    fallback
+        .filter(|ty| !matches!(ty, NirType::Unknown))
+        .cloned()
+        .unwrap_or(NirType::Unknown)
+}
+
 /// `if (c) { x = a; } else { x = b; }` → `x = c ? a : b` when c/a/b are presentation-pure.
-pub(super) fn fold_if_else_pure_same_var_assign(stmts: &mut Vec<HirStmt>) -> bool {
+pub(super) fn fold_if_else_pure_same_var_assign(
+    stmts: &mut Vec<HirStmt>,
+    binding_types: &HashMap<&str, &NirType>,
+) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
         match stmt {
@@ -61,21 +98,21 @@ pub(super) fn fold_if_else_pure_same_var_assign(stmts: &mut Vec<HirStmt>) -> boo
             | HirStmt::While { body: b, .. }
             | HirStmt::DoWhile { body: b, .. }
             | HirStmt::For { body: b, .. } => {
-                changed |= fold_if_else_pure_same_var_assign(b);
+                changed |= fold_if_else_pure_same_var_assign(b, binding_types);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= fold_if_else_pure_same_var_assign(then_body);
-                changed |= fold_if_else_pure_same_var_assign(else_body);
+                changed |= fold_if_else_pure_same_var_assign(then_body, binding_types);
+                changed |= fold_if_else_pure_same_var_assign(else_body, binding_types);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= fold_if_else_pure_same_var_assign(&mut case.body);
+                    changed |= fold_if_else_pure_same_var_assign(&mut case.body, binding_types);
                 }
-                changed |= fold_if_else_pure_same_var_assign(default);
+                changed |= fold_if_else_pure_same_var_assign(default, binding_types);
             }
             _ => {}
         }
@@ -113,7 +150,12 @@ pub(super) fn fold_if_else_pure_same_var_assign(stmts: &mut Vec<HirStmt>) -> boo
         {
             continue;
         }
-        let ty = expr_result_type(then_rhs);
+        let ty = resolve_select_type(
+            then_rhs,
+            else_rhs,
+            binding_types,
+            binding_types.get(then_name).copied(),
+        );
         *stmt = HirStmt::Assign {
             origin: Default::default(),
             lhs: HirLValue::Var(then_name.to_string()),
@@ -133,6 +175,8 @@ pub(super) fn fold_if_else_pure_same_var_assign(stmts: &mut Vec<HirStmt>) -> boo
 pub(super) fn fold_if_return_fallthrough_return(
     stmts: &mut Vec<HirStmt>,
     goto_targets: &HashSet<String>,
+    binding_types: &HashMap<&str, &NirType>,
+    return_type: &NirType,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
@@ -141,21 +185,42 @@ pub(super) fn fold_if_return_fallthrough_return(
             | HirStmt::While { body: b, .. }
             | HirStmt::DoWhile { body: b, .. }
             | HirStmt::For { body: b, .. } => {
-                changed |= fold_if_return_fallthrough_return(b, goto_targets);
+                changed |=
+                    fold_if_return_fallthrough_return(b, goto_targets, binding_types, return_type);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= fold_if_return_fallthrough_return(then_body, goto_targets);
-                changed |= fold_if_return_fallthrough_return(else_body, goto_targets);
+                changed |= fold_if_return_fallthrough_return(
+                    then_body,
+                    goto_targets,
+                    binding_types,
+                    return_type,
+                );
+                changed |= fold_if_return_fallthrough_return(
+                    else_body,
+                    goto_targets,
+                    binding_types,
+                    return_type,
+                );
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= fold_if_return_fallthrough_return(&mut case.body, goto_targets);
+                    changed |= fold_if_return_fallthrough_return(
+                        &mut case.body,
+                        goto_targets,
+                        binding_types,
+                        return_type,
+                    );
                 }
-                changed |= fold_if_return_fallthrough_return(default, goto_targets);
+                changed |= fold_if_return_fallthrough_return(
+                    default,
+                    goto_targets,
+                    binding_types,
+                    return_type,
+                );
             }
             _ => {}
         }
@@ -212,7 +277,7 @@ pub(super) fn fold_if_return_fallthrough_return(
             i += 1;
             continue;
         }
-        let ty = expr_result_type(then_ret);
+        let ty = resolve_select_type(then_ret, else_ret, binding_types, Some(return_type));
         let select = HirExpr::Select {
             cond: Box::new(cond.clone()),
             then_expr: Box::new(then_ret.clone()),
@@ -234,6 +299,7 @@ pub(super) fn fold_if_return_fallthrough_return(
 pub(super) fn fold_seed_if_overwrite_assign(
     stmts: &mut Vec<HirStmt>,
     globals: &HashSet<String>,
+    binding_types: &HashMap<&str, &NirType>,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
@@ -242,21 +308,22 @@ pub(super) fn fold_seed_if_overwrite_assign(
             | HirStmt::While { body: b, .. }
             | HirStmt::DoWhile { body: b, .. }
             | HirStmt::For { body: b, .. } => {
-                changed |= fold_seed_if_overwrite_assign(b, globals);
+                changed |= fold_seed_if_overwrite_assign(b, globals, binding_types);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= fold_seed_if_overwrite_assign(then_body, globals);
-                changed |= fold_seed_if_overwrite_assign(else_body, globals);
+                changed |= fold_seed_if_overwrite_assign(then_body, globals, binding_types);
+                changed |= fold_seed_if_overwrite_assign(else_body, globals, binding_types);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= fold_seed_if_overwrite_assign(&mut case.body, globals);
+                    changed |=
+                        fold_seed_if_overwrite_assign(&mut case.body, globals, binding_types);
                 }
-                changed |= fold_seed_if_overwrite_assign(default, globals);
+                changed |= fold_seed_if_overwrite_assign(default, globals, binding_types);
             }
             _ => {}
         }
@@ -333,7 +400,12 @@ pub(super) fn fold_seed_if_overwrite_assign(
             continue;
         }
 
-        let ty = expr_result_type(&then_rhs);
+        let ty = resolve_select_type(
+            &then_rhs,
+            &seed_rhs,
+            binding_types,
+            binding_types.get(seed_name.as_str()).copied(),
+        );
         let select = HirExpr::Select {
             cond: Box::new(cond),
             then_expr: Box::new(then_rhs),
