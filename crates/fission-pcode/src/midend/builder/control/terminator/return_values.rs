@@ -1,6 +1,6 @@
 use super::super::super::state::PairReturns;
-use super::super::super::type_hints::surface_type_byte_size;
 use super::*;
+use crate::midend::type_hints::surface_type_byte_size;
 
 impl<'a> PreviewBuilder<'a> {
     /// Return-pair register layout `(low_offset, high_offset, part_bytes, pair_bits)`.

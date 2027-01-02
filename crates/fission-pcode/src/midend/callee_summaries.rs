@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::fast_hash::FastMap;
+use indexmap::IndexMap;
 
 /// The call targets of a type context, indexed by symbol.
 ///

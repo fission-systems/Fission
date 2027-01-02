@@ -33,6 +33,8 @@ mod abi;
 mod abstract_location;
 mod builder;
 pub(crate) mod builder_v2;
+mod callee_summaries;
+pub(in crate::midend) use callee_summaries::seed_callee_summaries_from_type_context;
 mod cfg;
 mod computed_target;
 pub use computed_target::masked_call_address;
@@ -49,6 +51,8 @@ mod support;
 mod tail_wrapper;
 #[cfg(test)]
 mod tests;
+mod type_hints;
+pub(in crate::midend) use type_hints::surface_scalar_type;
 mod type_overlay;
 mod var_rename;
 mod vsa;

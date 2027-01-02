@@ -9,7 +9,8 @@
 //!
 //! This module must not re-implement owner logic; it only sequences stages.
 
-use super::builder::apply_pre_hir_debug_array_hints_with_pointer_size;
+use super::callee_summaries::seed_callee_summaries_from_type_context;
+use super::type_hints::apply_pre_hir_debug_array_hints_with_pointer_size;
 use super::type_overlay::apply_type_hints;
 use super::{
     DecompFacts, GhidraActionConcept, MlilPreviewError, MlilPreviewOptions, NirRenderOptions,
@@ -586,9 +587,8 @@ fn run_builder_v2_and_fcs_stage(
         }
     };
     if let Some(context) = type_context {
-        hir.callee_summaries = std::sync::Arc::new(
-            super::builder::seed_callee_summaries_from_type_context(context),
-        );
+        hir.callee_summaries =
+            std::sync::Arc::new(seed_callee_summaries_from_type_context(context));
     }
     let lsda_landing_pad_labels = flat
         .landing_pads

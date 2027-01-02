@@ -30,7 +30,7 @@ use crate::guarded_tail_pure::{
     count_var_reads_expr, for_each_expr_var_name, for_each_stmt_read_name, lvalue_var_names,
     replace_var_in_expr, stmt_reads_var,
 };
-use crate::switch::only_computes;
+use crate::helpers::only_computes;
 
 /// The function as the host lowered it, before the view rewrites anything.
 #[derive(Clone, Copy)]

@@ -1036,7 +1036,7 @@ impl<'a> PreviewBuilder<'a> {
             .as_ref()?
             .return_type_name
             .as_deref()?;
-        crate::midend::builder::type_hints::surface_integer_return_type(ty)?;
+        crate::midend::type_hints::surface_integer_return_type(ty)?;
         let last = self.last_call_barrier(block, site.op_idx)?;
         let ret = self
             .register_namer()

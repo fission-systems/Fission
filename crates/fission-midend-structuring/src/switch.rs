@@ -3,13 +3,11 @@
 //! Entry points take [`crate::host::StructuringHost`]. Production host is
 //! `PreviewBuilder` in `fission-pcode`.
 
-use crate::guarded_tail::{
-    guarded_tail_call_target_is_known_pure_helper, suffix_expr_contains_call,
-};
 use crate::guarded_tail_pure::{count_var_reads_expr, stmt_reads_var};
 use crate::helpers::{
     block_label, detect_and_patch_case_fallthrough, extract_eq_const_for_case,
-    extract_range_guard_for_chain, merge_equivalent_switch_cases, recovered_switch_case_values,
+    extract_range_guard_for_chain, merge_equivalent_switch_cases, only_computes,
+    recovered_switch_case_values,
 };
 use crate::host::StructuringHost;
 use crate::linear_types::{LinearExit, LoweredTerminator, structuring_diag_enabled};
@@ -269,18 +267,6 @@ pub(crate) fn statements_ahead_of_the_target_computation(
         keep -= 1;
     }
     Ok(keep)
-}
-
-/// Whether evaluating `expr` only computes a value: it calls nothing, or
-/// calls one of the flag helpers on operands that call nothing.
-pub(crate) fn only_computes(expr: &PreHirExpr) -> bool {
-    match expr {
-        PreHirExpr::Call { target, args, .. } => {
-            guarded_tail_call_target_is_known_pure_helper(target)
-                && !args.iter().any(suffix_expr_contains_call)
-        }
-        other => !suffix_expr_contains_call(other),
-    }
 }
 
 /// How many blocks the search for a reader of a compare block's work may
