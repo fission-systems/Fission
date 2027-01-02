@@ -5,7 +5,8 @@
 
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
-    CallOutcome, EmulatorHarness, Grounding, RunPlan, check_ground_truth_report, decompile_one,
+    CallOutcome, CallStub, DEFAULT_SEED, EmulatorHarness, Grounding, InitialState, RunPlan,
+    StubbedEnd, call_sites, check_ground_truth_report, decompile_one,
 };
 use fission_emulator::os::linux::image_info::{DEFAULT_PIE_BASE_64, PiePlacement};
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
@@ -187,4 +188,26 @@ fn a_process_placement_moves_a_pie_off_address_zero() {
     let mut harness = process_harness(&pie(RETURN_ADDRESS_OF_G, 0));
 
     assert_eq!(returned(&mut harness), DEFAULT_PIE_BASE_64 + GLOBAL);
+}
+
+#[test]
+fn verify_keeps_the_pie_header_out_of_page_zero() {
+    // mov rax, [8]; ret
+    let binary = pie(&[0x48, 0x8b, 0x04, 0x25, 8, 0, 0, 0, 0xc3], 0);
+    let mut harness = verify_harness(&binary);
+    let state = InitialState::new(DEFAULT_SEED, 1);
+    let expected = u64::from_le_bytes(std::array::from_fn(|i| state.memory_byte(8 + i as u64)));
+    assert_ne!(expected, 0, "the ELF header has zeros at offsets 8..16");
+
+    let flow = call_sites(&binary, CODE).expect("decode");
+    harness.begin_run(CODE, &[], &state).expect("prepare");
+    let run = harness
+        .run_prepared(&flow, &CallStub::returning(&|_| 0))
+        .expect("run");
+    assert!(
+        matches!(run.end, StubbedEnd::Returned(value) if value == expected),
+        "{:?}",
+        run.end
+    );
+    assert_eq!(harness.baseline_byte(8), None);
 }
