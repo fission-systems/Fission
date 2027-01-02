@@ -27,7 +27,7 @@ use fission_midend_core::ir::{
     StmtOrigin, ValidationMode,
 };
 use fission_midend_prehir::{
-    BlockId, FlatBlock, FlatPreHirFunction, FlatSwitchCase, FlatTerm, PreHirExpr,
+    BlockId, FlatBlock, FlatPreHirFunction, FlatSwitchCase, FlatTerm, PreHirExpr, PreHirStmt,
 };
 use fission_midend_ssa::call_effects::active_register_space;
 use fission_midend_ssa::dynamic_guards::{PointerResolver, compute_exact_stack_offsets};
@@ -73,10 +73,12 @@ pub fn build_flat_prehir(
         ));
     }
 
-    let split = split_and_normalize_cfg(pcode, binary);
+    let split = split_and_normalize_cfg(pcode, options, binary, type_context);
     if split.pcode.blocks.is_empty() {
         return Err(MlilPreviewError::UnsupportedPattern("builder_v2_empty_cfg"));
     }
+    fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
+    MlilPreviewError::work_budget_checkpoint()?;
 
     let ssa_config =
         SsaBuildConfig::with_call_effects().with_extra_roots(split.landing_pads.iter().copied());
@@ -88,6 +90,8 @@ pub fn build_flat_prehir(
         type_context,
         &ssa_config,
     );
+    fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
+    MlilPreviewError::work_budget_checkpoint()?;
 
     if cfg!(debug_assertions) || ValidationMode::from_env() != ValidationMode::Off {
         validate_scalar_ssa_with_config(
@@ -124,8 +128,13 @@ pub fn build_flat_prehir(
         &idom,
         active_reg_space,
         options,
+        type_context,
         &register_namer,
     );
+    let func_returns_void = !return_reaching.is_empty()
+        && return_reaching
+            .values()
+            .all(|r| r.primary_run.is_none() && r.float_run.is_none());
     let tail_calls = compute_tail_call_reaching_values(
         &split.pcode,
         &split.term_targets,
@@ -136,6 +145,7 @@ pub fn build_flat_prehir(
         options,
         type_context,
         &register_namer,
+        func_returns_void,
     );
     let exact_stack_offsets = compute_exact_stack_offsets(&split.pcode, &ssa, options);
     let liveness = compute_live_slice(
@@ -191,6 +201,8 @@ pub fn build_flat_prehir(
     };
 
     for (block_idx, pcode_block) in split.pcode.blocks.iter().enumerate() {
+        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
+        MlilPreviewError::work_budget_checkpoint()?;
         let mut stmts = Vec::new();
         let mut only_computes = true;
         for (op_idx, op) in pcode_block.ops.iter().enumerate() {
@@ -201,6 +213,8 @@ pub fn build_flat_prehir(
             if !liveness.live_ops.contains(&site) {
                 continue;
             }
+            fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
+            MlilPreviewError::work_budget_checkpoint()?;
             if matches!(
                 op.opcode,
                 PcodeOpcode::Store
@@ -357,9 +371,32 @@ pub fn build_flat_prehir(
         &mut landing_pads,
         entry_inits,
     );
+    MlilPreviewError::work_budget_checkpoint()?;
     prune_unused_piece_extracts(&mut tables, &mut blocks);
+    MlilPreviewError::work_budget_checkpoint()?;
     fold::fold_single_use_temps(&mut tables, &mut blocks);
+    MlilPreviewError::work_budget_checkpoint()?;
 
+    let has_bare_return = blocks.iter().any(|b| {
+        matches!(b.term, FlatTerm::Return { value: None, .. })
+            || matches!(
+                b.term,
+                FlatTerm::Leave {
+                    stmt: PreHirStmt::Return(None, _)
+                }
+            )
+    });
+    let has_value_return = blocks.iter().any(|b| {
+        matches!(b.term, FlatTerm::Return { value: Some(_), .. })
+            || matches!(
+                b.term,
+                FlatTerm::Leave {
+                    stmt: PreHirStmt::Return(Some(_), _)
+                }
+            )
+    });
+    let surface_return_type_name =
+        (has_bare_return && !has_value_return).then(|| "void".to_string());
     let abi = build_abi_contract(options, &register_namer);
     Ok(FlatPreHirFunction {
         name: name.to_string(),
@@ -370,7 +407,7 @@ pub fn build_flat_prehir(
         bindings: tables.bindings,
         param_ids: tables.param_ids,
         return_type,
-        surface_return_type_name: None,
+        surface_return_type_name,
         abi,
         metadata,
         stats: NirBuildStats::default(),

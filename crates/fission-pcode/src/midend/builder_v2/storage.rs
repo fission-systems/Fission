@@ -122,10 +122,197 @@ fn can_carry_float_value(pcode: &PcodeFunction, ssa: &NirScalarSsa, val_id: SsaV
     }
 }
 
+/// Build an [`AbiState`](fission_midend_core::AbiState) when floating-point
+/// argument registers are counted independently of integer argument slots.
+pub(super) fn float_bank_abi(
+    options: &MlilPreviewOptions,
+) -> Option<fission_midend_core::AbiState> {
+    if options.cspec_float_shares_int_slots {
+        return None;
+    }
+    Some(
+        fission_midend_core::AbiState::new(
+            options.calling_convention,
+            options.is_64bit,
+            options.pointer_size,
+            0,
+        )
+        .with_float_params(
+            options.cspec_float_param_offsets.clone(),
+            options.cspec_float_shares_int_slots,
+        )
+        .with_float_param_regs(options.cspec_float_param_regs.clone()),
+    )
+}
+
+fn is_only_self_cancelling_entry_use(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    liveness: &LiveSlice,
+    val_id: SsaValueId,
+) -> bool {
+    if ssa
+        .phis
+        .values()
+        .flatten()
+        .any(|phi| phi.operands.iter().any(|op| op.value == val_id))
+    {
+        return false;
+    }
+    let mut saw_consumer = false;
+    for &site in &liveness.live_ops {
+        let Some(op) = pcode
+            .blocks
+            .get(site.block as usize)
+            .and_then(|b| b.ops.get(site.op as usize))
+        else {
+            continue;
+        };
+        let mut reads_val = false;
+        for in_idx in 0..op.inputs.len() {
+            let use_site = SsaUseSite {
+                block: site.block,
+                op: site.op,
+                input: in_idx as u32,
+            };
+            if ssa
+                .operation_inputs
+                .get(&use_site)
+                .is_some_and(|pieces| pieces.iter().any(|p| p.value == val_id))
+            {
+                reads_val = true;
+                break;
+            }
+        }
+        if !reads_val {
+            continue;
+        }
+        saw_consumer = true;
+        if !matches!(
+            op.opcode,
+            PcodeOpcode::IntXor | PcodeOpcode::IntSub | PcodeOpcode::FloatSub
+        ) || op.inputs.len() < 2
+        {
+            return false;
+        }
+        let in0 = SsaUseSite {
+            block: site.block,
+            op: site.op,
+            input: 0,
+        };
+        let in1 = SsaUseSite {
+            block: site.block,
+            op: site.op,
+            input: 1,
+        };
+        let same_single = |use_site: SsaUseSite| {
+            ssa.operation_inputs
+                .get(&use_site)
+                .is_some_and(|pieces| pieces.len() == 1 && pieces[0].value == val_id)
+        };
+        if !same_single(in0) || !same_single(in1) {
+            return false;
+        }
+    }
+    saw_consumer
+}
+
+fn input_value_used_as_int_bits(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    liveness: &LiveSlice,
+    float_values: &BTreeSet<SsaValueId>,
+    abi: &fission_midend_core::AbiState,
+    register_namer: &RegisterNamer,
+    val_id: SsaValueId,
+) -> bool {
+    if float_values.contains(&val_id) {
+        return false;
+    }
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![(val_id, 0u32, false)];
+    while let Some((cur_id, depth, from_non_float_reg)) = stack.pop() {
+        if !visited.insert(cur_id) {
+            continue;
+        }
+        let mut saw_consumer = false;
+        for &site in &liveness.live_ops {
+            let Some(op) = pcode
+                .blocks
+                .get(site.block as usize)
+                .and_then(|b| b.ops.get(site.op as usize))
+            else {
+                continue;
+            };
+            let mut matched_input_idx = None;
+            for in_idx in 0..op.inputs.len() {
+                let use_site = SsaUseSite {
+                    block: site.block,
+                    op: site.op,
+                    input: in_idx as u32,
+                };
+                if ssa
+                    .operation_inputs
+                    .get(&use_site)
+                    .is_some_and(|pieces| pieces.iter().any(|p| p.value == cur_id))
+                {
+                    matched_input_idx = Some(in_idx);
+                    break;
+                }
+            }
+            let Some(in_idx) = matched_input_idx else {
+                continue;
+            };
+            saw_consumer = true;
+            match op.opcode {
+                PcodeOpcode::Copy | PcodeOpcode::Cast => {
+                    if let Some(out) = op.output.as_ref() {
+                        let out_is_reg = is_register_space_id(out.space_id);
+                        let out_is_float_reg = out_is_reg
+                            && register_namer
+                                .hw_name_at(out.offset, out.size)
+                                .is_some_and(|name| abi.is_float_register(&name));
+                        if out_is_float_reg {
+                            continue;
+                        }
+                        if depth < 4
+                            && let Some(pieces) = ssa.operation_outputs.get(&site)
+                            && pieces.len() == 1
+                        {
+                            stack.push((pieces[0].value, depth + 1, out_is_reg));
+                        } else if out_is_reg {
+                            return true;
+                        }
+                    }
+                }
+                PcodeOpcode::Store => {
+                    if in_idx + 1 != op.inputs.len() {
+                        return true;
+                    }
+                }
+                PcodeOpcode::Call
+                | PcodeOpcode::CallInd
+                | PcodeOpcode::CallOther
+                | PcodeOpcode::Return
+                | PcodeOpcode::MultiEqual
+                | PcodeOpcode::Indirect => {}
+                opcode if is_float_producing_op(opcode) || is_float_consuming_op(opcode) => {}
+                _ => return true,
+            }
+        }
+        if from_non_float_reg && !saw_consumer {
+            return true;
+        }
+    }
+    false
+}
+
 fn infer_float_values(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     liveness: &LiveSlice,
+    float_abi: Option<&fission_midend_core::AbiState>,
+    register_namer: &RegisterNamer,
 ) -> BTreeSet<SsaValueId> {
     let mut float_vals = BTreeSet::new();
     let mut worklist = Vec::new();
@@ -222,6 +409,52 @@ fn infer_float_values(
         if let Some(neighbors) = copy_edges.get(&vid) {
             for &next in neighbors {
                 seed(next, &mut float_vals, &mut worklist);
+            }
+        }
+    }
+    if let Some(abi) = float_abi {
+        let mut entry_float_seeds = Vec::new();
+        for &val_id in &liveness.live_values {
+            let Some(value) = ssa.value(val_id) else {
+                continue;
+            };
+            if value.definition != SsaValueDefinition::Input
+                || !is_register_space_id(value.storage.space_id)
+                || !matches!(value.storage.size, 2 | 4 | 8)
+                || float_vals.contains(&val_id)
+            {
+                continue;
+            }
+            let Some(hw) = register_namer.hw_name_at(value.storage.offset, value.storage.size)
+            else {
+                continue;
+            };
+            let Some(carrier) = abi.independent_float_param_carrier_for_name(&hw) else {
+                continue;
+            };
+            if carrier.bits == value.storage.size * 8
+                && !is_only_self_cancelling_entry_use(pcode, ssa, liveness, val_id)
+                && !input_value_used_as_int_bits(
+                    pcode,
+                    ssa,
+                    liveness,
+                    &float_vals,
+                    abi,
+                    register_namer,
+                    val_id,
+                )
+            {
+                entry_float_seeds.push(val_id);
+            }
+        }
+        for vid in entry_float_seeds {
+            seed(vid, &mut float_vals, &mut worklist);
+        }
+        while let Some(vid) = worklist.pop() {
+            if let Some(neighbors) = copy_edges.get(&vid) {
+                for &next in neighbors {
+                    seed(next, &mut float_vals, &mut worklist);
+                }
             }
         }
     }
@@ -348,7 +581,7 @@ pub(super) fn build_abi_contract(
     preserved.sort();
     preserved.dedup();
     let mut return_values = Vec::new();
-    if let Some(ret_off) = options.cspec_return_offset.or(register_namer.return_offset) {
+    if let Some(ret_off) = super::lower_op::primary_return_offset(options, register_namer) {
         return_values = names_matching_offsets(options, &[ret_off], word);
     }
     let thread_pointer: Vec<String> = register_namer
@@ -679,7 +912,9 @@ impl V2Tables {
             }
         }
 
-        let float_values = infer_float_values(pcode, ssa, liveness);
+        let float_abi = float_bank_abi(options);
+        let float_values =
+            infer_float_values(pcode, ssa, liveness, float_abi.as_ref(), register_namer);
 
         // Allocate bindings only for demand-live, non-hard-control SSA values.
         // Demand-live stack-pointer values are allowed so raw `offset == 0`
@@ -750,10 +985,61 @@ impl V2Tables {
                 SsaValueDefinition::Input | SsaValueDefinition::Phi { .. } => Vec::new(),
             };
 
+            let entry_float_info = if value.definition == SsaValueDefinition::Input
+                && is_reg
+                && containing_param.is_none()
+                && matches!(value.storage.size, 2 | 4 | 8)
+                && let Some(abi) = float_abi.as_ref()
+                && let Some(hw) =
+                    register_namer.hw_name_at(value.storage.offset, value.storage.size)
+                && let Some(carrier) = abi.independent_float_param_carrier_for_name(&hw)
+                && let Some(positions) = abi.independent_float_bank_positions(&hw)
+                && carrier.bits == value.storage.size * 8
+                && !is_only_self_cancelling_entry_use(pcode, ssa, liveness, value.id)
+            {
+                let as_bits = input_value_used_as_int_bits(
+                    pcode,
+                    ssa,
+                    liveness,
+                    &float_values,
+                    abi,
+                    register_namer,
+                    value.id,
+                );
+                Some((
+                    hw.to_ascii_lowercase(),
+                    positions.start,
+                    carrier.bits,
+                    as_bits,
+                ))
+            } else {
+                None
+            };
+
             // Preserve canonical SLA names for non-parameter register `Input`
             // bindings (e.g. `xer_so`, `fs_offset`) so machine-state verifiers
             // bind them to the entry register instead of failing as undeclared.
-            let name = if value.definition == SsaValueDefinition::Input
+            // Independent-bank float parameters get `in_{reg}` / `in_{reg}_bits`
+            // with `NirBindingOrigin::EntryFloatRegister` for promotion.
+            let name = if let Some((ref hw_lower, _, _, as_bits)) = entry_float_info {
+                let base = if as_bits {
+                    format!("in_{hw_lower}_bits")
+                } else {
+                    format!("in_{hw_lower}")
+                };
+                if used_names.insert(base.clone()) {
+                    base
+                } else {
+                    let mut suffix = 1u32;
+                    loop {
+                        let cand = format!("{base}_{suffix}");
+                        if used_names.insert(cand.clone()) {
+                            break cand;
+                        }
+                        suffix += 1;
+                    }
+                }
+            } else if value.definition == SsaValueDefinition::Input
                 && is_reg
                 && containing_param.is_none()
                 && let Some(hw) = register_namer
@@ -771,21 +1057,28 @@ impl V2Tables {
                 fallback
             };
 
-            let val_ty = if float_values.contains(&value.id)
-                && !matches!(float_type(value.storage.size), NirType::Unknown)
-            {
-                float_type(value.storage.size)
+            let (val_ty, origin) = if let Some((_, position, bits, as_bits)) = entry_float_info {
+                let ty = if as_bits {
+                    uint_type(value.storage.size)
+                } else {
+                    float_type(value.storage.size)
+                };
+                (
+                    ty,
+                    Some(NirBindingOrigin::EntryFloatRegister { position, bits }),
+                )
             } else {
-                uint_type(value.storage.size)
+                let ty = if float_values.contains(&value.id)
+                    && !matches!(float_type(value.storage.size), NirType::Unknown)
+                {
+                    float_type(value.storage.size)
+                } else {
+                    uint_type(value.storage.size)
+                };
+                (ty, Some(NirBindingOrigin::Temp))
             };
-            let id = tables.alloc_binding(
-                name,
-                val_ty,
-                storage,
-                Some(NirBindingOrigin::Temp),
-                register_origin,
-                instr_addrs,
-            );
+            let id =
+                tables.alloc_binding(name, val_ty, storage, origin, register_origin, instr_addrs);
             tables.ssa_value_binding[value.id.0 as usize] = Some(id);
 
             // If this Input value is a sub-piece of a formal parameter register,

@@ -11,7 +11,7 @@ use fission_cspec::RegisterNamer;
 use fission_midend_core::ir::{
     MlilPreviewOptions, NirScalarSsa, PreviewTypeContext, SsaCallKind, SsaDynamicGuardKind,
     SsaGuardRangePrecision, SsaMemoryRegion, SsaOpSite, SsaStorageKey, SsaUseSite,
-    SsaValueDefinition, SsaValueId,
+    SsaValueDefinition, SsaValueId, sanitize_c_identifier,
 };
 use fission_midend_ssa::dynamic_guards::{PointerResolver, is_call_return_address_scaffold_sub};
 use fission_pcode_ir::space::{PcodeSpaceNumbering, is_register_space_id};
@@ -23,7 +23,9 @@ use super::lower_op::{
     RecoveredTailCall, ReturnReaching, TailCallArg, const_u64, float_return_reaching_run,
     return_reaching_run,
 };
-use super::storage::{ControlRegs, is_float_producing_op, register_width_at, stack_arg_base};
+use super::storage::{
+    ControlRegs, float_bank_abi, is_float_producing_op, register_width_at, stack_arg_base,
+};
 use super::switch::ResolvedBranchInd;
 
 const MAX_STACK_WALK_DEPTH: usize = 16;
@@ -64,8 +66,118 @@ pub(super) fn is_terminal_callother_artifact(
         || (resolved_branch_inds.contains_key(&block_idx) && last.opcode == PcodeOpcode::BranchInd)
 }
 
+/// Resolve a target address using `call_target_refs`, `iat_target_refs`, or
+/// `call_targets`, honoring `ambiguous_call_targets` and sanitizing to a C identifier.
+pub(super) fn resolve_target_name_by_addr(
+    addr: u64,
+    type_context: Option<&PreviewTypeContext>,
+) -> Option<String> {
+    let ctx = type_context?;
+    if ctx.ambiguous_call_targets.contains(&addr) {
+        return None;
+    }
+    ctx.call_target_refs
+        .get(&addr)
+        .or_else(|| ctx.iat_target_refs.get(&addr))
+        .map(|target| sanitize_c_identifier(&target.symbol))
+        .or_else(|| {
+            ctx.call_targets
+                .get(&addr)
+                .map(|n| sanitize_c_identifier(n))
+        })
+}
+
+fn resolve_iat_load_target(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    site: SsaOpSite,
+    type_context: Option<&PreviewTypeContext>,
+) -> Option<(u64, String)> {
+    let ctx = type_context?;
+    let mut visited = BTreeSet::new();
+    let mut use_site = SsaUseSite {
+        block: site.block,
+        op: site.op,
+        input: 0,
+    };
+    for _ in 0..8 {
+        let pieces = ssa.operation_inputs.get(&use_site)?;
+        if pieces.len() != 1 {
+            return None;
+        }
+        let val_id = pieces[0].value;
+        if !visited.insert(val_id) {
+            return None;
+        }
+        let value = ssa.value(val_id)?;
+        let SsaValueDefinition::Operation(def_site) = value.definition else {
+            return None;
+        };
+        let def_op = pcode
+            .blocks
+            .get(def_site.block as usize)?
+            .ops
+            .get(def_site.op as usize)?;
+        match def_op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt => {
+                if def_op.opcode == PcodeOpcode::Copy
+                    && let Some(in_vn) = def_op.inputs.first()
+                    && !in_vn.is_constant
+                    && !is_register_space_id(in_vn.space_id)
+                    && !ctx.ambiguous_call_targets.contains(&in_vn.offset)
+                    && let Some(target_ref) = ctx.iat_target_refs.get(&in_vn.offset)
+                {
+                    let copy_in = SsaUseSite {
+                        block: def_site.block,
+                        op: def_site.op,
+                        input: 0,
+                    };
+                    let is_direct_entry_or_ram = match ssa.operation_inputs.get(&copy_in) {
+                        None => true,
+                        Some(in_pieces) => {
+                            in_pieces.len() == 1
+                                && ssa
+                                    .value(in_pieces[0].value)
+                                    .is_some_and(|v| v.definition == SsaValueDefinition::Input)
+                        }
+                    };
+                    if is_direct_entry_or_ram {
+                        return Some((in_vn.offset, sanitize_c_identifier(&target_ref.symbol)));
+                    }
+                }
+                use_site = SsaUseSite {
+                    block: def_site.block,
+                    op: def_site.op,
+                    input: 0,
+                };
+            }
+            PcodeOpcode::Load => {
+                let ptr_idx = if def_op.inputs.len() >= 2 { 1 } else { 0 };
+                let ptr_vn = def_op.inputs.get(ptr_idx)?;
+                let raw = eval_const_varnode(
+                    pcode,
+                    ssa,
+                    def_site,
+                    ptr_idx,
+                    ptr_vn,
+                    0,
+                    &mut BTreeSet::new(),
+                )?;
+                let iat_addr = mask_to_bytes(raw as u64, ptr_vn.size);
+                if ctx.ambiguous_call_targets.contains(&iat_addr) {
+                    return None;
+                }
+                let target_ref = ctx.iat_target_refs.get(&iat_addr)?;
+                return Some((iat_addr, sanitize_c_identifier(&target_ref.symbol)));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Resolve a `CallInd` whose target operand folds to a constant code address
-/// (e.g. PC-relative `auipc + jalr` pairs).
+/// (e.g. PC-relative `auipc + jalr` pairs) or loads from a known PE IAT slot.
 pub(super) fn resolve_call_ind_target(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
@@ -77,13 +189,16 @@ pub(super) fn resolve_call_ind_target(
         return None;
     }
     let vn = op.inputs.first()?;
-    let raw = eval_const_varnode(pcode, ssa, site, 0, vn, 0, &mut BTreeSet::new())?;
-    let addr = mask_to_bytes(raw as u64, vn.size);
-    let name = type_context
-        .and_then(|ctx| ctx.call_targets.get(&addr))
-        .cloned()
-        .unwrap_or_else(|| format!("sub_{addr:x}"));
-    Some((addr, name))
+    if let Some(raw) = eval_const_varnode(pcode, ssa, site, 0, vn, 0, &mut BTreeSet::new()) {
+        let addr = mask_to_bytes(raw as u64, vn.size);
+        if type_context.is_some_and(|ctx| ctx.ambiguous_call_targets.contains(&addr)) {
+            return None;
+        }
+        let name = resolve_target_name_by_addr(addr, type_context)
+            .unwrap_or_else(|| format!("sub_{addr:x}"));
+        return Some((addr, name));
+    }
+    resolve_iat_load_target(pcode, ssa, site, type_context)
 }
 
 /// Returns `true` when a `Load` or `Store` targets a real memory address space
@@ -599,7 +714,14 @@ fn classify_entry_spill_source(
     ok
 }
 
-fn value_is_float_def_chain(pcode: &PcodeFunction, ssa: &NirScalarSsa, root: SsaValueId) -> bool {
+fn value_is_float_def_chain(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    options: &MlilPreviewOptions,
+    register_namer: &RegisterNamer,
+    root: SsaValueId,
+) -> bool {
+    let float_abi = float_bank_abi(options);
     let mut visited = BTreeSet::new();
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
@@ -610,7 +732,17 @@ fn value_is_float_def_chain(pcode: &PcodeFunction, ssa: &NirScalarSsa, root: Ssa
             continue;
         };
         match value.definition {
-            SsaValueDefinition::Input => {}
+            SsaValueDefinition::Input => {
+                if let Some(abi) = float_abi.as_ref()
+                    && is_register_space_id(value.storage.space_id)
+                    && matches!(value.storage.size, 2 | 4 | 8)
+                    && let Some(hw) =
+                        register_namer.hw_name_at(value.storage.offset, value.storage.size)
+                    && abi.independent_float_param_carrier_for_name(&hw).is_some()
+                {
+                    return true;
+                }
+            }
             SsaValueDefinition::Phi { block } => {
                 if let Some(phis) = ssa.phis.get(&block)
                     && let Some(phi) = phis.iter().find(|p| p.output == id)
@@ -894,9 +1026,9 @@ pub(super) fn compute_live_slice(
                 }
             } else if let Some(frun) =
                 float_return_reaching_run(block_idx, ssa, return_reaching, options)
-                && frun
-                    .iter()
-                    .any(|&(_, vid)| value_is_float_def_chain(pcode, ssa, vid))
+                && frun.iter().any(|&(_, vid)| {
+                    value_is_float_def_chain(pcode, ssa, options, register_namer, vid)
+                })
             {
                 for (_, val_id) in frun {
                     if live_values.insert(val_id) {

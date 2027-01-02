@@ -11,6 +11,8 @@ use fission_midend_core::ir::{
     SsaCallSiteEffect, SsaValueDefinition, SsaValueId,
 };
 
+use super::lower_op::value_is_written;
+
 /// One effective argument selected for a call, supervisor call, or tail call.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum EffectiveCallArg<'a> {
@@ -145,6 +147,29 @@ fn filter_supervisor_args<'a>(
     out
 }
 
+fn trim_written_float_pieces<'a>(
+    ssa: &NirScalarSsa,
+    pieces: &'a [SsaAccessPiece],
+    is_big_endian: bool,
+) -> &'a [SsaAccessPiece] {
+    if pieces.iter().all(|p| value_is_written(ssa, p.value)) {
+        return pieces;
+    }
+    if is_big_endian {
+        let start = pieces
+            .iter()
+            .rposition(|p| !value_is_written(ssa, p.value))
+            .map_or(0, |idx| idx + 1);
+        &pieces[start..]
+    } else {
+        let len = pieces
+            .iter()
+            .take_while(|p| value_is_written(ssa, p.value))
+            .count();
+        &pieces[..len]
+    }
+}
+
 fn filter_abi_args<'a>(
     ssa: &'a NirScalarSsa,
     effect: &'a SsaCallSiteEffect,
@@ -211,17 +236,28 @@ fn filter_abi_args<'a>(
         }
     }
 
-    let mut next_float = 0usize;
-    let mut float_stopped = false;
-    for (fslot_idx, (pieces, _)) in float_slots {
-        if options.cspec_float_shares_int_slots && locked.is_some_and(|n| fslot_idx >= n) {
-            break;
-        }
-        let clobbered = pieces_are_clobbered(ssa, pieces);
-        if float_stopped || fslot_idx != next_float || clobbered {
-            float_stopped = true;
-        } else {
-            out.push(EffectiveCallArg::Pieces(pieces));
+    let max_written_float = float_slots
+        .iter()
+        .filter(|(_, (pieces, _))| {
+            !pieces_are_clobbered(ssa, pieces)
+                && !trim_written_float_pieces(ssa, pieces, options.is_big_endian).is_empty()
+        })
+        .map(|(&idx, _)| idx)
+        .max();
+    if let Some(max_fslot) = max_written_float {
+        let mut next_float = 0usize;
+        for (fslot_idx, (pieces, _)) in float_slots {
+            if fslot_idx > max_fslot
+                || (options.cspec_float_shares_int_slots && locked.is_some_and(|n| fslot_idx >= n))
+            {
+                break;
+            }
+            if fslot_idx != next_float || pieces_are_clobbered(ssa, pieces) {
+                break;
+            }
+            let trimmed = trim_written_float_pieces(ssa, pieces, options.is_big_endian);
+            let chosen = if trimmed.is_empty() { pieces } else { trimmed };
+            out.push(EffectiveCallArg::Pieces(chosen));
             next_float = fslot_idx + 1;
         }
     }
