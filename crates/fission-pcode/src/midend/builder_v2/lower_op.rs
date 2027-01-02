@@ -26,10 +26,13 @@ use super::calls::{EffectiveCallArg, effective_call_args, is_call_clobber_value}
 use super::cfg_split::SplitTermTarget;
 use super::literals::LiteralResolver;
 use super::liveness::{
-    LiveSlice, eval_const_value, is_terminal_callother_artifact, resolve_call_ind_target,
-    resolve_target_name_by_addr,
+    LiveSlice, eval_const_value, is_self_cancelling_int_op, is_terminal_callother_artifact,
+    resolve_call_ind_target, resolve_target_name_by_addr,
 };
-use super::storage::{ControlRegs, V2Tables, float_type, register_width_at, sint_type, uint_type};
+use super::storage::{
+    ControlRegs, V2Tables, float_type, is_entry_memory_load, register_width_at, sint_type,
+    uint_type,
+};
 use super::switch::ResolvedBranchInd;
 
 /// Extract the raw unsigned constant value of a constant varnode, masked to `vn.size` bytes.
@@ -1614,15 +1617,7 @@ impl<'a> OpLowerer<'a> {
             && let Some(pieces) = self.ssa.operation_outputs.get(&site).cloned()
             && let Some(addr_expr) = self.exact_stack_addr_for_pieces(&pieces)
         {
-            self.write_access_pieces(
-                site,
-                &pieces,
-                output.offset,
-                output.size,
-                addr_expr,
-                origin,
-                stmts,
-            );
+            self.write_op_output(site, op, addr_expr, origin, stmts);
             return Ok(());
         }
 
@@ -1652,15 +1647,7 @@ impl<'a> OpLowerer<'a> {
             )
             && let Some(addr_expr) = self.literals.resolve_constant(addr as u64, output.size)
         {
-            self.write_access_pieces(
-                site,
-                &pieces,
-                output.offset,
-                output.size,
-                addr_expr,
-                origin,
-                stmts,
-            );
+            self.write_op_output(site, op, addr_expr, origin, stmts);
             return Ok(());
         }
 
@@ -1720,6 +1707,12 @@ impl<'a> OpLowerer<'a> {
             | PcodeOpcode::IntLeft => {
                 let output = op.output.as_ref().ok_or(MlilPreviewError::LoweringFailed)?;
                 let ty = uint_type(output.size);
+                // Self-cancelling integer zero idioms (`x ^ x`, `x - x`) produce 0
+                // without reading entry state (never apply to floats: NaN/Inf).
+                if is_self_cancelling_int_op(self.ssa, self.numbering, site, op) {
+                    self.write_op_output(site, op, PreHirExpr::Const(0, ty), origin, stmts);
+                    return Ok(());
+                }
                 // Call return-address push scaffolds (`sp -= word; store [sp], ret; call`)
                 // are undone by the callee's return, so lower them as an identity copy
                 // to keep dynamic-SP functions from drifting by `-word` per call.
@@ -2250,7 +2243,15 @@ impl<'a> OpLowerer<'a> {
                     .liveness
                     .exact_stack_mem
                     .get(&site)
-                    .and_then(|&(offset, size)| self.tables.stack_slot_binding(offset, size))
+                    .and_then(|&(offset, size)| {
+                        if is_entry_memory_load(self.ssa, site)
+                            && let Some((_, _, bid)) =
+                                self.tables.mutated_entry_stack_param_for(offset, size)
+                        {
+                            return Some(bid);
+                        }
+                        self.tables.stack_slot_binding(offset, size)
+                    })
                     .map(|bid| self.tables.binding_type(bid).clone());
                 let ty = if (out_is_float || matches!(slot_ty, Some(NirType::Float { .. })))
                     && !matches!(float_type(output.size), NirType::Unknown)
@@ -2260,6 +2261,40 @@ impl<'a> OpLowerer<'a> {
                     uint_type(output.size)
                 };
                 if let Some(&(offset, size)) = self.liveness.exact_stack_mem.get(&site) {
+                    if is_entry_memory_load(self.ssa, site)
+                        && let Some((s_off, s_sz, param_id)) =
+                            self.tables.mutated_entry_stack_param_for(offset, size)
+                    {
+                        let param_name = self.tables.binding_name(param_id).to_string();
+                        let val_expr = if s_off == offset && s_sz == size {
+                            cast_expr(PreHirExpr::Var(param_name), ty)
+                        } else {
+                            let rel = offset.saturating_sub(s_off) as u64;
+                            let shift_bytes = if self.options.is_big_endian {
+                                u64::from(s_sz)
+                                    .saturating_sub(rel)
+                                    .saturating_sub(u64::from(size))
+                            } else {
+                                rel
+                            };
+                            let slot_ty = uint_type(s_sz);
+                            let mut expr = cast_expr(PreHirExpr::Var(param_name), slot_ty.clone());
+                            if shift_bytes > 0 {
+                                expr = PreHirExpr::Binary {
+                                    op: PreHirBinaryOp::Shr,
+                                    lhs: Box::new(expr),
+                                    rhs: Box::new(PreHirExpr::Const(
+                                        (shift_bytes * 8) as i64,
+                                        slot_ty,
+                                    )),
+                                    ty: uint_type(s_sz),
+                                };
+                            }
+                            cast_expr(expr, ty)
+                        };
+                        self.write_op_output(site, op, val_expr, origin, stmts);
+                        return Ok(());
+                    }
                     if let Some(slot_id) = self.tables.stack_slot_binding(offset, size) {
                         let slot_name = self.tables.binding_name(slot_id).to_string();
                         let val_expr = if self.liveness.escaped_stack_offsets.contains(&offset) {

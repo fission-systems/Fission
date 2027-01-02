@@ -24,7 +24,7 @@ use fission_cspec::RegisterNamer;
 use fission_loader::loader::LoadedBinary;
 use fission_midend_core::ir::{
     MlilPreviewError, MlilPreviewOptions, NirBuildStats, NirType, PreviewTypeContext, SsaOpSite,
-    StmtOrigin, ValidationMode,
+    StmtOrigin, ValidationMode, sanitize_c_identifier,
 };
 use fission_midend_prehir::{
     BlockId, FlatBlock, FlatPreHirFunction, FlatSwitchCase, FlatTerm, PreHirExpr, PreHirStmt,
@@ -59,10 +59,24 @@ pub(crate) fn is_builder_v2_enabled() -> bool {
 /// Build an immutable [`FlatPreHirFunction`] directly from lifted `pcode`
 /// using `fission-midend-ssa` (explicit call effects + multi-entry roots) and
 /// `fission-cspec`.
+/// Resolve the canonical C-safe definition name from `call_target_refs` when
+/// available, matching the legacy call-site/definition naming rule.
+fn resolved_hir_function_name(
+    name: &str,
+    address: u64,
+    type_context: Option<&PreviewTypeContext>,
+) -> String {
+    let raw_name = type_context
+        .and_then(|context| context.call_target_refs.get(&address))
+        .map(|target| target.symbol.as_str())
+        .unwrap_or(name);
+    sanitize_c_identifier(raw_name)
+}
+
 pub fn build_flat_prehir(
     pcode: &PcodeFunction,
     name: &str,
-    _address: u64,
+    address: u64,
     options: &MlilPreviewOptions,
     binary: Option<&LoadedBinary>,
     type_context: Option<&PreviewTypeContext>,
@@ -397,9 +411,9 @@ pub fn build_flat_prehir(
     });
     let surface_return_type_name =
         (has_bare_return && !has_value_return).then(|| "void".to_string());
-    let abi = build_abi_contract(options, &register_namer);
+    let abi = build_abi_contract(options, &register_namer, type_context);
     Ok(FlatPreHirFunction {
-        name: name.to_string(),
+        name: resolved_hir_function_name(name, address, type_context),
         entry: BlockId(0),
         landing_pads,
         blocks,

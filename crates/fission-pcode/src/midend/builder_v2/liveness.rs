@@ -201,6 +201,179 @@ pub(super) fn resolve_call_ind_target(
     resolve_iat_load_target(pcode, ssa, site, type_context)
 }
 
+/// Returns `true` for integer zero-producing idioms (`x ^ x`, `x - x`) whose
+/// operands are identical non-constant, non-RAM varnodes or identical SSA value
+/// slices. Never applies to floating-point operations (NaN/Inf).
+pub(super) fn is_self_cancelling_int_op(
+    ssa: &NirScalarSsa,
+    numbering: PcodeSpaceNumbering,
+    site: SsaOpSite,
+    op: &PcodeOp,
+) -> bool {
+    if !matches!(op.opcode, PcodeOpcode::IntXor | PcodeOpcode::IntSub) || op.inputs.len() < 2 {
+        return false;
+    }
+    if !op.inputs[0].is_constant
+        && !numbering.is_address_space(op.inputs[0].space_id)
+        && op.inputs[0] == op.inputs[1]
+    {
+        return true;
+    }
+    let u0 = SsaUseSite {
+        block: site.block,
+        op: site.op,
+        input: 0,
+    };
+    let u1 = SsaUseSite {
+        block: site.block,
+        op: site.op,
+        input: 1,
+    };
+    matches!(
+        (ssa.operation_inputs.get(&u0), ssa.operation_inputs.get(&u1)),
+        (Some(p0), Some(p1))
+            if !p0.is_empty()
+                && p0.len() == p1.len()
+                && p0.iter().zip(p1).all(|(a, b)| a.value == b.value)
+    )
+}
+
+fn memory_reads_only_preserved_spills(
+    ssa: &NirScalarSsa,
+    load_site: SsaOpSite,
+    preserved_spill_sites: &BTreeSet<SsaOpSite>,
+) -> bool {
+    let Some(mem_inputs) = ssa.memory_operation_inputs.get(&load_site) else {
+        return false;
+    };
+    if mem_inputs.is_empty() {
+        return false;
+    }
+    let mut visited = BTreeSet::new();
+    let mut stack: Vec<_> = mem_inputs.iter().map(|p| p.value).collect();
+    while let Some(mem_id) = stack.pop() {
+        if !visited.insert(mem_id) {
+            continue;
+        }
+        let Some(mem_val) = ssa.memory_value(mem_id) else {
+            return false;
+        };
+        match mem_val.definition {
+            SsaValueDefinition::Operation(st_site) => {
+                if !preserved_spill_sites.contains(&st_site) {
+                    return false;
+                }
+            }
+            SsaValueDefinition::Input => return false,
+            SsaValueDefinition::Phi { block } => {
+                let Some(phis) = ssa.memory_phis.get(&block) else {
+                    return false;
+                };
+                let Some(phi) = phis.iter().find(|p| p.output == mem_id) else {
+                    return false;
+                };
+                if phi.operands.is_empty() {
+                    return false;
+                }
+                for operand in &phi.operands {
+                    stack.push(operand.value);
+                }
+            }
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn value_is_preserved_spill_or_reload(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    options: &MlilPreviewOptions,
+    register_namer: &RegisterNamer,
+    control: &ControlRegs,
+    int_param_offsets: &[u64],
+    float_param_offsets: &[u64],
+    exact_stack_mem: &BTreeMap<SsaOpSite, (i64, u32)>,
+    private_frame_limit: i64,
+    preserved_spill_sites: &BTreeSet<SsaOpSite>,
+    val_id: SsaValueId,
+    depth: usize,
+    visiting: &mut BTreeSet<SsaValueId>,
+) -> bool {
+    if depth >= 8 || !visiting.insert(val_id) {
+        return false;
+    }
+    let ok = (|| {
+        if classify_entry_spill_source(
+            pcode,
+            ssa,
+            options,
+            register_namer,
+            control,
+            int_param_offsets,
+            float_param_offsets,
+            true,
+            val_id,
+            0,
+            &mut BTreeSet::new(),
+        ) == Some(SpillKind::Preserved)
+        {
+            return true;
+        }
+        let Some(value) = ssa.value(val_id) else {
+            return false;
+        };
+        let SsaValueDefinition::Operation(def_site) = value.definition else {
+            return false;
+        };
+        let Some(op) = pcode
+            .blocks
+            .get(def_site.block as usize)
+            .and_then(|b| b.ops.get(def_site.op as usize))
+        else {
+            return false;
+        };
+        match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt => {
+                let use_site = SsaUseSite {
+                    block: def_site.block,
+                    op: def_site.op,
+                    input: 0,
+                };
+                ssa.operation_inputs.get(&use_site).is_some_and(|pieces| {
+                    !pieces.is_empty()
+                        && pieces.iter().all(|p| {
+                            value_is_preserved_spill_or_reload(
+                                pcode,
+                                ssa,
+                                options,
+                                register_namer,
+                                control,
+                                int_param_offsets,
+                                float_param_offsets,
+                                exact_stack_mem,
+                                private_frame_limit,
+                                preserved_spill_sites,
+                                p.value,
+                                depth + 1,
+                                visiting,
+                            )
+                        })
+                })
+            }
+            PcodeOpcode::Load => {
+                exact_stack_mem
+                    .get(&def_site)
+                    .is_some_and(|&(load_off, _)| load_off < private_frame_limit)
+                    && memory_reads_only_preserved_spills(ssa, def_site, preserved_spill_sites)
+            }
+            _ => false,
+        }
+    })();
+    visiting.remove(&val_id);
+    ok
+}
+
 /// Returns `true` when a `Load` or `Store` targets a real memory address space
 /// rather than a non-RAM internal space (such as register-window save spaces).
 pub(super) fn is_ram_mem_op(numbering: PcodeSpaceNumbering, op: &PcodeOp) -> bool {
@@ -927,6 +1100,72 @@ pub(super) fn compute_live_slice(
         }
     }
 
+    // Monotone fixpoint: propagate preserved-register spills through
+    // reload-to-re-spill pairs (e.g. tail-merged epilogue + prologue).
+    let mut preserved_spill_sites: BTreeSet<SsaOpSite> = candidate_spills
+        .iter()
+        .filter_map(|&(site, _, _, is_preserved)| is_preserved.then_some(site))
+        .collect();
+    for _ in 0..4 {
+        let mut added = Vec::new();
+        for (&site, &(off, sz)) in &exact_stack_mem {
+            if off >= private_frame_limit
+                || !ssa.dynamic_guards.contains_key(&site)
+                || spill_sites.contains(&site)
+            {
+                continue;
+            }
+            let Some(op) = pcode
+                .blocks
+                .get(site.block as usize)
+                .and_then(|b| b.ops.get(site.op as usize))
+            else {
+                continue;
+            };
+            if op.opcode != PcodeOpcode::Store {
+                continue;
+            }
+            let val_idx = op.inputs.len().saturating_sub(1);
+            let use_site = SsaUseSite {
+                block: site.block,
+                op: site.op,
+                input: val_idx as u32,
+            };
+            let Some(pieces) = ssa.operation_inputs.get(&use_site) else {
+                continue;
+            };
+            if !pieces.is_empty()
+                && pieces.iter().all(|p| {
+                    value_is_preserved_spill_or_reload(
+                        pcode,
+                        ssa,
+                        options,
+                        register_namer,
+                        control,
+                        int_param_offsets,
+                        float_param_offsets,
+                        &exact_stack_mem,
+                        private_frame_limit,
+                        &preserved_spill_sites,
+                        p.value,
+                        0,
+                        &mut BTreeSet::new(),
+                    )
+                })
+            {
+                added.push((site, off, sz));
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        for (site, off, sz) in added {
+            candidate_spills.push((site, off, sz, true));
+            spill_sites.insert(site);
+            preserved_spill_sites.insert(site);
+        }
+    }
+
     let escape_size_for = |off: i64| -> u32 {
         exact_stack_mem
             .iter()
@@ -1342,7 +1581,9 @@ pub(super) fn compute_live_slice(
                     for in_idx in 1..op.inputs.len() {
                         push_use_inputs(ssa, def_site, in_idx, &mut live_values, &mut worklist);
                     }
-                } else if !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                } else if !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    && !is_self_cancelling_int_op(ssa, numbering, def_site, op)
+                {
                     for in_idx in 0..op.inputs.len() {
                         push_use_inputs(ssa, def_site, in_idx, &mut live_values, &mut worklist);
                     }

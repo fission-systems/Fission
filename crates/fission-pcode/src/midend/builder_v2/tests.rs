@@ -1025,13 +1025,14 @@ fn aarch64_stack_arg_at_zero_offset_becomes_formal_param() {
         ],
     )]);
     let flat = build_and_validate(&pcode, "stack_arg0", &opts, None);
+    // AArch64 has 8 int register slots (0..8), so the first stack argument is param_9.
     assert_eq!(
         flat.param_ids.len(),
-        1,
-        "stack load at [sp + 0] must become param_1"
+        9,
+        "stack load at [sp + 0] must fill contiguous register slots 0..8 and become param_9"
     );
     assert!(matches!(
-        flat.storage(flat.binding(flat.param_ids[0]).unwrap().storage)
+        flat.storage(flat.binding(flat.param_ids[8]).unwrap().storage)
             .unwrap()
             .storage,
         FlatStorage::Stack {
@@ -4326,5 +4327,589 @@ fn unwritten_xmm_after_earlier_call_does_not_fabricate_float_param() {
         !has_float_call_arg,
         "earlier non-float call must receive only integer param_1 and zero float args: {:?}",
         flat.blocks
+    );
+}
+
+#[test]
+fn direct_ram_copy_of_resolved_global_emits_deref_store() {
+    let mut opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    opts.global_names.insert(0x1002c00, "g_tls_val".to_string());
+    let rax = reg_vn(&opts, "rax", 8);
+    let ram_dst = ram_target(0x1002da8, 8);
+    let val_const = Varnode {
+        space_id: 0,
+        offset: 0x1002c00,
+        size: 8,
+        is_constant: true,
+        constant_val: 0x1002c00,
+    };
+    let pcode = make_func(vec![(
+        0x1001768,
+        vec![
+            op(
+                0x1001765,
+                PcodeOpcode::Copy,
+                Some(rax),
+                vec![val_const.clone()],
+            ),
+            op(0x1001768, PcodeOpcode::Copy, Some(ram_dst), vec![val_const]),
+            op(0x1001773, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "ram_copy_global", &opts, None);
+    let has_deref_store = flat.blocks.iter().any(|b| {
+        b.stmts.iter().any(|s| {
+            matches!(
+                s,
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Deref { ptr, .. },
+                    rhs,
+                    ..
+                } if matches!(ptr.as_ref(), PreHirExpr::Const(0x1002da8, _))
+                    && (matches!(
+                        rhs,
+                        PreHirExpr::AddressOfGlobal(name) if name == "g_tls_val"
+                    ) || matches!(
+                        rhs,
+                        PreHirExpr::Cast { expr, .. }
+                            if matches!(expr.as_ref(), PreHirExpr::AddressOfGlobal(name) if name == "g_tls_val")
+                    ))
+            )
+        })
+    });
+    assert!(
+        has_deref_store,
+        "direct RAM-space Copy of constant global must emit Deref store to 0x1002da8 with g_tls_val: {:?}",
+        flat.blocks
+    );
+}
+
+#[test]
+fn gapped_stack_param_read_fills_contiguous_abi_param_slots() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rsp = reg_vn(&opts, "rsp", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    let ptr = uniq(0x310, 8);
+    let off_20 = Varnode {
+        space_id: 0,
+        offset: 0x20,
+        size: 8,
+        is_constant: true,
+        constant_val: 0x20,
+    };
+    let ram_space = Varnode {
+        space_id: 0,
+        offset: RAM,
+        size: 8,
+        is_constant: true,
+        constant_val: RAM as i64,
+    };
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::IntAdd,
+                Some(ptr.clone()),
+                vec![rsp, off_20],
+            ),
+            op(0x1004, PcodeOpcode::Load, Some(rax), vec![ram_space, ptr]),
+            op(0x1008, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "gapped_stack_param", &opts, None);
+    // SysV AMD64 has 6 int register slots (0..6); stack base=8, offset 0x20 -> slot_delta=3 -> ParamIndex(9).
+    let indices: Vec<usize> = flat
+        .param_ids
+        .iter()
+        .filter_map(|pid| match flat.bindings[pid.0 as usize].origin {
+            Some(NirBindingOrigin::ParamIndex(i)) => Some(i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        indices,
+        (0..=9).collect::<Vec<_>>(),
+        "stack parameter slots must be contiguous with no gaps: {:?}",
+        flat.bindings
+    );
+}
+
+#[test]
+fn reloaded_preserved_register_respill_does_not_leak_entry_reg() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rsp = reg_vn(&opts, "rsp", 8);
+    let rbx = reg_vn(&opts, "rbx", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    let ram_space = Varnode {
+        space_id: 0,
+        offset: RAM,
+        size: 8,
+        is_constant: true,
+        constant_val: RAM as i64,
+    };
+    let eight = Varnode {
+        space_id: 0,
+        offset: 8,
+        size: 8,
+        is_constant: true,
+        constant_val: 8,
+    };
+    let zero = Varnode {
+        space_id: 0,
+        offset: 0,
+        size: 8,
+        is_constant: true,
+        constant_val: 0,
+    };
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            // push rbx
+            op(
+                0x1000,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), eight.clone()],
+            ),
+            op(
+                0x1001,
+                PcodeOpcode::Store,
+                None,
+                vec![ram_space.clone(), rsp.clone(), rbx.clone()],
+            ),
+            // pop rbx
+            op(
+                0x1002,
+                PcodeOpcode::Load,
+                Some(rbx.clone()),
+                vec![ram_space.clone(), rsp.clone()],
+            ),
+            op(
+                0x1003,
+                PcodeOpcode::IntAdd,
+                Some(rsp.clone()),
+                vec![rsp.clone(), eight.clone()],
+            ),
+            // push rbx (re-spill of reloaded preserved spill)
+            op(
+                0x1004,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), eight],
+            ),
+            op(0x1005, PcodeOpcode::Store, None, vec![ram_space, rsp, rbx]),
+            op(0x1006, PcodeOpcode::Copy, Some(rax), vec![zero]),
+            op(0x1007, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "respill_preserved", &opts, None);
+    assert!(
+        !flat
+            .bindings
+            .iter()
+            .any(|b| b.name.eq_ignore_ascii_case("rbx")),
+        "reloaded preserved register re-spill must not leak entry rbx: {:?}",
+        flat.bindings
+    );
+}
+
+#[test]
+fn self_cancelling_int_xor_and_sub_lower_to_zero_without_entry_param() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rcx = reg_vn(&opts, "rcx", 8);
+    let ecx = reg_vn(&opts, "ecx", 4);
+    let rax = reg_vn(&opts, "rax", 8);
+    let eax = reg_vn(&opts, "eax", 4);
+    for (label, opcode) in [
+        ("xor_zero", PcodeOpcode::IntXor),
+        ("sub_zero", PcodeOpcode::IntSub),
+    ] {
+        let pcode = make_func(vec![(
+            0x1000,
+            vec![
+                op(
+                    0x1000,
+                    opcode,
+                    Some(eax.clone()),
+                    vec![ecx.clone(), ecx.clone()],
+                ),
+                op(
+                    0x1002,
+                    PcodeOpcode::IntZExt,
+                    Some(rax.clone()),
+                    vec![eax.clone()],
+                ),
+                op(0x1004, PcodeOpcode::Return, None, vec![]),
+            ],
+        )]);
+        let _ = &rcx;
+        let flat = build_and_validate(&pcode, label, &opts, None);
+        assert!(
+            flat.param_ids.is_empty(),
+            "{label} must not fabricate a parameter for self-cancelling op: {:?}",
+            flat.bindings
+        );
+        let ret_zero = flat.blocks.iter().any(|b| {
+            matches!(
+                &b.term,
+                FlatTerm::Return { value: Some(expr), .. } if format!("{expr:?}").contains("Const(0,")
+            )
+        });
+        assert!(
+            ret_zero,
+            "{label} must return constant 0: {:?}",
+            flat.blocks
+        );
+    }
+}
+
+#[test]
+fn variadic_fixed_arity_forces_passthrough_arg_and_keeps_trailing_args() {
+    use fission_midend_core::ir::{
+        CallEdgeKind, CallTargetProvenance, CallTargetRef, NirCallPrototypeSummary,
+    };
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rsi = reg_vn(&opts, "rsi", 8);
+    let rdx = reg_vn(&opts, "rdx", 8);
+    let rcx = reg_vn(&opts, "rcx", 8);
+    let zero = Varnode {
+        space_id: 0,
+        offset: 0,
+        size: 8,
+        is_constant: true,
+        constant_val: 0,
+    };
+    let fmt = Varnode {
+        space_id: 0,
+        offset: 0x415,
+        size: 8,
+        is_constant: true,
+        constant_val: 0x415,
+    };
+    let mut ctx = PreviewTypeContext::default();
+    ctx.call_target_refs.insert(
+        0x2000,
+        CallTargetRef {
+            address: Some(0x2000),
+            symbol: "error".to_string(),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Import,
+            confidence: 100,
+        },
+    );
+    ctx.call_prototype_summaries.insert(
+        "error".to_string(),
+        NirCallPrototypeSummary {
+            variadic_fixed_arity: Some(3),
+            min_arity: 3,
+            max_arity: 3,
+            ..NirCallPrototypeSummary::default()
+        },
+    );
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(0x1000, PcodeOpcode::Copy, Some(rcx), vec![rsi.clone()]),
+            op(0x1002, PcodeOpcode::Copy, Some(rdx), vec![fmt]),
+            op(0x1005, PcodeOpcode::Copy, Some(rsi), vec![zero]),
+            op(0x1008, PcodeOpcode::Call, None, vec![ram_target(0x2000, 8)]),
+            op(0x100d, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "call_error", &opts, Some(&ctx));
+    let args_len = flat.blocks.iter().find_map(|b| {
+        b.stmts.iter().find_map(|s| match s {
+            PreHirStmt::Expr(PreHirExpr::Call { target, args, .. }, _)
+            | PreHirStmt::Assign {
+                rhs: PreHirExpr::Call { target, args, .. },
+                ..
+            } if target == "error" => Some(args.len()),
+            _ => None,
+        })
+    });
+    assert_eq!(
+        args_len,
+        Some(4),
+        "variadic_fixed_arity=3 must force pass-through arg0 and preserve trailing args: {:?}",
+        flat.blocks
+    );
+}
+
+#[test]
+fn resolved_hir_function_name_uses_call_target_refs_and_sanitizes() {
+    use fission_midend_core::ir::{CallEdgeKind, CallTargetProvenance, CallTargetRef};
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let mut ctx = PreviewTypeContext::default();
+    ctx.call_target_refs.insert(
+        0x40125c,
+        CallTargetRef {
+            address: Some(0x40125c),
+            symbol: "ns.guarded".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    let pcode = make_func(vec![(
+        0x40125c,
+        vec![op(0x40125c, PcodeOpcode::Return, None, vec![])],
+    )]);
+    let flat = build_flat_prehir(&pcode, "guarded(int)", 0x40125c, &opts, None, Some(&ctx))
+        .expect("build_flat_prehir must succeed");
+    assert_eq!(
+        flat.name,
+        fission_midend_core::ir::sanitize_c_identifier("ns.guarded")
+    );
+}
+
+#[test]
+fn written_gap_and_mutated_stack_param_slots_use_stack_offset_locals() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rsp = reg_vn(&opts, "rsp", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    let rbx = reg_vn(&opts, "rbx", 8);
+    let rcx = reg_vn(&opts, "rcx", 8);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let r8d = reg_vn(&opts, "r8d", 4);
+    let r9d = reg_vn(&opts, "r9d", 4);
+    let ptr_10_a = uniq(0x410, 8);
+    let ptr_10_b = uniq(0x418, 8);
+    let ptr_10_c = uniq(0x420, 8);
+    let ptr_18_a = uniq(0x428, 8);
+    let ptr_18_b = uniq(0x430, 8);
+    let ptr_20 = uniq(0x438, 8);
+    let ram_space = Varnode {
+        space_id: 0,
+        offset: RAM,
+        size: 8,
+        is_constant: true,
+        constant_val: RAM as i64,
+    };
+    let const_i64 = |v: i64| Varnode {
+        space_id: 0,
+        offset: v as u64,
+        size: 8,
+        is_constant: true,
+        constant_val: v,
+    };
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            // [rsp + 0x10]: entry 8B read (param_8), then 4B store, then 4B read.
+            op(
+                0x1000,
+                PcodeOpcode::IntAdd,
+                Some(ptr_10_a.clone()),
+                vec![rsp.clone(), const_i64(0x10)],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::Load,
+                Some(rbx.clone()),
+                vec![ram_space.clone(), ptr_10_a],
+            ),
+            op(
+                0x1008,
+                PcodeOpcode::IntAdd,
+                Some(ptr_10_b.clone()),
+                vec![rsp.clone(), const_i64(0x10)],
+            ),
+            op(
+                0x100c,
+                PcodeOpcode::Store,
+                None,
+                vec![ram_space.clone(), ptr_10_b, r8d],
+            ),
+            op(
+                0x1010,
+                PcodeOpcode::IntAdd,
+                Some(ptr_10_c.clone()),
+                vec![rsp.clone(), const_i64(0x10)],
+            ),
+            op(
+                0x1014,
+                PcodeOpcode::Load,
+                Some(r9d.clone()),
+                vec![ram_space.clone(), ptr_10_c],
+            ),
+            // [rsp + 0x18]: gap slot never read at entry; 8B store then 8B read.
+            op(
+                0x1018,
+                PcodeOpcode::IntAdd,
+                Some(ptr_18_a.clone()),
+                vec![rsp.clone(), const_i64(0x18)],
+            ),
+            op(
+                0x101c,
+                PcodeOpcode::Store,
+                None,
+                vec![ram_space.clone(), ptr_18_a, rdi],
+            ),
+            op(
+                0x1020,
+                PcodeOpcode::IntAdd,
+                Some(ptr_18_b.clone()),
+                vec![rsp.clone(), const_i64(0x18)],
+            ),
+            op(
+                0x1024,
+                PcodeOpcode::Load,
+                Some(rcx.clone()),
+                vec![ram_space.clone(), ptr_18_b],
+            ),
+            // [rsp + 0x20]: read-only entry 8B read (param_10).
+            op(
+                0x1028,
+                PcodeOpcode::IntAdd,
+                Some(ptr_20.clone()),
+                vec![rsp, const_i64(0x20)],
+            ),
+            op(
+                0x102c,
+                PcodeOpcode::Load,
+                Some(rax.clone()),
+                vec![ram_space, ptr_20],
+            ),
+            // Combine all reads so every load/store remains live.
+            op(
+                0x1030,
+                PcodeOpcode::IntAdd,
+                Some(rax.clone()),
+                vec![rax.clone(), rbx],
+            ),
+            op(
+                0x1034,
+                PcodeOpcode::IntAdd,
+                Some(rax.clone()),
+                vec![rax.clone(), rcx.clone()],
+            ),
+            op(0x1038, PcodeOpcode::IntZExt, Some(rcx.clone()), vec![r9d]),
+            op(
+                0x103c,
+                PcodeOpcode::IntAdd,
+                Some(rax.clone()),
+                vec![rax, rcx],
+            ),
+            op(0x1040, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "gap_and_mutated_stack_params", &opts, None);
+
+    let indices: Vec<usize> = flat
+        .param_ids
+        .iter()
+        .filter_map(|pid| match flat.bindings[pid.0 as usize].origin {
+            Some(NirBindingOrigin::ParamIndex(i)) => Some(i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        indices,
+        (0..=9).collect::<Vec<_>>(),
+        "param_ids must be contiguous ParamIndex(0..=9): {:?}",
+        flat.bindings
+    );
+
+    let param_name_for = |slot: usize| {
+        flat.param_ids
+            .iter()
+            .map(|pid| &flat.bindings[pid.0 as usize])
+            .find(|b| b.origin == Some(NirBindingOrigin::ParamIndex(slot)))
+            .map(|b| b.name.clone())
+            .expect("param slot must exist")
+    };
+    let param8 = param_name_for(7);
+    let param9 = param_name_for(8);
+    let param10 = param_name_for(9);
+
+    let local_10 = flat
+        .bindings
+        .iter()
+        .find(|b| b.origin == Some(NirBindingOrigin::StackOffset(0x10)))
+        .expect("mutated stack param [rsp + 0x10] must have a StackOffset(0x10) local");
+    assert_eq!(
+        local_10.ty,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+        "mutated stack param 4B store must keep an exact 32-bit StackOffset(0x10) local: {local_10:?}"
+    );
+    let local_18 = flat
+        .bindings
+        .iter()
+        .find(|b| b.origin == Some(NirBindingOrigin::StackOffset(0x18)))
+        .expect("written gap slot [rsp + 0x18] must have a StackOffset(0x18) local");
+    assert!(
+        !flat
+            .bindings
+            .iter()
+            .any(|b| b.origin == Some(NirBindingOrigin::StackOffset(0x20))),
+        "read-only stack param [rsp + 0x20] must not allocate a StackOffset(0x20) local: {:?}",
+        flat.bindings
+    );
+
+    let stmts = &flat.blocks[0].stmts;
+    assert!(
+        !stmts.iter().any(|s| matches!(
+            s,
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs),
+                rhs: PreHirExpr::Var(rhs),
+                ..
+            } if lhs == &local_10.name && rhs == &param8
+        )),
+        "dominated post-store read of mutated stack param must not emit fabricated {local_name} = {param8} entry store: {stmts:?}",
+        local_name = local_10.name
+    );
+    assert!(
+        format!("{stmts:?}").contains(&format!("Var(\"{param8}\")")),
+        "entry 8B read of [rsp + 0x10] must read {param8} directly: {stmts:?}"
+    );
+    assert!(
+        !stmts.iter().any(|s| matches!(
+            s,
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs),
+                ..
+            } if lhs == &param8 || lhs == &param9
+        )),
+        "mutated/gap stack writes must not overwrite {param8} or {param9}: {stmts:?}"
+    );
+    assert!(
+        stmts.iter().any(|s| matches!(
+            s,
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs),
+                rhs,
+                ..
+            } if lhs == &local_10.name && !matches!(rhs, PreHirExpr::Binary { .. })
+        )),
+        "4B store must write directly to 32-bit {} without 64-bit bit-masking: {stmts:?}",
+        local_10.name
+    );
+    assert!(
+        stmts.iter().any(|s| match s {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs),
+                rhs,
+                ..
+            } if lhs == &local_18.name => match rhs {
+                PreHirExpr::Var(name) => name == "param_1",
+                PreHirExpr::Cast { expr, .. } => {
+                    matches!(expr.as_ref(), PreHirExpr::Var(name) if name == "param_1")
+                }
+                _ => false,
+            },
+            _ => false,
+        }),
+        "8B store to gap slot must write to {}: {stmts:?}",
+        local_18.name
+    );
+    assert!(
+        format!("{:?}", &flat.blocks[0]).contains(&format!("Var(\"{param10}\")")),
+        "read-only [rsp + 0x20] must read directly from {param10}: {:?}",
+        flat.blocks[0]
     );
 }

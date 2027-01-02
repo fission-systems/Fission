@@ -419,7 +419,11 @@ pub fn derive_call_site_specs(
                     };
 
                     let locked = proto_summary.and_then(|p| p.locked_exact_arity);
-                    let proven_min = proto_summary.and_then(|p| p.proven_min_arity).unwrap_or(0);
+                    let proven_min = proto_summary.map_or(0, |p| {
+                        p.proven_min_arity
+                            .unwrap_or(0)
+                            .max(p.variadic_fixed_arity.unwrap_or(0))
+                    });
                     let mut arg_varnodes = Vec::new();
                     let mut forced_varnodes = Vec::new();
                     push_abi_arg_varnodes(

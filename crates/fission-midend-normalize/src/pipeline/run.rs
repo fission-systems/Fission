@@ -20,9 +20,10 @@ use super::super::arith::{
 use super::super::cleanup::single_pred_label_inline;
 use super::super::cleanup::{
     apply_condexe_folding_pass, apply_deindirect_pass, apply_expand_load_pass,
-    apply_iblock_phi_elimination, apply_subvar_trim_pass, collapse_loop_exit_alias_returns,
-    prune_unreachable_after_terminal, recover_guarded_loop_tail_accumulator_returns,
-    rewrite_found_path_break_to_return, rewrite_orphan_loop_gotos_to_continue,
+    apply_iblock_phi_elimination_with_types, apply_subvar_trim_pass,
+    collapse_loop_exit_alias_returns, prune_unreachable_after_terminal,
+    recover_guarded_loop_tail_accumulator_returns, rewrite_found_path_break_to_return,
+    rewrite_orphan_loop_gotos_to_continue,
 };
 use super::super::cleanup::{
     apply_switch_norm_pass, canonicalize_minmax_conditional_returns, cast_elision_pass,
@@ -2761,7 +2762,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
         // Recurses into nested lists itself and only drops a diamond whose
         // value dies inside a nested list (overwrite / return); called on a
         // nested list it would take the list's end for the function's end.
-        if depth == 0 && apply_iblock_phi_elimination(stmts) {
+        if depth == 0 && apply_iblock_phi_elimination_with_types(stmts, options.binding_types) {
             changed = true;
             last_changed_pass = Some("apply_iblock_phi_elimination");
         }
