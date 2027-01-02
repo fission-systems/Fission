@@ -42,6 +42,22 @@ FISSION_LLVM_MC=/path/to/llvm-mc cargo nextest run -p fission-compiler --cargo-p
 
 The proof decodes about 289 million words, some 11 minutes on four cores. `the_tables_match_their_declarations` is the quick check that runs with the ordinary tests; the `template-proof` CI job runs the rest (`docs/CI_RELEASE_GATES.md`).
 
+## Register ALU selection
+
+The compiler selects the eight 64-bit register ALU operations using
+`src/backend/native/selection.rs`. The generator lifts candidate words to
+P-code and checks all 11³ register triples for each operation on each target.
+See [COMP-09](../../docs/proposals/2027-01-02-fission-compiler-comp09.md) for
+the effect rules and scope. After regenerating the instruction templates,
+regenerate the selection in a fresh Cargo invocation and run the ordinary
+tests to verify the compiled result against the existing byte fixtures.
+
+```bash
+UPDATE_ALU_SELECTION=1 cargo nextest run -p fission-compiler --cargo-profile quick-release \
+    alu_selection_matches_lifted_semantics
+cargo nextest run -p fission-compiler --cargo-profile quick-release
+```
+
 ## Who uses it
 
 `fission_cli compile` (`--backend interpreter|llvm|native`).

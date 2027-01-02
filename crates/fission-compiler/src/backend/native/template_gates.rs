@@ -12,11 +12,17 @@ use fission_sleigh::instruction_form::{
 };
 use fission_sleigh::runtime::{Base, ConstructorTracer, Operand, RuntimeSleighFrontend};
 
+mod selection;
+
+use super::asm::Reg;
 use super::tables::{aarch64, riscv64};
 use super::target::{AARCH64, RISCV64};
 
 struct Target {
     language: &'static str,
+    form_type: &'static str,
+    alu_operand: fn(Reg) -> Operand,
+    scratch_flags: &'static [&'static str],
     /// What `llvm-mc` calls the language.
     assembler: &'static [&'static str],
     forms: &'static [Form],
@@ -29,6 +35,11 @@ const TARGETS: [Target; 2] = [
     Target {
         language: "AARCH64:LE:64:v8A",
         assembler: &["-triple=aarch64"],
+        form_type: "A64",
+        alu_operand: super::aarch64::alu_operand,
+        // SBIT_CZNO promotes these scratch bytes to architectural flags
+        // only for flag-setting instructions. Never permit NG, ZR, CY or OV.
+        scratch_flags: &["tmpCY", "tmpOV", "tmpNG", "tmpZR"],
         forms: AARCH64.forms,
         file: "aarch64.rs",
         header: &aarch64::HEADER,
@@ -37,6 +48,9 @@ const TARGETS: [Target; 2] = [
     Target {
         language: "RISCV:LE:64:default",
         assembler: &["-triple=riscv64", "-mattr=+m"],
+        form_type: "Rv64",
+        alu_operand: super::riscv64::alu_operand,
+        scratch_flags: &[],
         forms: RISCV64.forms,
         file: "riscv64.rs",
         header: &riscv64::HEADER,

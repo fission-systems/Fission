@@ -25,6 +25,20 @@ pub(super) enum Alu {
     Sar,
 }
 
+#[cfg(test)]
+impl Alu {
+    pub(super) const ALL: [Self; 8] = [
+        Alu::Add,
+        Alu::Sub,
+        Alu::And,
+        Alu::Or,
+        Alu::Xor,
+        Alu::Shl,
+        Alu::Shr,
+        Alu::Sar,
+    ];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cmp {
     Eq,

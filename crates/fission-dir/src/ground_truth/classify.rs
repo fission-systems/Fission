@@ -170,6 +170,14 @@ pub(super) fn build_report_assumptions(
                       convention; floating-point/vector ABI functions are refused."
             .to_string(),
     }];
+    if grounding.debug_info_declares_int {
+        assumptions.push(ValidationAssumption {
+            kind: AssumptionKind::CallingConvention,
+            description: "The binary declares an int return. On 32/64-bit targets a matching \
+                          32-bit integer result is compared independently of unused upper bits."
+                .to_string(),
+        });
+    }
     if policy.lazy_memory_enabled {
         assumptions.push(ValidationAssumption {
             kind: AssumptionKind::Memory,

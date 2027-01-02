@@ -262,7 +262,7 @@ fn c_main_runtime_hints(arity: usize) -> Option<NirFunctionHints> {
 pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &mut FactStore) {
     use rayon::prelude::*;
 
-    let type_context = build_nir_type_context(binary, fact_store, 0);
+    let mut type_context = build_nir_type_context(binary, fact_store, 0);
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
     crate::pipeline::rust_sleigh::set_userops(
@@ -288,7 +288,7 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
         None
     };
 
-    let observations: Vec<(u64, HashMap<String, usize>)> = binary
+    let observations: Vec<_> = binary
         .functions
         .par_iter()
         .filter(|f| !f.is_import && f.address != 0)
@@ -317,12 +317,17 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
             .ok()?;
             let mut arities = HashMap::new();
             collect_raw_call_arities(&raw_hir.body, &mut arities);
-            (!arities.is_empty()).then_some((f.address, arities))
+            (!arities.is_empty()).then(|| (f.address, arities, masked_callee_targets(&pcode)))
         })
         .collect();
 
-    let mut merged: HashMap<u64, usize> = HashMap::new();
-    for (caller_addr, arities) in &observations {
+    #[derive(Default)]
+    struct Observed {
+        direct: usize,
+        masked: usize,
+    }
+    let mut merged: HashMap<u64, Observed> = HashMap::new();
+    for (caller_addr, arities, masked) in &observations {
         for (callee_name, &arity) in arities {
             if arity == 0 {
                 continue; // uninformative / can't distinguish from "not a real call"
@@ -336,14 +341,48 @@ pub fn seed_whole_program_call_arity_facts(binary: &LoadedBinary, fact_store: &m
             if callee_addr == *caller_addr {
                 continue; // recursive call carries no new arity info
             }
-            merged
-                .entry(callee_addr)
-                .and_modify(|max| *max = (*max).max(arity))
-                .or_insert(arity);
+            let observed = merged.entry(callee_addr).or_default();
+            if masked.contains(&callee_addr) {
+                observed.masked = observed.masked.max(arity);
+            } else {
+                observed.direct = observed.direct.max(arity);
+            }
         }
     }
 
-    for (callee_addr, arity) in merged {
+    for (callee_addr, observed) in merged {
+        // A computed target reveals the callee, but a raw register prefix
+        // may still include scratch values. Do not turn those into extra
+        // formals when the same summary used at the call locks the arity.
+        let mut arity = observed.direct.max(observed.masked);
+        if observed.masked > observed.direct
+            && let Some(function) = binary.function_at_exact(callee_addr)
+        {
+            let name = type_context
+                .call_target_refs
+                .get(&callee_addr)
+                .map(|target| target.symbol.clone())
+                .unwrap_or_else(|| function.display_name().into_owned());
+            let exact = if let Some(summary) = type_context.call_prototype_summaries.get(&name) {
+                summary.locked_exact_arity
+            } else {
+                build_preview_callee_summaries(
+                    binary,
+                    callee_addr,
+                    &name,
+                    &mut type_context,
+                    CALLEE_SUMMARY_TRANSITIVE_DEPTH,
+                    &mut vec![callee_addr],
+                )
+                .and_then(|facts| facts.summaries?.1?.locked_exact_arity)
+            };
+            if let Some(limit) = exact {
+                arity = observed.direct.max(observed.masked.min(limit));
+            }
+        }
+        if arity == 0 {
+            continue;
+        }
         let hints = binary
             .function_at_exact(callee_addr)
             .filter(|function| !function.is_import && function.name.eq_ignore_ascii_case("main"))

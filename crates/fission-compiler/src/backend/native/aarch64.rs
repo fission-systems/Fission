@@ -48,6 +48,10 @@ fn sp() -> Operand {
     Operand::Register("sp".to_string())
 }
 
+pub(super) fn alu_operand(reg: Reg) -> Operand {
+    x(number(reg))
+}
+
 fn immediate(value: u64) -> Operand {
     // An operand holds a signed number, and the domains are declared that way.
     Operand::Immediate(value as i64)
@@ -195,17 +199,7 @@ impl Assembler for Aarch64 {
     }
 
     fn alu(&mut self, op: Alu, rd: Reg, lhs: Reg, rhs: Reg) {
-        let form = match op {
-            Alu::Add => A64::AddShifted,
-            Alu::Sub => A64::SubShifted,
-            Alu::And => A64::And,
-            Alu::Or => A64::Orr,
-            Alu::Xor => A64::Eor,
-            Alu::Shl => A64::Lsl,
-            Alu::Shr => A64::Lsr,
-            Alu::Sar => A64::Asr,
-        };
-        self.emit(form, &[x(number(rd)), x(number(lhs)), x(number(rhs))]);
+        self.emit(A64::alu(op), &[rd, lhs, rhs].map(alu_operand));
     }
 
     fn multiply(&mut self, rd: Reg, lhs: Reg, rhs: Reg) {

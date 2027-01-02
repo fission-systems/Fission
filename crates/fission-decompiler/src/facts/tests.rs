@@ -2499,3 +2499,28 @@ fn callee_summaries_of_inner_levels_do_not_leak_into_the_caller_context() {
     assert!(!ctx.call_prototype_summaries.contains_key(&leaf), "{ctx:?}");
     assert!(!ctx.call_effect_summaries.contains_key(&leaf), "{ctx:?}");
 }
+
+#[test]
+fn a_masked_call_does_not_widen_a_one_argument_definition_with_scratch() {
+    // li a0,1; li a1,2; xor a0,a0,a1; auipc ra,0; jalr ra,12(ra); ret
+    // callee: addi a0,a0,1; ret
+    let binary = rv64_binary(
+        &[
+            0x0010_0513,
+            0x0020_0593,
+            0x00b5_4533,
+            0x0000_0097,
+            0x00c0_80e7,
+            0x0000_8067,
+            0x0015_0513,
+            0x0000_8067,
+        ],
+        &[("caller", 0x1000, 24), ("callee", 0x1018, 8)],
+    );
+    let mut facts = FactStore::from_binary_without_signature_matches(&binary);
+    super::seed_whole_program_call_arity_facts(&binary, &mut facts);
+    let arity = facts
+        .structuring_hints(0x1018)
+        .map(|hints| hints.param_names.len());
+    assert_eq!(arity, Some(1));
+}

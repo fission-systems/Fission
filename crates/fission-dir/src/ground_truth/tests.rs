@@ -786,3 +786,14 @@ fn sampling_evidence_summary_separates_native_and_synthetic_agreement() {
         SamplingEvidenceClass::Mixed
     );
 }
+
+#[test]
+fn a_slot_request_needs_the_same_site_and_single_word_arguments() {
+    use super::compare::requested_call_slots;
+    let mut call = event(0x10, &[1, 2, 3, 4, 5]);
+    assert_eq!(requested_call_slots(Some(&call), 0x10, 32), 5);
+    assert_eq!(requested_call_slots(Some(&call), 0x20, 32), 0);
+    call.arg_bits[0] = 64;
+    assert_eq!(requested_call_slots(Some(&call), 0x10, 32), 0);
+    assert_eq!(requested_call_slots(Some(&call), 0x10, 64), 5);
+}

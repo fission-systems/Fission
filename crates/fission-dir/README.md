@@ -28,6 +28,21 @@ The tiers, from cheapest to strongest:
   `fission-solver` expressions; `check_symbolic_equivalence` proves them
   equivalent or returns a counterexample, for loop-free functions.
 
+At ordinary stubbed calls, ground truth reads integer argument registers
+and a contiguous prefix of outgoing stack words. The matching HIR event
+bounds the request (up to 16 argument positions). The ABI supplies the
+offsets. Each stack word must be covered by a machine store in the current
+frame since the preceding call, before the stub writes memory. Partial or
+missing words, a tail transfer with stack arguments, or an unsupported
+multi-word layout cannot establish agreement. On stack-only conventions
+a tree claiming zero arguments still provides no arity evidence.
+
+On 32- and 64-bit targets the binary's explicit debug declaration of a
+built-in `int` or `unsigned int` establishes the width of a matching
+32-bit integer result. Without that evidence, unexplained high register
+bits or a changed companion register can still make the check inconclusive.
+Stubbed calls remain synthetic observations.
+
 Supporting modules:
 
 - `decompile::decompile_one` produces the `PreHirHirPair` every tier checks;

@@ -391,3 +391,15 @@ fn elf32_dynamic_fixtures_reach_call_and_ground_truth() {
         );
     }
 }
+
+#[test]
+fn stack_only_calls_compare_each_new_outgoing_word() {
+    // Each call writes the one argument at the current stack pointer.
+    // Interception happens before the return-address push.
+    let (outcome, checked, planned) = ground_truth_at("multi_arch_calls_i686_o2.elf", 0x113c0);
+    assert!(
+        matches!(outcome, VerifyOutcome::Equivalent { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(checked, planned);
+}

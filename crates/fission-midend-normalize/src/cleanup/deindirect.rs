@@ -301,25 +301,16 @@ fn deindirect_in_expr(
     }
 
     // 2. Try to resolve __fission_callind_opaque in the current expression.
-    if let PreHirExpr::Call {
-        target, args, ty, ..
-    } = expr
+    if let PreHirExpr::Call { target, args, .. } = expr
+        && target == "__fission_callind_opaque"
+        && let Some(fn_ptr) = args.first()
+        && let Some(symbol) = resolve_call_target(fn_ptr, initializers, addr_to_symbol)
     {
-        if target == "__fission_callind_opaque" && !args.is_empty() {
-            let fn_ptr = &args[0];
-            if let Some(resolved_symbol) = resolve_call_target(fn_ptr, initializers, addr_to_symbol)
-            {
-                // Found a static direct target symbol. Re-write the call!
-                let remaining_args = args[1..].to_vec();
-                *expr = PreHirExpr::Call {
-                    origin: None,
-                    target: resolved_symbol,
-                    args: remaining_args,
-                    ty: ty.clone(),
-                };
-                changed = true;
-            }
-        }
+        // Only the callee spelling and the explicit pointer operand change.
+        // Keep the instruction origin so verification can pair this call.
+        *target = symbol;
+        args.remove(0);
+        changed = true;
     }
 
     changed
@@ -427,12 +418,16 @@ mod tests {
         let mut summaries = IndexMap::new();
         summaries.insert(name, summary);
 
+        let site = fission_midend_core::ir::CallOrigin {
+            instruction_address: 0x1234,
+            pcode_sequence: 7,
+        };
         for (address, resolves) in [(0x2814, true), (0x2818, true), (0x281c, false)] {
             let mut func = PreHirFunction {
                 name: "caller".to_string(),
                 body: vec![PreHirStmt::Expr(
                     PreHirExpr::Call {
-                        origin: None,
+                        origin: Some(site),
                         target: "__fission_callind_opaque".to_string(),
                         args: vec![PreHirExpr::Const(address, NirType::Unknown)],
                         ty: NirType::Unknown,
@@ -444,10 +439,12 @@ mod tests {
             };
             assert_eq!(apply_deindirect_pass(&mut func), resolves, "{address:#x}");
             if resolves {
-                let PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _) = &func.body[0] else {
+                let PreHirStmt::Expr(PreHirExpr::Call { target, origin, .. }, _) = &func.body[0]
+                else {
                     panic!("call statement expected");
                 };
                 assert_eq!(target, "printf");
+                assert_eq!(origin.as_ref(), Some(&site));
             }
         }
     }

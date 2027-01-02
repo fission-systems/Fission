@@ -243,3 +243,116 @@ fn a_glibc_error_call_ends_the_run_when_its_status_is_not_zero() {
     assert!(!ends_at_the_call("status_exit_fixture.so", 0));
     assert!(!ends_at_the_call("unversioned_status_exit_fixture.so", 2));
 }
+
+#[test]
+fn outgoing_stack_words_are_checked_at_the_call() {
+    let path = fixture().with_file_name("multi_arch_calls_riscv64_o2.elf");
+    let binary = LoadedBinary::from_file(&path).expect("load caller");
+    let address = address_of(&binary, "call10");
+    let func = binary
+        .functions
+        .iter()
+        .find(|f| f.address == address)
+        .unwrap();
+    let mut pair = decompile_one(&binary, &FactStore::from_binary(&binary), func).unwrap();
+    let mut grounding = Grounding::for_function(&binary, address, &pair);
+    let mut harness = EmulatorHarness::build(&path, Some(200_000)).unwrap();
+    let mut check = |hir: &HirFunction, grounding: &Grounding| {
+        check_ground_truth_with(
+            &mut harness,
+            address,
+            &pair.prehir,
+            hir,
+            &RunPlan {
+                runs: RUNS,
+                ..Default::default()
+            },
+            grounding,
+        )
+    };
+    let outcome = check(&pair.hir, &grounding);
+    assert!(
+        matches!(outcome, VerifyOutcome::Equivalent { checked: RUNS }),
+        "{outcome:?}"
+    );
+
+    // With the same machine and trees, removing the independent int
+    // declaration must restore the unresolved upper-word check.
+    let mut unknown = grounding.clone();
+    unknown.debug_info_declares_int = false;
+    let VerifyOutcome::Inconclusive { reason } = check(&pair.hir, &unknown) else {
+        panic!("the tree cannot establish its own return width");
+    };
+    assert!(reason.contains("return width is unresolved"), "{reason}");
+    assert!(!reason.contains("unobserved stack arguments"), "{reason}");
+
+    // The stub return does not depend on its arguments. Swapping just the
+    // two stack values must still be observable, even with unchanged PreHIR.
+    let Some(HirStmt::Return(Some(HirExpr::Call { target, args, .. }), _)) =
+        pair.hir.body.last_mut()
+    else {
+        panic!("expected a returned call: {:?}", pair.hir.body);
+    };
+    assert_eq!(args.len(), 10);
+    args.swap(8, 9);
+    grounding.declared_callees.insert(target.clone());
+    let outcome = check(&pair.hir, &grounding);
+    let VerifyOutcome::Diverged(differences) = outcome else {
+        panic!("missed swapped stack arguments: {outcome:?}");
+    };
+    assert!(
+        differences[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("argument 8")
+    );
+    grounding.declared_callees.clear();
+    assert!(matches!(
+        check(&pair.hir, &grounding),
+        VerifyOutcome::Suspect(_)
+    ));
+}
+
+#[test]
+fn escaped_frame_local_is_not_an_outgoing_argument_slot() {
+    use fission_dir::eval::{World, run_hir, run_prehir};
+
+    let path = fixture().with_file_name("multi_arch_core_i686_o2.elf");
+    let binary = LoadedBinary::from_file(&path).unwrap();
+    let address = address_of(&binary, "_start");
+    let func = binary
+        .functions
+        .iter()
+        .find(|f| f.address == address)
+        .unwrap();
+    let pair = decompile_one(&binary, &FactStore::from_binary(&binary), func).unwrap();
+
+    // The return address and saved frame pointer occupy two words above
+    // EBP. LEA [EBP-16] passes CFA-24. The push storing this argument at
+    // CFA-48 must not make the argument point to its own outgoing slot.
+    for cfa in [0x10000_u64, 0x70000000] {
+        let locals = pair
+            .frame_offsets
+            .iter()
+            .map(|(name, offset)| (name.clone(), cfa.checked_add_signed(*offset).unwrap()))
+            .collect();
+        let world = World {
+            address_bits: Some(32),
+            local_addresses: Some(&locals),
+            call_return: Some(&|_| 0),
+            ..Default::default()
+        };
+        let pre = &pair.prehir;
+        let hir = &pair.hir;
+        for run in [
+            run_prehir(&pre.body, &pre.params, &pre.locals, &[7, 9], &world),
+            run_hir(&hir.body, &hir.params, &hir.locals, &[7, 9], &world),
+        ] {
+            let run = run.unwrap();
+            let call = run.calls.last().unwrap();
+            assert_eq!(call.target, "acc_store");
+            assert_eq!(call.args, [cfa as i64 - 24, 7, 9]);
+        }
+    }
+}

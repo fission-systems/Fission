@@ -4,6 +4,19 @@ use super::*;
 
 #[test]
 fn preview_suppresses_entrypoint_register_alias_params() {
+    let code = render_returning_entry(false);
+    assert!(code.contains("entrypoint(void)"), "{code}");
+    assert!(!code.contains("param_1"), "{code}");
+}
+
+#[test]
+fn returning_export_keeps_entry_register_alias_params() {
+    let code = render_returning_entry(true);
+    assert!(code.contains("param_1"), "{code}");
+    assert!(!code.contains("entrypoint(void)"), "{code}");
+}
+
+fn render_returning_entry(export: bool) -> String {
     let mut options = preview_options_win64();
     options.calling_convention = CallingConvention::WindowsX64;
     let runtime_reg = |offset, size| Varnode {
@@ -40,6 +53,14 @@ fn preview_suppresses_entrypoint_register_alias_params() {
     };
     let binary = LoadedBinaryBuilder::new("entry.exe".to_string(), DataBuffer::Heap(vec![0; 64]))
         .format("PE64")
+        .add_function(fission_loader::loader::FunctionInfo {
+            address: 0x140001000,
+            name: "entrypoint".into(),
+            kind: Some("code".into()),
+            is_export: export,
+            size: 4,
+            ..Default::default()
+        })
         .entry_point(0x140001000)
         .image_base(0x140000000)
         .is_64bit(true)
@@ -56,7 +77,7 @@ fn preview_suppresses_entrypoint_register_alias_params() {
         .build()
         .expect("test binary builds");
 
-    let code = render_mlil_preview_with_binary_and_context(
+    render_mlil_preview_with_binary_and_context(
         &func,
         "entrypoint",
         0x140001000,
@@ -65,9 +86,7 @@ fn preview_suppresses_entrypoint_register_alias_params() {
         None,
         None,
     )
-    .expect("preview render");
-    assert!(code.contains("entrypoint(void)"), "{code}");
-    assert!(!code.contains("param_1"), "{code}");
+    .expect("preview render")
 }
 
 #[test]

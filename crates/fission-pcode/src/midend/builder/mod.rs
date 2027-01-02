@@ -397,8 +397,35 @@ impl<'a> PreviewBuilder<'a> {
         if is_compiler_runtime_param_suppressed_name(name) || is_cspec_alloca_probe_target {
             return true;
         }
-        self.binary
-            .is_some_and(|binary| binary.entry_point != 0 && binary.entry_point == address)
+        let Some(binary) = self
+            .binary
+            .filter(|b| b.entry_point != 0 && b.entry_point == address)
+        else {
+            return false;
+        };
+        // An exported function may also be the linker's entry. Keep the
+        // ordinary ABI live-in proof only with an independent code extent
+        // and a return reached from the entry inside that extent.
+        let Some(function) = binary.function_at_exact(address).filter(|f| {
+            f.is_export
+                && !f.is_import
+                && !f.is_thunk_like
+                && f.kind.as_deref() == Some("code")
+                && f.size > 0
+                && !f.is_scan_inferred()
+        }) else {
+            return true;
+        };
+        !self.pcode.blocks.iter().enumerate().any(|(idx, block)| {
+            self.dom_tree.dominates(0, idx)
+                && block.ops.last().is_some_and(|op| {
+                    op.opcode == PcodeOpcode::Return
+                        && op
+                            .address
+                            .checked_sub(address)
+                            .is_some_and(|offset| offset < function.size)
+                })
+        })
     }
 
     /// Build the function-level normalization context used to compare

@@ -6910,3 +6910,185 @@ fn x86_32_call_recovers_args_from_callee_param_register_offsets() {
         "expected regparm(2) args (11, 29):\n{rendered}"
     );
 }
+
+#[test]
+fn masked_call_uses_the_value_before_link_write_only_when_constant() {
+    let context = exact_import_context(0x3000, "worker", 0);
+    for (base, resolved) in [(cst(0x2ff1, 8), true), (reg(0x88, 8), false)] {
+        let link = reg(0x108, 8);
+        let op = |seq_num, opcode, output, inputs| PcodeOp {
+            seq_num,
+            opcode,
+            output,
+            inputs,
+            address: 0x1000 + u64::from(seq_num) * 4,
+            asm_mnemonic: None,
+        };
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(link.clone()), vec![base]),
+                    op(
+                        1,
+                        PcodeOpcode::IntAdd,
+                        Some(uniq(0x20, 8)),
+                        vec![link.clone(), cst(16, 8)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntAnd,
+                        Some(uniq(0x40, 8)),
+                        vec![uniq(0x20, 8), cst(-2, 8)],
+                    ),
+                    op(3, PcodeOpcode::Copy, Some(link), vec![cst(0x1014, 8)]),
+                    op(4, PcodeOpcode::CallInd, None, vec![uniq(0x40, 8)]),
+                ],
+            }],
+        };
+        let (code, stats) =
+            render_with_stats(&func, "caller", 0x1000, &preview_options(), Some(&context));
+        assert_eq!(
+            stats.call_target_indirect_const_resolved_count,
+            usize::from(resolved),
+            "{code}"
+        );
+        assert_eq!(
+            code.lines()
+                .any(|line| !line.starts_with("extern ") && line.contains("worker(")),
+            resolved,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn masked_dynamic_call_does_not_pass_its_own_carrier() {
+    let op = |seq_num, opcode, output, inputs| PcodeOp {
+        seq_num,
+        opcode,
+        output,
+        inputs,
+        address: 0x1000 + u64::from(seq_num.min(2)) * 4,
+        asm_mnemonic: None,
+    };
+    for (offset, rewrite, expected) in [
+        (0, false, "(17);"),
+        (8, false, "(17, "),
+        (0, true, "(17, 23);"),
+    ] {
+        let mut ops = vec![
+            op(0, PcodeOpcode::Copy, Some(reg(0x10, 8)), vec![reg(0x80, 8)]),
+            op(1, PcodeOpcode::Copy, Some(reg(0x08, 8)), vec![cst(17, 8)]),
+            op(
+                2,
+                PcodeOpcode::IntAdd,
+                Some(uniq(0x20, 8)),
+                vec![reg(0x10, 8), cst(offset, 8)],
+            ),
+            op(
+                3,
+                PcodeOpcode::IntAnd,
+                Some(uniq(0x40, 8)),
+                vec![uniq(0x20, 8), cst(-2, 8)],
+            ),
+        ];
+        if rewrite {
+            ops.push(op(
+                4,
+                PcodeOpcode::Copy,
+                Some(reg(0x10, 8)),
+                vec![cst(23, 8)],
+            ));
+        }
+        ops.push(op(5, PcodeOpcode::CallInd, None, vec![uniq(0x40, 8)]));
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops,
+            }],
+        };
+        let (code, stats) = render_with_stats(&func, "caller", 0x1000, &preview_options(), None);
+        assert_eq!(stats.call_target_indirect_const_resolved_count, 0);
+        assert!(
+            code.lines()
+                .any(|line| line.contains("(*)") && line.contains(expected)),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn masked_call_forwards_stack_slots_and_only_declared_integer_result() {
+    let abi = CallingConvention::RiscV64;
+    let options = preview_options_for(abi);
+    let mut context = exact_import_context(0x3000, "worker", 10);
+    let mut ops = Vec::new();
+    let mut emit = |address, opcode, output, inputs| {
+        ops.push(PcodeOp {
+            seq_num: ops.len() as u32,
+            address,
+            opcode,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        });
+    };
+    for (i, offset) in int_params_for(abi).into_iter().enumerate().skip(1) {
+        emit(
+            0x1000 + i as u64 * 4,
+            PcodeOpcode::Copy,
+            Some(reg(offset, 8)),
+            vec![cst(i as i64, 8)],
+        );
+    }
+    for (address, delta, value) in [(0x1020, 0, 81), (0x1024, 8, 92)] {
+        emit(
+            address,
+            PcodeOpcode::Copy,
+            Some(uniq(0x10, 8)),
+            vec![cst(delta, 8)],
+        );
+        emit(
+            address,
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x20, 8)),
+            vec![uniq(0x10, 8), reg(0x2010, 8)],
+        );
+        emit(
+            address,
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), uniq(0x20, 8), cst(value, 8)],
+        );
+    }
+    emit(
+        0x1028,
+        PcodeOpcode::IntAnd,
+        Some(uniq(0x40, 8)),
+        vec![cst(0x3001, 8), cst(-2, 8)],
+    );
+    emit(0x1028, PcodeOpcode::CallInd, None, vec![uniq(0x40, 8)]);
+    emit(0x102c, PcodeOpcode::Return, None, vec![reg(0x2008, 8)]);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops,
+        }],
+    };
+    for ty in ["int", "void"] {
+        context.function_hints = Some(PreviewFunctionHints {
+            return_type_name: Some(ty.to_string()),
+            ..Default::default()
+        });
+        let (code, _) = render_with_stats(&func, "caller", 0x1000, &options, Some(&context));
+        assert!(call_line(&code, "worker").ends_with(", 81, 92);"), "{code}");
+        assert_eq!(code.contains("return "), ty == "int", "{code}");
+    }
+}

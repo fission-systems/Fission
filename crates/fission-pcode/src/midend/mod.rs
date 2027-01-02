@@ -34,6 +34,8 @@ mod abstract_location;
 mod builder;
 pub(crate) mod builder_v2;
 mod cfg;
+mod computed_target;
+pub use computed_target::masked_call_address;
 mod pure_userops;
 pub use fission_cspec as cspec;
 /// Normalize owner (implementation in `fission-midend-normalize`, ADR 0012).
