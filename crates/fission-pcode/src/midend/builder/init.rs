@@ -390,10 +390,11 @@ impl<'a> PreviewBuilder<'a> {
                 pcode,
                 options,
                 &register_namer,
+                type_context,
                 &heritage_successors,
                 stack_frame_size,
-                entry_frame_pointer_established && frame_pointer_holds_frame,
-                rbp_frame_bias,
+                (entry_frame_pointer_established && frame_pointer_holds_frame)
+                    .then_some(rbp_frame_bias),
             );
         let block_stack_pointer_table = entry_analysis::infer_block_stack_pointer_table_with_namer(
             pcode,

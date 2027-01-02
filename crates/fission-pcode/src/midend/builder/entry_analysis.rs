@@ -907,10 +907,9 @@ enum CallStackEffect {
     /// (the get-pc idiom), whose pushed word nothing returns to pop.
     None,
     /// A call whose only stack write is its own return-address push, which
-    /// the callee's return takes back. `callee_may_pop` says the ABI lets the
-    /// callee also release its stack arguments (`ret n`), so the pointer
-    /// after the call is the incoming one plus up to the bytes pushed for it.
-    ReturnAddress { callee_may_pop: bool },
+    /// the callee's return takes back. The callee may release additional
+    /// argument bytes (`ret n`). None means that amount is unknown.
+    ReturnAddress { released: Option<i64> },
 }
 
 /// Classify the stack effect encoded for one source CALL instruction, or
@@ -920,6 +919,8 @@ fn call_instruction_stack_effect(
     instruction_ops: &[PcodeOp],
     namer: &RegisterNamer,
     options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+    numbering: fission_pcode_ir::space::PcodeSpaceNumbering,
 ) -> Option<CallStackEffect> {
     let call_count = instruction_ops
         .iter()
@@ -1015,9 +1016,18 @@ fn call_instruction_stack_effect(
             crate::midend::support::CallingConvention::WindowsX64
                 | crate::midend::support::CallingConvention::SystemVAmd64
         );
-    Some(CallStackEffect::ReturnAddress {
-        callee_may_pop: !caller_clean,
-    })
+    let released = if caller_clean {
+        Some(0)
+    } else {
+        // The body-proven return delta includes the return address.
+        instruction_ops
+            .iter()
+            .find(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))
+            .and_then(|call| callee_return_stack_delta(type_context, call, numbering))
+            .and_then(|delta| delta.checked_sub(i64::from(options.pointer_size)))
+            .filter(|&bytes| bytes >= 0)
+    };
+    Some(CallStackEffect::ReturnAddress { released })
 }
 
 /// Propagate the run-time stack pointer's byte coordinate from the entry of a
@@ -1030,10 +1040,10 @@ fn call_instruction_stack_effect(
 /// tracks stack-pointer copies from the same pointer-sized register, copies
 /// from an established frame pointer, and constant add/sub operations. That
 /// covers balanced pushes, pops, and call-alignment adjustments while
-/// declining dynamic allocations and conflicting stack depths. On known
-/// caller-clean ABIs, it also treats a same-instruction return-address push
-/// and `Call` as one call effect: the push is visible while lowering the
-/// call's stack store, but the caller resumes with its pre-call stack pointer.
+/// declining dynamic allocations and conflicting stack depths. A proven
+/// call effect keeps the transient return-address push visible to its
+/// store. On return only the argument bytes the callee released advance
+/// the caller's pre-call stack pointer.
 #[cfg(test)]
 pub(super) fn infer_frame_relative_rsp_offsets(
     pcode: &PcodeFunction,
@@ -1048,10 +1058,10 @@ pub(super) fn infer_frame_relative_rsp_offsets(
         pcode,
         options,
         &namer,
+        None,
         successors,
         stack_frame_size,
-        frame_pointer_established,
-        frame_pointer_bias,
+        frame_pointer_established.then_some(frame_pointer_bias),
     )
 }
 
@@ -1060,10 +1070,10 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
     namer: &RegisterNamer,
+    type_context: Option<&PreviewTypeContext>,
     successors: &[Vec<usize>],
     stack_frame_size: i64,
-    frame_pointer_established: bool,
-    frame_pointer_bias: i64,
+    frame_pointer_bias: Option<i64>,
 ) -> Option<HashMap<LoweringSite, i64>> {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum OffsetState {
@@ -1138,21 +1148,6 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
         }
     }
 
-    /// `Some(true)` when RSP returns to the instruction's incoming
-    /// coordinate after it (a caller-clean call), `Some(false)` when the
-    /// instruction does not change RSP, `None` when its post-call effect is
-    /// not proven here.
-    fn caller_clean_call_stack_effect(
-        instruction_ops: &[PcodeOp],
-        namer: &RegisterNamer,
-        options: &MlilPreviewOptions,
-    ) -> Option<bool> {
-        match call_instruction_stack_effect(instruction_ops, namer, options)? {
-            CallStackEffect::None => Some(false),
-            CallStackEffect::ReturnAddress { callee_may_pop } => (!callee_may_pop).then_some(true),
-        }
-    }
-
     if pcode.blocks.is_empty()
         || successors.len() != pcode.blocks.len()
         || stack_frame_size <= 0
@@ -1161,8 +1156,20 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
         return None;
     }
 
-    let frame_pointer_coordinate = frame_pointer_established
-        .then(|| stack_frame_size + frame_pointer_bias - i64::from(options.pointer_size));
+    let numbering = fission_pcode_ir::space::PcodeSpaceNumbering::detect(pcode);
+    let effect_at = |ops: &[PcodeOp]| {
+        call_instruction_stack_effect(ops, namer, options, type_context, numbering)
+    };
+    // Moving stack probes also allocate a run-time amount. A return
+    // delta by itself cannot establish their post-call coordinate.
+    if !alloca_probe_call_addresses(pcode, options, type_context).is_empty() {
+        return None;
+    }
+    let frame_pointer_coordinate = frame_pointer_bias.and_then(|bias| {
+        stack_frame_size
+            .checked_add(bias)?
+            .checked_sub(i64::from(options.pointer_size))
+    });
     let mut incoming = vec![OffsetState::Unreachable; pcode.blocks.len()];
     incoming[0] = OffsetState::Known(stack_frame_size);
     let mut worklist = VecDeque::from([0usize]);
@@ -1192,9 +1199,11 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
             }
 
             let instruction_ops = &block.ops[instruction_start..op_index];
-            match caller_clean_call_stack_effect(instruction_ops, namer, options)? {
-                true => state = instruction_entry_state,
-                false => {}
+            if let CallStackEffect::ReturnAddress { released } = effect_at(instruction_ops)? {
+                let released = released?;
+                if let OffsetState::Known(entry) = instruction_entry_state {
+                    state = OffsetState::Known(entry.checked_add(released)?);
+                }
             }
         }
 
@@ -1234,14 +1243,13 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
             }
 
             let instruction_ops = &block.ops[instruction_start..instruction_end];
-            let caller_clean_return =
-                caller_clean_call_stack_effect(instruction_ops, namer, options)?;
+            let effect = effect_at(instruction_ops)?;
             for site_op_index in instruction_start..instruction_end {
                 let op = &block.ops[site_op_index];
                 // The return-address Store executes with the transient pushed
                 // RSP, but the CALL's operands belong to the caller's frame
                 // coordinate. Keep the push visible only for its p-code Store.
-                let site_offset = if caller_clean_return
+                let site_offset = if matches!(effect, CallStackEffect::ReturnAddress { .. })
                     && matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
                 {
                     instruction_entry_offset
@@ -1263,8 +1271,8 @@ pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
             }
             op_index = instruction_end;
 
-            if caller_clean_return {
-                offset = instruction_entry_offset;
+            if let CallStackEffect::ReturnAddress { released } = effect {
+                offset = instruction_entry_offset.checked_add(released?)?;
             }
         }
     }
@@ -1412,13 +1420,10 @@ pub(super) fn unproven_call_pop_reaches_stack_pointer_with_namer(
             {
                 continue;
             }
-            let proven = match call_instruction_stack_effect(instruction, &walker.namer, options) {
-                Some(CallStackEffect::None) => true,
-                Some(CallStackEffect::ReturnAddress { callee_may_pop }) => walker
-                    .callee_released_bytes(instruction, callee_may_pop)
-                    .is_some(),
-                None => false,
-            };
+            let proven = matches!(
+                walker.call_effect(instruction),
+                Some(CallStackEffect::None | CallStackEffect::ReturnAddress { released: Some(_) })
+            );
             if proven {
                 continue;
             }
@@ -1736,20 +1741,14 @@ impl<'a> BlockStackWalker<'a> {
             .any(|input| self.overlaps_stack_pointer(input))
     }
 
-    /// The bytes the callee of the call in `instruction` releases beyond its
-    /// own return address, where proven: by the convention (nothing, where
-    /// the callee may pop nothing) or by the callee's own body.
-    fn callee_released_bytes(&self, instruction: &[PcodeOp], callee_may_pop: bool) -> Option<i64> {
-        if !callee_may_pop {
-            return Some(0);
-        }
-        let call = instruction
-            .iter()
-            .find(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))?;
-        // The delta counts the popped return address too.
-        callee_return_stack_delta(self.type_context, call, self.space_numbering)?
-            .checked_sub(i64::from(self.options.pointer_size))
-            .filter(|&bytes| bytes >= 0)
+    fn call_effect(&self, instruction: &[PcodeOp]) -> Option<CallStackEffect> {
+        call_instruction_stack_effect(
+            instruction,
+            self.namer,
+            self.options,
+            self.type_context,
+            self.space_numbering,
+        )
     }
 
     /// Walk `block` from coordinate `start`. Past a call whose pop is not
@@ -1773,7 +1772,7 @@ impl<'a> BlockStackWalker<'a> {
                     .count();
             let instruction = &block.ops[first..end];
             let entry = state;
-            let effect = call_instruction_stack_effect(instruction, &self.namer, self.options);
+            let effect = self.call_effect(instruction);
             let probe_size = self
                 .probe_calls
                 .contains(&address)
@@ -1862,8 +1861,8 @@ impl<'a> BlockStackWalker<'a> {
                 }
                 // The callee's `ret` takes back the return address, and
                 // releases what its pop proves beyond it.
-                Some(CallStackEffect::ReturnAddress { callee_may_pop }) => entry
-                    .zip(self.callee_released_bytes(instruction, callee_may_pop))
+                Some(CallStackEffect::ReturnAddress { released }) => entry
+                    .zip(released)
                     .and_then(|(coordinate, released)| coordinate.checked_add(released)),
                 None => None,
             };
@@ -3478,6 +3477,50 @@ mod tests {
         assert_eq!(site(4, 2), Some(0xc));
         assert!(!table.join_conflicts.contains(&5));
         assert_eq!(site(5, 0), Some(0xc));
+    }
+
+    #[test]
+    fn fixed_frame_tracks_proven_cleanup_in_the_block_and_its_successor() {
+        let successors = vec![vec![1], vec![]];
+        let mut body = esp_move(0x1000, true, 0x10);
+        body.extend(push_eax(0x1010));
+        body.extend(call_to(0x1020, 0x2000));
+        body.extend(probe(0x1030));
+        let pcode = function(vec![body, probe(0x1040)], &successors);
+        let options = x86_32_options();
+        let namer = RegisterNamer::from_options(&options);
+        let table = |delta| {
+            let mut context = NirTypeContext::default();
+            context.callee_stack_frames.insert(
+                0x2000,
+                fission_midend_core::ir::NirCalleeStackFrame {
+                    return_stack_delta: delta,
+                    incoming_stack_extent: Some(8),
+                },
+            );
+            infer_frame_relative_rsp_offsets_with_namer(
+                &pcode,
+                &options,
+                &namer,
+                Some(&context),
+                &successors,
+                0x10,
+                None,
+            )
+        };
+        for (delta, after) in [(4, -4), (8, 0)] {
+            let slots = table(Some(delta)).unwrap();
+            let at = |block_idx, op_idx| slots[&LoweringSite { block_idx, op_idx }];
+            assert_eq!(at(0, 4), -8, "return-address store");
+            assert_eq!(at(0, 5), -4, "call operands precede the push");
+            assert_eq!(at(0, 6), after);
+            assert_eq!(at(1, 0), after);
+        }
+        assert!(table(None).is_none());
+        assert!(
+            table(Some(2)).is_none(),
+            "delta smaller than return address"
+        );
     }
 
     /// What a call takes off the stack beyond its return address is proven

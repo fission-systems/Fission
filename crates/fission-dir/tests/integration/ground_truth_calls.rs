@@ -313,3 +313,46 @@ fn outgoing_stack_words_are_checked_at_the_call() {
         VerifyOutcome::Suspect(_)
     ));
 }
+
+#[test]
+fn escaped_frame_local_is_not_an_outgoing_argument_slot() {
+    use fission_dir::eval::{World, run_hir, run_prehir};
+
+    let path = fixture().with_file_name("multi_arch_core_i686_o2.elf");
+    let binary = LoadedBinary::from_file(&path).unwrap();
+    let address = address_of(&binary, "_start");
+    let func = binary
+        .functions
+        .iter()
+        .find(|f| f.address == address)
+        .unwrap();
+    let pair = decompile_one(&binary, &FactStore::from_binary(&binary), func).unwrap();
+
+    // The return address and saved frame pointer occupy two words above
+    // EBP. LEA [EBP-16] passes CFA-24. The push storing this argument at
+    // CFA-48 must not make the argument point to its own outgoing slot.
+    for cfa in [0x10000_u64, 0x70000000] {
+        let locals = pair
+            .frame_offsets
+            .iter()
+            .map(|(name, offset)| (name.clone(), cfa.checked_add_signed(*offset).unwrap()))
+            .collect();
+        let world = World {
+            address_bits: Some(32),
+            local_addresses: Some(&locals),
+            call_return: Some(&|_| 0),
+            ..Default::default()
+        };
+        let pre = &pair.prehir;
+        let hir = &pair.hir;
+        for run in [
+            run_prehir(&pre.body, &pre.params, &pre.locals, &[7, 9], &world),
+            run_hir(&hir.body, &hir.params, &hir.locals, &[7, 9], &world),
+        ] {
+            let run = run.unwrap();
+            let call = run.calls.last().unwrap();
+            assert_eq!(call.target, "acc_store");
+            assert_eq!(call.args, [cfa as i64 - 24, 7, 9]);
+        }
+    }
+}
