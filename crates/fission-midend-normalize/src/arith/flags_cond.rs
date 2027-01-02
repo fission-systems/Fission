@@ -86,6 +86,114 @@ fn unsigned_compare_operand(expr: &PreHirExpr, bits: u32) -> PreHirExpr {
 /// condition-canonicalized to `!x`, and NaN stays false on both sides because
 /// it is neither zero nor ordered below/above zero. Non-zero bounds require
 /// integer (non-float) constants and operands.
+fn pair_operand_safe(x: &PreHirExpr) -> bool {
+    !matches!(
+        expr_type(x),
+        NirType::Float { .. } | NirType::Vector(_) | NirType::Ptr(_) | NirType::Aggregate { .. }
+    ) && !expr_has_side_effects(x)
+        && !expr_reads_memory(x)
+}
+
+fn pair_eq_matches(
+    eq_a: &PreHirExpr,
+    eq_b: &PreHirExpr,
+    ord_a: &PreHirExpr,
+    ord_b: &PreHirExpr,
+) -> bool {
+    let width = int_type_bits(&expr_type(ord_a)).or_else(|| int_type_bits(&expr_type(ord_b)));
+    (same_width_int_operand_eq(eq_a, ord_a, width) && same_width_int_operand_eq(eq_b, ord_b, width))
+        || (same_width_int_operand_eq(eq_a, ord_b, width)
+            && same_width_int_operand_eq(eq_b, ord_a, width))
+}
+
+fn fold_eq_or_strict_ordered_pair(lhs: &PreHirExpr, rhs: &PreHirExpr) -> Option<PreHirExpr> {
+    for (eq_expr, ord_expr) in [(lhs, rhs), (rhs, lhs)] {
+        let PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: eq_a,
+            rhs: eq_b,
+            ..
+        } = eq_expr
+        else {
+            continue;
+        };
+        let PreHirExpr::Binary {
+            op: ord_op,
+            lhs: ord_a,
+            rhs: ord_b,
+            ..
+        } = ord_expr
+        else {
+            continue;
+        };
+        let folded_op = match ord_op {
+            PreHirBinaryOp::Lt => PreHirBinaryOp::Le,
+            PreHirBinaryOp::SLt => PreHirBinaryOp::SLe,
+            PreHirBinaryOp::Gt => PreHirBinaryOp::Ge,
+            PreHirBinaryOp::SGt => PreHirBinaryOp::SGe,
+            _ => continue,
+        };
+        if pair_operand_safe(ord_a)
+            && pair_operand_safe(ord_b)
+            && pair_operand_safe(eq_a)
+            && pair_operand_safe(eq_b)
+            && pair_eq_matches(eq_a, eq_b, ord_a, ord_b)
+        {
+            return Some(PreHirExpr::Binary {
+                op: folded_op,
+                lhs: ord_a.clone(),
+                rhs: ord_b.clone(),
+                ty: NirType::Bool,
+            });
+        }
+    }
+    None
+}
+
+fn fold_ne_and_nonstrict_ordered_pair(lhs: &PreHirExpr, rhs: &PreHirExpr) -> Option<PreHirExpr> {
+    for (ne_expr, ord_expr) in [(lhs, rhs), (rhs, lhs)] {
+        let PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: ne_a,
+            rhs: ne_b,
+            ..
+        } = ne_expr
+        else {
+            continue;
+        };
+        let PreHirExpr::Binary {
+            op: ord_op,
+            lhs: ord_a,
+            rhs: ord_b,
+            ..
+        } = ord_expr
+        else {
+            continue;
+        };
+        let folded_op = match ord_op {
+            PreHirBinaryOp::Le => PreHirBinaryOp::Lt,
+            PreHirBinaryOp::SLe => PreHirBinaryOp::SLt,
+            PreHirBinaryOp::Ge => PreHirBinaryOp::Gt,
+            PreHirBinaryOp::SGe => PreHirBinaryOp::SGt,
+            _ => continue,
+        };
+        if pair_operand_safe(ord_a)
+            && pair_operand_safe(ord_b)
+            && pair_operand_safe(ne_a)
+            && pair_operand_safe(ne_b)
+            && pair_eq_matches(ne_a, ne_b, ord_a, ord_b)
+        {
+            return Some(PreHirExpr::Binary {
+                op: folded_op,
+                lhs: ord_a.clone(),
+                rhs: ord_b.clone(),
+                ty: NirType::Bool,
+            });
+        }
+    }
+    None
+}
+
 fn fold_zero_or_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
     let PreHirExpr::Binary {
         op: PreHirBinaryOp::LogicalOr | PreHirBinaryOp::Or,
@@ -106,7 +214,7 @@ fn fold_zero_or_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
         (None, Some((op, x, k_expr, k))) if is_eq_const_of(rhs.as_ref(), &x, &k_expr, k) => {
             (x, op, k_expr)
         }
-        _ => return None,
+        _ => return fold_eq_or_strict_ordered_pair(lhs.as_ref(), rhs.as_ref()),
     };
     let op = match bound_op {
         PreHirBinaryOp::Lt => PreHirBinaryOp::Le,
@@ -163,7 +271,7 @@ fn fold_nonzero_and_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
             ty: NirType::Bool,
         });
     }
-    None
+    fold_ne_and_nonstrict_ordered_pair(lhs.as_ref(), rhs.as_ref())
 }
 
 /// The ordered comparison against a constant, as `(op, operand, const_expr, val)`.
@@ -284,6 +392,20 @@ fn is_eq_const_of(expr: &PreHirExpr, x: &PreHirExpr, bound_k_expr: &PreHirExpr, 
         }
         _ => false,
     }
+}
+
+fn is_scalar_zero_const(expr: &PreHirExpr) -> bool {
+    matches!(
+        expr,
+        PreHirExpr::Const(0, NirType::Bool | NirType::Int { .. })
+    )
+}
+
+fn is_scalar_nonzero_const(expr: &PreHirExpr) -> bool {
+    matches!(
+        expr,
+        PreHirExpr::Const(value, NirType::Bool | NirType::Int { .. }) if *value != 0
+    )
 }
 
 fn normalize_boolean_logic_core(expr: &PreHirExpr) -> Option<PreHirExpr> {
@@ -471,6 +593,14 @@ fn normalize_boolean_logic_core(expr: &PreHirExpr) -> Option<PreHirExpr> {
                 Some((**lhs).clone())
             } else if is_bool_false_expr(lhs) || is_bool_false_expr(rhs) {
                 Some(bool_false_expr())
+            } else if is_scalar_zero_const(lhs)
+                || (is_scalar_zero_const(rhs) && !expr_has_side_effects(lhs))
+            {
+                Some(bool_false_expr())
+            } else if is_scalar_nonzero_const(lhs) && matches!(expr_type(rhs), NirType::Bool) {
+                Some((**rhs).clone())
+            } else if is_scalar_nonzero_const(rhs) && matches!(expr_type(lhs), NirType::Bool) {
+                Some((**lhs).clone())
             } else if lhs == rhs && !expr_has_side_effects(lhs) {
                 Some((**lhs).clone())
             } else {
@@ -489,6 +619,14 @@ fn normalize_boolean_logic_core(expr: &PreHirExpr) -> Option<PreHirExpr> {
                 Some((**lhs).clone())
             } else if is_bool_true_expr(lhs) || is_bool_true_expr(rhs) {
                 Some(bool_true_expr())
+            } else if is_scalar_nonzero_const(lhs)
+                || (is_scalar_nonzero_const(rhs) && !expr_has_side_effects(lhs))
+            {
+                Some(bool_true_expr())
+            } else if is_scalar_zero_const(lhs) && matches!(expr_type(rhs), NirType::Bool) {
+                Some((**rhs).clone())
+            } else if is_scalar_zero_const(rhs) && matches!(expr_type(lhs), NirType::Bool) {
+                Some((**lhs).clone())
             } else if lhs == rhs && !expr_has_side_effects(lhs) {
                 Some((**lhs).clone())
             } else {
@@ -593,8 +731,24 @@ fn canonicalize_sborrow_compare(expr: &PreHirExpr) -> Option<PreHirExpr> {
     })
 }
 
+fn unwrap_bool_flag_cast(expr: &PreHirExpr) -> &PreHirExpr {
+    let mut cur = expr;
+    while let PreHirExpr::Cast {
+        ty: NirType::Bool | NirType::Int { bits: 1 | 8, .. },
+        expr: inner,
+    } = cur
+    {
+        if matches!(expr_type(inner), NirType::Bool) {
+            cur = inner.as_ref();
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
 fn match_sborrow_call(expr: &PreHirExpr) -> Option<(&PreHirExpr, &PreHirExpr)> {
-    let PreHirExpr::Call { target, args, .. } = expr else {
+    let PreHirExpr::Call { target, args, .. } = unwrap_bool_flag_cast(expr) else {
         return None;
     };
     if target != "__sborrow" {
@@ -616,7 +770,7 @@ fn match_signed_diff_sign_test(
         lhs,
         rhs,
         ..
-    } = expr
+    } = unwrap_bool_flag_cast(expr)
     else {
         return None;
     };
@@ -682,7 +836,8 @@ fn same_width_int_operand_eq(
             },
         ) if *b1 == w
             && e1.as_ref() == other
-            && int_type_bits(&expr_type(other)) == Some(w)
+            && int_type_bits(&expr_type(other))
+                .map_or_else(|| matches!(other, PreHirExpr::Var(_)), |b| b == w)
             && !matches!(expr_type(other), NirType::Float { .. } | NirType::Vector(_)) =>
         {
             true
@@ -697,7 +852,7 @@ fn matches_signed_difference(expr: &PreHirExpr, a: &PreHirExpr, b: &PreHirExpr) 
             ty: NirType::Int { bits, signed: true },
             expr: inner,
         } if int_type_bits(&expr_type(inner)) == Some(*bits) => (inner.as_ref(), Some(*bits)),
-        _ => (expr, None),
+        _ => (expr, int_type_bits(&expr_type(expr))),
     };
     match inner {
         PreHirExpr::Binary {
@@ -1015,7 +1170,7 @@ mod unsigned_compare_tests {
                     op: PreHirBinaryOp::Sub,
                     lhs: Box::new(cast_u(PreHirExpr::Var("a".to_string()))),
                     rhs: Box::new(PreHirExpr::Const(4, u32_ty.clone())),
-                    ty: u32_ty,
+                    ty: u32_ty.clone(),
                 })),
                 rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
                 ty: NirType::Bool,
@@ -1027,7 +1182,84 @@ mod unsigned_compare_tests {
             Some(PreHirExpr::Binary {
                 op: PreHirBinaryOp::SLt,
                 lhs: Box::new(cast_i(PreHirExpr::Var("a".to_string()))),
-                rhs: Box::new(PreHirExpr::Const(4, i32_ty)),
+                rhs: Box::new(PreHirExpr::Const(4, i32_ty.clone())),
+                ty: NirType::Bool,
+            })
+        );
+
+        // Wrapped in Cast(u8, ...) and without an outer signed cast on Sub(a, b).
+        let u8_ty = int(8, false);
+        let unwrapped_sub_expr = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: u8_ty.clone(),
+                expr: Box::new(PreHirExpr::Call {
+                    origin: None,
+                    target: "__sborrow".to_string(),
+                    args: vec![
+                        cast_i(PreHirExpr::Var("a".to_string())),
+                        cast_i(PreHirExpr::Var("b".to_string())),
+                    ],
+                    ty: NirType::Bool,
+                }),
+            }),
+            rhs: Box::new(PreHirExpr::Cast {
+                ty: u8_ty,
+                expr: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::SLt,
+                    lhs: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Sub,
+                        lhs: Box::new(cast_u(PreHirExpr::Var("a".to_string()))),
+                        rhs: Box::new(cast_u(PreHirExpr::Var("b".to_string()))),
+                        ty: int(32, false),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
+                    ty: NirType::Bool,
+                }),
+            }),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            canonicalize_flag_intrinsics(&unwrapped_sub_expr),
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(cast_i(PreHirExpr::Var("a".to_string()))),
+                rhs: Box::new(cast_i(PreHirExpr::Var("b".to_string()))),
+                ty: NirType::Bool,
+            })
+        );
+
+        // Bare `Var` operands (NirType::Unknown) in Sub vs Cast(i32, Var) in __sborrow.
+        let bare_var_expr = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(PreHirExpr::Call {
+                origin: None,
+                target: "__sborrow".to_string(),
+                args: vec![
+                    cast_i(PreHirExpr::Var("a".to_string())),
+                    cast_i(PreHirExpr::Var("b".to_string())),
+                ],
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(cast_i(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    lhs: Box::new(PreHirExpr::Var("a".to_string())),
+                    rhs: Box::new(PreHirExpr::Var("b".to_string())),
+                    ty: int(32, false),
+                })),
+                rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            canonicalize_flag_intrinsics(&bare_var_expr),
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(cast_i(PreHirExpr::Var("a".to_string()))),
+                rhs: Box::new(cast_i(PreHirExpr::Var("b".to_string()))),
                 ty: NirType::Bool,
             })
         );
@@ -1124,12 +1356,180 @@ mod unsigned_compare_tests {
             rhs: Box::new(PreHirExpr::Binary {
                 op: PreHirBinaryOp::Ne,
                 lhs: Box::new(v),
-                rhs: Box::new(PreHirExpr::Const(5, f32_ty)),
+                rhs: Box::new(PreHirExpr::Const(5, f32_ty.clone())),
                 ty: NirType::Bool,
             }),
             ty: NirType::Bool,
         };
         assert!(fold_nonzero_and_ordered_bound(&float_nonzero).is_none());
+
+        // Two-variable ordered bound folding: a != b && (int)b <= (int)a => (int)b < (int)a.
+        let i32_ty = int(32, true);
+        let a = PreHirExpr::Var("a".to_string());
+        let b = PreHirExpr::Var("b".to_string());
+        let cast_i = |e: PreHirExpr| PreHirExpr::Cast {
+            ty: i32_ty.clone(),
+            expr: Box::new(e),
+        };
+        let pair_and = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ne,
+                lhs: Box::new(a.clone()),
+                rhs: Box::new(b.clone()),
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLe,
+                lhs: Box::new(cast_i(b.clone())),
+                rhs: Box::new(cast_i(a.clone())),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            fold_nonzero_and_ordered_bound(&pair_and),
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(cast_i(b.clone())),
+                rhs: Box::new(cast_i(a.clone())),
+                ty: NirType::Bool,
+            })
+        );
+        // Float two-variable pair must not fold.
+        let f_pair = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ne,
+                lhs: Box::new(PreHirExpr::Cast {
+                    ty: f32_ty.clone(),
+                    expr: Box::new(a),
+                }),
+                rhs: Box::new(PreHirExpr::Cast {
+                    ty: f32_ty.clone(),
+                    expr: Box::new(b),
+                }),
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Le,
+                lhs: Box::new(PreHirExpr::Cast {
+                    ty: f32_ty.clone(),
+                    expr: Box::new(PreHirExpr::Var("b".to_string())),
+                }),
+                rhs: Box::new(PreHirExpr::Cast {
+                    ty: f32_ty,
+                    expr: Box::new(PreHirExpr::Var("a".to_string())),
+                }),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert!(fold_nonzero_and_ordered_bound(&f_pair).is_none());
+    }
+
+    #[test]
+    fn folds_scalar_zero_and_nonzero_constants_in_logical_ops_safely() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let cond = PreHirExpr::Cast {
+            ty: NirType::Bool,
+            expr: Box::new(PreHirExpr::Var("v1".to_string())),
+        };
+        let not_cond = PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: Box::new(cond.clone()),
+            ty: NirType::Bool,
+        };
+        let int_zero = PreHirExpr::Const(0, i32_ty.clone());
+        let int_one = PreHirExpr::Const(1, i32_ty.clone());
+        let int_var = PreHirExpr::Var("x".to_string());
+        let side_effect = PreHirExpr::Call {
+            origin: Some(fission_midend_core::ir::CallOrigin {
+                instruction_address: 0x1000,
+                pcode_sequence: 0,
+            }),
+            target: "impure_fn".to_string(),
+            args: vec![],
+            ty: NirType::Bool,
+        };
+
+        let left_and = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(not_cond),
+            rhs: Box::new(int_zero.clone()),
+            ty: NirType::Bool,
+        };
+        let right_and = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(cond.clone()),
+            rhs: Box::new(int_one.clone()),
+            ty: NirType::Bool,
+        };
+        let folded_left = normalize_boolean_logic(&left_and).expect("!(bool)v1 && 0 -> false");
+        assert_eq!(folded_left, PreHirExpr::Const(0, NirType::Bool));
+        let folded_right = normalize_boolean_logic(&right_and).expect("(bool)v1 && 1 -> (bool)v1");
+        assert_eq!(folded_right, cond);
+        let combined = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalOr,
+            lhs: Box::new(folded_left),
+            rhs: Box::new(folded_right),
+            ty: NirType::Bool,
+        };
+        assert_eq!(normalize_boolean_logic(&combined), Some(cond));
+
+        let short_and = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(int_zero.clone()),
+            rhs: Box::new(side_effect.clone()),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            normalize_boolean_logic(&short_and),
+            Some(PreHirExpr::Const(0, NirType::Bool))
+        );
+        let short_or = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalOr,
+            lhs: Box::new(int_one.clone()),
+            rhs: Box::new(side_effect.clone()),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            normalize_boolean_logic(&short_or),
+            Some(PreHirExpr::Const(1, NirType::Bool))
+        );
+
+        // Negative controls: never drop a side-effecting LHS or return a non-Bool integer.
+        let impure_lhs_and = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(side_effect.clone()),
+            rhs: Box::new(int_zero.clone()),
+            ty: NirType::Bool,
+        };
+        assert!(normalize_boolean_logic(&impure_lhs_and).is_none());
+        let impure_lhs_or = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalOr,
+            lhs: Box::new(side_effect),
+            rhs: Box::new(int_one.clone()),
+            ty: NirType::Bool,
+        };
+        assert!(normalize_boolean_logic(&impure_lhs_or).is_none());
+        let non_bool_and = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(int_var.clone()),
+            rhs: Box::new(int_one),
+            ty: NirType::Bool,
+        };
+        assert!(normalize_boolean_logic(&non_bool_and).is_none());
+        let non_bool_or = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalOr,
+            lhs: Box::new(int_var),
+            rhs: Box::new(int_zero),
+            ty: NirType::Bool,
+        };
+        assert!(normalize_boolean_logic(&non_bool_or).is_none());
     }
 }
 

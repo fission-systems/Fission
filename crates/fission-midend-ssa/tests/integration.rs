@@ -1248,3 +1248,171 @@ fn variadic_fixed_arity_forces_unobserved_leading_argument_in_call_effects() {
         "variadic_fixed_arity=3 must force 3 unobserved leading args: {effect:?}"
     );
 }
+
+#[test]
+fn unknown_userop_preserves_abi_registers_with_readwrite_memory_barrier() {
+    let mut options = abi_options(CallingConvention::SystemVAmd64, "ELF");
+    options.userops.insert(42, "custom_hw_op".to_string());
+    let rdi = reg_by_name(&options, "rdi", 8);
+    let rax = reg_by_name(&options, "rax", 8);
+    let r10 = reg_by_name(&options, "r10", 8);
+    let dst = unique_vn(0x40, 8);
+
+    let f = func(vec![vec![
+        op(
+            PcodeOpcode::Copy,
+            Some(rdi.clone()),
+            vec![Varnode::constant(11, 8)],
+        ),
+        op(
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![Varnode::constant(22, 8)],
+        ),
+        op(
+            PcodeOpcode::Copy,
+            Some(r10.clone()),
+            vec![Varnode::constant(33, 8)],
+        ),
+        op(PcodeOpcode::CallOther, None, vec![Varnode::constant(42, 4)]),
+        op(
+            PcodeOpcode::CallOther,
+            Some(dst),
+            vec![Varnode::constant(42, 4)],
+        ),
+        op(
+            PcodeOpcode::Copy,
+            Some(unique_vn(0x50, 8)),
+            vec![rdi.clone()],
+        ),
+        op(
+            PcodeOpcode::Copy,
+            Some(unique_vn(0x60, 8)),
+            vec![rax.clone()],
+        ),
+        op(
+            PcodeOpcode::Copy,
+            Some(unique_vn(0x70, 8)),
+            vec![r10.clone()],
+        ),
+        op(PcodeOpcode::Return, None, vec![]),
+    ]]);
+    let (successors, predecessors) = cfg(&f);
+    let (ssa, _) = build_scalar_ssa_with_config(
+        &f,
+        &successors,
+        &predecessors,
+        &options,
+        None,
+        &SsaBuildConfig::with_call_effects(),
+    );
+
+    let rdi_def = ssa.operation_outputs[&SsaOpSite { block: 0, op: 0 }][0].value;
+    let rax_def = ssa.operation_outputs[&SsaOpSite { block: 0, op: 1 }][0].value;
+    let r10_def = ssa.operation_outputs[&SsaOpSite { block: 0, op: 2 }][0].value;
+
+    for op_idx in [3u32, 4u32] {
+        let effect = ssa
+            .call_effects
+            .get(&SsaOpSite {
+                block: 0,
+                op: op_idx,
+            })
+            .expect("UnknownUserop call effect must exist");
+        assert_eq!(
+            effect.kind,
+            SsaCallKind::UnknownUserop {
+                userop: Some("custom_hw_op".to_string())
+            }
+        );
+        assert!(effect.argument_inputs.is_empty(), "{effect:?}");
+        assert!(effect.return_outputs.is_empty(), "{effect:?}");
+        assert!(effect.clobber_outputs.is_empty(), "{effect:?}");
+        assert_eq!(effect.memory_effect, SsaMemoryEffect::ReadWrite);
+    }
+
+    assert_eq!(
+        ssa.operation_inputs[&SsaUseSite {
+            block: 0,
+            op: 5,
+            input: 0
+        }][0]
+            .value,
+        rdi_def
+    );
+    assert_eq!(
+        ssa.operation_inputs[&SsaUseSite {
+            block: 0,
+            op: 6,
+            input: 0
+        }][0]
+            .value,
+        rax_def
+    );
+    assert_eq!(
+        ssa.operation_inputs[&SsaUseSite {
+            block: 0,
+            op: 7,
+            input: 0
+        }][0]
+            .value,
+        r10_def
+    );
+}
+
+#[test]
+fn unnamed_direct_call_honors_sub_hex_void_result_fact() {
+    let options = abi_options(CallingConvention::SystemVAmd64, "ELF");
+    let rax = reg_by_name(&options, "rax", 8);
+    let f = func(vec![vec![
+        op(PcodeOpcode::Call, None, vec![call_target_const(0x2000)]),
+        op(PcodeOpcode::Copy, Some(unique_vn(0x10, 8)), vec![rax]),
+        op(PcodeOpcode::Return, None, vec![]),
+    ]]);
+    let (successors, predecessors) = cfg(&f);
+    let call_site = SsaOpSite { block: 0, op: 0 };
+
+    // Positive: `call_result_is_source_value["sub_2000"] = false` drops return_outputs
+    // while keeping `effect.target == None` and still clobbering the return register.
+    let mut void_ctx = PreviewTypeContext::default();
+    void_ctx
+        .call_result_is_source_value
+        .insert("sub_2000".to_string(), false);
+    let (void_ssa, _) = build_scalar_ssa_with_config(
+        &f,
+        &successors,
+        &predecessors,
+        &options,
+        Some(&void_ctx),
+        &SsaBuildConfig::with_call_effects(),
+    );
+    let void_effect = &void_ssa.call_effects[&call_site];
+    assert_eq!(void_effect.target, None);
+    assert!(
+        void_effect.return_outputs.is_empty(),
+        "void sub_2000 must have no return_outputs: {void_effect:?}"
+    );
+    assert!(
+        void_effect
+            .clobber_outputs
+            .iter()
+            .any(|&vid| void_ssa.value(vid).is_some_and(|v| v.storage.offset == 0)),
+        "void sub_2000 must still clobber rax: {void_effect:?}"
+    );
+
+    // Negative control: without the void fact, return_outputs stays populated.
+    let (default_ssa, _) = build_scalar_ssa_with_config(
+        &f,
+        &successors,
+        &predecessors,
+        &options,
+        None,
+        &SsaBuildConfig::with_call_effects(),
+    );
+    let default_effect = &default_ssa.call_effects[&call_site];
+    assert_eq!(default_effect.target, None);
+    assert!(
+        !default_effect.return_outputs.is_empty(),
+        "non-void unnamed direct call must retain return_outputs: {default_effect:?}"
+    );
+}

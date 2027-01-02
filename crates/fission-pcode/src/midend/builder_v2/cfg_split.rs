@@ -39,6 +39,9 @@ pub(super) struct SplitCfg {
     pub target_keys: Vec<u64>,
     pub term_targets: Vec<SplitTermTarget>,
     pub landing_pads: Vec<usize>,
+    /// Per reachable block: whether every other indirect branch in the unpruned
+    /// input CFG owns a disjoint non-empty successor set from this block.
+    pub indirect_dispatch_owns_successors: Vec<bool>,
 }
 
 struct RawSubBlock {
@@ -145,6 +148,7 @@ pub(super) fn split_and_normalize_cfg(
             target_keys: Vec::new(),
             term_targets: Vec::new(),
             landing_pads: Vec::new(),
+            indirect_dispatch_owns_successors: Vec::new(),
         };
     }
 
@@ -224,6 +228,29 @@ pub(super) fn split_and_normalize_cfg(
     let mut raw_succs = vec![Vec::<usize>::new(); sub_count];
     let mut raw_landing_pads = BTreeSet::new();
 
+    let mut tail_branch_sub_by_addr: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for (idx, sub) in sub_blocks.iter().enumerate() {
+        if let [only] = sub.ops.as_slice()
+            && only.opcode == PcodeOpcode::Branch
+            && only.inputs.len() == 1
+            && !only.inputs[0].is_constant
+            && resolve_target_subblock(
+                pcode,
+                &orig_addr_to_idx,
+                sub.orig_idx,
+                only,
+                &sub_by_seq,
+                &sub_by_addr,
+                &orig_first_sub,
+            )
+            .is_none()
+        {
+            tail_branch_sub_by_addr
+                .entry(only.inputs[0].offset)
+                .or_default()
+                .push(idx);
+        }
+    }
     for (sub_idx, sub) in sub_blocks.iter().enumerate() {
         let fallthrough = if !sub.ends_orig_block {
             (sub_idx + 1 < sub_count).then_some(sub_idx + 1)
@@ -253,7 +280,7 @@ pub(super) fn split_and_normalize_cfg(
                 if op.opcode == PcodeOpcode::CBranch
                     || (op.opcode == PcodeOpcode::Branch && op.inputs.len() >= 2) =>
             {
-                let taken = resolve_target_subblock(
+                let mut taken = resolve_target_subblock(
                     pcode,
                     &orig_addr_to_idx,
                     sub.orig_idx,
@@ -262,6 +289,24 @@ pub(super) fn split_and_normalize_cfg(
                     &sub_by_addr,
                     &orig_first_sub,
                 );
+                if taken.is_none()
+                    && let Some(target_vn) = op.inputs.first()
+                    && !target_vn.is_constant
+                {
+                    let target_addr = target_vn.offset;
+                    let orig_succ_subs: Vec<usize> = sub
+                        .orig_successors
+                        .iter()
+                        .filter_map(|id| orig_first_sub.get(*orig_id_to_idx.get(id)?).copied())
+                        .collect();
+                    taken = tail_branch_sub_by_addr.get(&target_addr).and_then(|cands| {
+                        cands
+                            .iter()
+                            .copied()
+                            .find(|c| orig_succ_subs.contains(c))
+                            .or_else(|| cands.first().copied())
+                    });
+                }
                 match (taken, fallthrough) {
                     (Some(taken), Some(ft)) => SplitTermTarget::Branch {
                         taken,
@@ -319,6 +364,38 @@ pub(super) fn split_and_normalize_cfg(
         }
         raw_terms.push(term);
     }
+
+    // Evaluate indirect-branch ownership on the unpruned CFG before unreachable
+    // blocks are compacted away, matching the decoder's confirmation contract.
+    let unpruned_indirect_owns: Vec<bool> = (0..sub_count)
+        .map(|dispatch| {
+            let own: BTreeSet<usize> = match raw_terms.get(dispatch) {
+                Some(SplitTermTarget::IndirectBranch { targets }) if !targets.is_empty() => {
+                    targets.iter().copied().collect()
+                }
+                _ => return false,
+            };
+            raw_terms
+                .iter()
+                .enumerate()
+                .filter(|(idx, term)| {
+                    *idx != dispatch
+                        && (matches!(term, SplitTermTarget::IndirectBranch { .. })
+                            || sub_blocks.get(*idx).is_some_and(|b| {
+                                b.ops.iter().any(|op| op.opcode == PcodeOpcode::BranchInd)
+                            }))
+                })
+                .all(|(_, term)| {
+                    let other: BTreeSet<usize> = match term {
+                        SplitTermTarget::IndirectBranch { targets } => {
+                            targets.iter().copied().collect()
+                        }
+                        _ => BTreeSet::new(),
+                    };
+                    !other.is_empty() && !other.is_superset(&own) && !own.is_superset(&other)
+                })
+        })
+        .collect();
 
     // Attach LSDA landing-pad edges using the shared helper in `cfg.rs`.
     let lsda_edges = crate::midend::cfg::lsda_extra_edges(pcode, &orig_addr_to_idx, binary);
@@ -439,6 +516,10 @@ pub(super) fn split_and_normalize_cfg(
         .filter_map(remap)
         .filter(|&idx| idx != 0)
         .collect();
+    let indirect_dispatch_owns_successors: Vec<bool> = new_to_old
+        .iter()
+        .map(|&old| unpruned_indirect_owns.get(old).copied().unwrap_or(false))
+        .collect();
 
     SplitCfg {
         pcode: PcodeFunction { blocks },
@@ -447,5 +528,6 @@ pub(super) fn split_and_normalize_cfg(
         target_keys,
         term_targets,
         landing_pads,
+        indirect_dispatch_owns_successors,
     }
 }

@@ -21,7 +21,9 @@ use fission_pcode_ir::block_cfg::signed_const_displacement;
 use fission_pcode_ir::space::PcodeSpaceNumbering;
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
-use super::calls::{EffectiveCallArg, effective_call_args, is_call_clobber_value};
+use super::calls::{
+    EffectiveCallArg, SelectedCallReturns, effective_call_args, is_call_clobber_value,
+};
 use super::cfg_split::SplitTermTarget;
 use super::literals::LiteralResolver;
 use super::liveness::{
@@ -222,6 +224,7 @@ pub(super) fn compute_tail_call_reaching_values(
     term_targets: &[SplitTermTarget],
     resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
     ssa: &NirScalarSsa,
+    selected_call_returns: &SelectedCallReturns,
     idom: &[Option<usize>],
     active_reg_space: u64,
     options: &MlilPreviewOptions,
@@ -378,7 +381,7 @@ pub(super) fn compute_tail_call_reaching_values(
                 s.offset < end
                     && off < s.offset.saturating_add(u64::from(s.size))
                     && value_is_written(ssa, val_id)
-                    && !is_call_clobber_value(ssa, val_id)
+                    && !is_call_clobber_value(ssa, selected_call_returns, val_id)
             });
             if any_written {
                 written_arity = slot_idx + 1;
@@ -395,7 +398,7 @@ pub(super) fn compute_tail_call_reaching_values(
             for &(s, val_id) in snap {
                 if s.offset < end
                     && off < s.offset.saturating_add(u64::from(s.size))
-                    && !is_call_clobber_value(ssa, val_id)
+                    && !is_call_clobber_value(ssa, selected_call_returns, val_id)
                 {
                     if value_is_written(ssa, val_id) {
                         slot_written.push((s, val_id));
@@ -468,6 +471,7 @@ fn shift_byte_expr(val: PreHirExpr, shift_bits: u64, ty: NirType, is_left: bool)
 pub(super) struct OpLowerer<'a> {
     pub pcode: &'a PcodeFunction,
     pub ssa: &'a NirScalarSsa,
+    pub selected_call_returns: &'a SelectedCallReturns,
     pub numbering: PcodeSpaceNumbering,
     pub liveness: &'a LiveSlice,
     pub exact_stack_offsets: &'a BTreeMap<SsaValueId, i64>,
@@ -1267,9 +1271,35 @@ impl<'a> OpLowerer<'a> {
         let b0 = self.varnode_is_bool(site, 0, &op.inputs[0]);
         let b1 = self.varnode_is_bool(site, 1, &op.inputs[1]);
         let is_eq = op.opcode == PcodeOpcode::IntEqual;
-        if b0 && b1 {
-            let lhs = self.read_varnode(site, 0, &op.inputs[0])?;
-            let rhs = self.read_varnode(site, 1, &op.inputs[1])?;
+        let lhs_raw = self.read_varnode(site, 0, &op.inputs[0])?;
+        let rhs_raw = self.read_varnode(site, 1, &op.inputs[1])?;
+        let expr_is_bool = |expr: &PreHirExpr| {
+            matches!(
+                expr,
+                PreHirExpr::Const(_, NirType::Bool)
+                    | PreHirExpr::Cast {
+                        ty: NirType::Bool,
+                        ..
+                    }
+                    | PreHirExpr::Binary {
+                        ty: NirType::Bool,
+                        ..
+                    }
+                    | PreHirExpr::Unary {
+                        ty: NirType::Bool,
+                        ..
+                    }
+                    | PreHirExpr::Call {
+                        ty: NirType::Bool,
+                        ..
+                    }
+                    | PreHirExpr::Select {
+                        ty: NirType::Bool,
+                        ..
+                    }
+            )
+        };
+        if (b0 || expr_is_bool(&lhs_raw)) && (b1 || expr_is_bool(&rhs_raw)) {
             let cmp = if is_eq {
                 PreHirBinaryOp::Eq
             } else {
@@ -1280,8 +1310,8 @@ impl<'a> OpLowerer<'a> {
                 op,
                 PreHirExpr::Binary {
                     op: cmp,
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
+                    lhs: Box::new(lhs_raw),
+                    rhs: Box::new(rhs_raw),
                     ty: NirType::Bool,
                 },
                 origin,
@@ -1750,6 +1780,7 @@ impl<'a> OpLowerer<'a> {
         let mut out = Vec::new();
         for arg in effective_call_args(
             self.ssa,
+            self.selected_call_returns,
             effect,
             resolved_target,
             self.options,
@@ -2229,22 +2260,32 @@ impl<'a> OpLowerer<'a> {
             args.push(self.read_transfer_target(site, 0, callee_vn)?);
             (OPAQUE_INDIRECT_CALL.to_string(), false, None)
         };
-        let proto_summary = resolved_ind
-            .then(|| self.type_context?.call_prototype_summaries.get(&target))
-            .flatten();
-        let returns_void = resolved_ind
-            && (proto_summary.is_some_and(|p| p.returns_void)
-                || self
-                    .type_context
-                    .and_then(|ctx| ctx.call_result_is_source_value.get(&target).copied())
-                    == Some(false));
+        let lookup_name = resolved_target_name
+            .as_deref()
+            .or(effect.target.as_deref())
+            .map(str::to_owned)
+            .or_else(|| {
+                (op.opcode == PcodeOpcode::Call)
+                    .then(|| op.inputs.first().map(|vn| format!("sub_{:x}", vn.offset)))
+                    .flatten()
+            });
+        let proto_summary = lookup_name
+            .as_deref()
+            .and_then(|name| self.type_context?.call_prototype_summaries.get(name));
+        let returns_void = proto_summary.is_some_and(|p| p.returns_void)
+            || lookup_name.as_deref().and_then(|name| {
+                self.type_context?
+                    .call_result_is_source_value
+                    .get(name)
+                    .copied()
+            }) == Some(false);
         args.extend(self.lower_effective_args(&effect, resolved_target_name.as_deref())?);
         let call_origin = Some(CallOrigin {
             instruction_address: op.address,
             pcode_sequence: op.seq_num,
         });
         let ret_pieces = (!returns_void)
-            .then(|| effect.return_outputs.first().map(Vec::as_slice))
+            .then(|| self.selected_call_returns.get(&site).map(Vec::as_slice))
             .flatten();
         self.write_call_return_or_stmt(site, call_origin, target, args, ret_pieces, origin, stmts);
         Ok(())

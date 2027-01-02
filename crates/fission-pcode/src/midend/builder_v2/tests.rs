@@ -602,7 +602,16 @@ fn parallel_copy_serializer_breaks_swap_cycle_with_temp() {
     let ssa = fission_midend_core::ir::NirScalarSsa::default();
     let liveness = LiveSlice::default();
     let mut tables = V2Tables::build(
-        &pcode, &ssa, &liveness, &opts, None, &namer, &control, 0, false,
+        &pcode,
+        &ssa,
+        &std::collections::BTreeMap::new(),
+        &liveness,
+        &opts,
+        None,
+        &namer,
+        &control,
+        0,
+        false,
     );
     let ty = uint_type(8);
     let a = tables.alloc_temp(8, ty.clone());
@@ -3406,6 +3415,7 @@ fn fold_single_use_temps_folds_pure_chains_and_respects_barriers() {
     let mut tables = V2Tables::build(
         &split.pcode,
         &ssa,
+        &std::collections::BTreeMap::new(),
         &LiveSlice::default(),
         &opts,
         None,
@@ -6451,5 +6461,744 @@ fn suppressed_entry_tail_call_keeps_pass_through_param_slot() {
     assert!(
         dbg.contains("add2") && dbg.contains("param_1") && dbg.contains("100"),
         "tail call must pass param_1 and 100: {dbg}"
+    );
+}
+
+#[test]
+fn fold_handles_two_use_sub_with_casted_zero_and_guarded_cross_block_bool() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let namer = RegisterNamer::from_options(&opts);
+    let control = ControlRegs::from_options(&opts, 0);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![op(0x1000, PcodeOpcode::Return, None, vec![])],
+    )]);
+    let ssa = fission_midend_core::ir::NirScalarSsa::default();
+    let mut tables = V2Tables::build(
+        &pcode,
+        &ssa,
+        &std::collections::BTreeMap::new(),
+        &LiveSlice::default(),
+        &opts,
+        None,
+        &namer,
+        &control,
+        0,
+        false,
+    );
+    let u32_ty = uint_type(4);
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let a = tables.alloc_temp(4, u32_ty.clone());
+    let b = tables.alloc_temp(4, u32_ty.clone());
+    let sub_t = tables.alloc_temp(4, u32_ty.clone());
+    let zf_t = tables.alloc_temp(1, NirType::Bool);
+    let sf_t = tables.alloc_temp(1, NirType::Bool);
+    let cb_ok = tables.alloc_temp(1, NirType::Bool);
+    let cb_blocked = tables.alloc_temp(1, NirType::Bool);
+    let dep_ok = tables.alloc_temp(4, u32_ty.clone());
+    let dep_blocked = tables.alloc_temp(4, u32_ty.clone());
+
+    let a_name = tables.binding_name(a).to_string();
+    let b_name = tables.binding_name(b).to_string();
+    let sub_name = tables.binding_name(sub_t).to_string();
+    let zf_name = tables.binding_name(zf_t).to_string();
+    let sf_name = tables.binding_name(sf_t).to_string();
+    let cb_ok_name = tables.binding_name(cb_ok).to_string();
+    let cb_blocked_name = tables.binding_name(cb_blocked).to_string();
+    let dep_ok_name = tables.binding_name(dep_ok).to_string();
+    let dep_blocked_name = tables.binding_name(dep_blocked).to_string();
+
+    let mut blocks = vec![
+        FlatBlock {
+            id: BlockId(0),
+            target_key: 0x1000,
+            start_address: 0x1000,
+            stmts: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(dep_ok_name.clone()),
+                    rhs: PreHirExpr::Const(1, u32_ty.clone()),
+                    origin: StmtOrigin::NONE,
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(dep_blocked_name.clone()),
+                    rhs: PreHirExpr::Const(1, u32_ty.clone()),
+                    origin: StmtOrigin::NONE,
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(sub_name.clone()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Sub,
+                        lhs: Box::new(PreHirExpr::Cast {
+                            ty: u32_ty.clone(),
+                            expr: Box::new(PreHirExpr::Var(a_name)),
+                        }),
+                        rhs: Box::new(PreHirExpr::Cast {
+                            ty: u32_ty.clone(),
+                            expr: Box::new(PreHirExpr::Var(b_name)),
+                        }),
+                        ty: u32_ty.clone(),
+                    },
+                    origin: StmtOrigin::NONE,
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(zf_name.clone()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Eq,
+                        lhs: Box::new(PreHirExpr::Cast {
+                            ty: u32_ty.clone(),
+                            expr: Box::new(PreHirExpr::Var(sub_name.clone())),
+                        }),
+                        rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+                        ty: NirType::Bool,
+                    },
+                    origin: StmtOrigin::NONE,
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(sf_name.clone()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::SLt,
+                        lhs: Box::new(PreHirExpr::Cast {
+                            ty: i32_ty.clone(),
+                            expr: Box::new(PreHirExpr::Var(sub_name.clone())),
+                        }),
+                        rhs: Box::new(PreHirExpr::Cast {
+                            ty: i32_ty,
+                            expr: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+                        }),
+                        ty: NirType::Bool,
+                    },
+                    origin: StmtOrigin::NONE,
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(cb_ok_name.clone()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Eq,
+                        lhs: Box::new(PreHirExpr::Var(dep_ok_name)),
+                        rhs: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+                        ty: NirType::Bool,
+                    },
+                    origin: StmtOrigin::NONE,
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(cb_blocked_name.clone()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Eq,
+                        lhs: Box::new(PreHirExpr::Var(dep_blocked_name.clone())),
+                        rhs: Box::new(PreHirExpr::Const(2, u32_ty.clone())),
+                        ty: NirType::Bool,
+                    },
+                    origin: StmtOrigin::NONE,
+                },
+            ],
+            term: FlatTerm::Branch {
+                cond: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::LogicalOr,
+                    lhs: Box::new(PreHirExpr::Var(zf_name)),
+                    rhs: Box::new(PreHirExpr::Var(sf_name)),
+                    ty: NirType::Bool,
+                },
+                origin: StmtOrigin::NONE,
+                then_target: BlockId(1),
+                else_target: BlockId(2),
+            },
+            only_computes: true,
+            is_synthetic_edge_block: false,
+        },
+        FlatBlock {
+            id: BlockId(1),
+            target_key: 0x1010,
+            start_address: 0x1010,
+            stmts: vec![],
+            term: FlatTerm::Return {
+                value: Some(PreHirExpr::Var(cb_ok_name.clone())),
+                origin: StmtOrigin::NONE,
+            },
+            only_computes: true,
+            is_synthetic_edge_block: false,
+        },
+        FlatBlock {
+            id: BlockId(2),
+            target_key: 0x1020,
+            start_address: 0x1020,
+            stmts: vec![PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(dep_blocked_name),
+                rhs: PreHirExpr::Const(9, u32_ty),
+                origin: StmtOrigin::NONE,
+            }],
+            term: FlatTerm::Return {
+                value: Some(PreHirExpr::Var(cb_blocked_name.clone())),
+                origin: StmtOrigin::NONE,
+            },
+            only_computes: true,
+            is_synthetic_edge_block: false,
+        },
+    ];
+
+    fold::fold_single_use_temps(&mut tables, &mut blocks);
+
+    let b0_dbg = format!("{:?}", blocks[0].stmts);
+    let b0_term = format!("{:?}", blocks[0].term);
+    assert!(
+        !b0_dbg.contains(&sub_name) && b0_term.contains("Sub"),
+        "2-use Sub with casted zero must fold into branch condition: stmts={b0_dbg} term={b0_term}"
+    );
+    let b1_term = format!("{:?}", blocks[1].term);
+    assert!(
+        !b1_term.contains(&cb_ok_name),
+        "single-use dominating Bool temp with immutable dep must fold across block: {b1_term}"
+    );
+    let b2_term = format!("{:?}", blocks[2].term);
+    assert!(
+        b2_term.contains(&cb_blocked_name),
+        "Bool temp whose dep is reassigned on intervening path must not fold: {b2_term}"
+    );
+}
+
+#[test]
+fn multiword_32bit_stack_param_allocates_one_wide_slot_and_advances_index() {
+    let opts = abi_options(CallingConvention::X86_32, "ELF", false, false);
+    let esp = reg_vn(&opts, "esp", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let ram = Varnode::constant(RAM as i64, 4);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::IntAdd,
+                Some(uniq(0x10, 4)),
+                vec![esp.clone(), Varnode::constant(4, 4)],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::Load,
+                Some(uniq(0x20, 8)),
+                vec![ram.clone(), uniq(0x10, 4)],
+            ),
+            op(
+                0x1008,
+                PcodeOpcode::IntAdd,
+                Some(uniq(0x30, 4)),
+                vec![esp, Varnode::constant(12, 4)],
+            ),
+            op(
+                0x100c,
+                PcodeOpcode::Load,
+                Some(uniq(0x40, 4)),
+                vec![ram, uniq(0x30, 4)],
+            ),
+            op(
+                0x1010,
+                PcodeOpcode::FloatTrunc,
+                Some(uniq(0x50, 4)),
+                vec![uniq(0x20, 8)],
+            ),
+            op(
+                0x1014,
+                PcodeOpcode::IntAdd,
+                Some(eax),
+                vec![uniq(0x50, 4), uniq(0x40, 4)],
+            ),
+            op(0x1018, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+
+    let flat = build_and_validate(&pcode, "mw_stack", &opts, None);
+    let params: Vec<_> = flat
+        .param_ids
+        .iter()
+        .map(|id| &flat.bindings[id.0 as usize])
+        .collect();
+    assert_eq!(params.len(), 2, "expected 2 stack params: {params:?}");
+    assert_eq!(params[0].origin, Some(NirBindingOrigin::ParamIndex(0)));
+    assert_eq!(params[0].ty, NirType::Float { bits: 64 });
+    assert_eq!(params[1].origin, Some(NirBindingOrigin::ParamIndex(1)));
+    assert!(
+        matches!(
+            flat.storages[params[1].storage.0 as usize].storage,
+            FlatStorage::Stack {
+                offset: 12,
+                size: 4,
+                ..
+            }
+        ),
+        "unexpected storage for second param: {:?}",
+        flat.storages[params[1].storage.0 as usize].storage
+    );
+}
+
+#[test]
+fn split_independent_float_entry_pieces_coalesce_without_shift_inits() {
+    let opts = abi_options(CallingConvention::AArch64, "ELF", true, false);
+    assert!(!opts.cspec_float_shares_int_slots);
+    let d0 = reg_vn(&opts, "d0", 8);
+    let d0_lo = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: d0.offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let d1 = reg_vn(&opts, "d1", 8);
+    let flag = reg_vn(&opts, "zr", 1);
+    // Partition d0 into two 4-byte entry `Input` pieces via a partial write on
+    // an alternate branch so `FloatAdd` reads `d0` as a contiguous 2-piece span.
+    let pcode = make_func(vec![
+        (
+            0x1000,
+            vec![op(
+                0x1000,
+                PcodeOpcode::CBranch,
+                None,
+                vec![ram_target(0x1010, 8), flag],
+            )],
+        ),
+        (
+            0x1004,
+            vec![
+                op(
+                    0x1004,
+                    PcodeOpcode::FloatAdd,
+                    Some(d0.clone()),
+                    vec![d0.clone(), d1],
+                ),
+                op(0x1008, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+        (
+            0x1010,
+            vec![
+                op(
+                    0x1010,
+                    PcodeOpcode::Copy,
+                    Some(d0_lo),
+                    vec![Varnode::constant(0, 4)],
+                ),
+                op(0x1014, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ]);
+
+    let flat = build_and_validate(&pcode, "split_d0", &opts, None);
+    let entry_floats: Vec<_> = flat
+        .bindings
+        .iter()
+        .filter(|b| {
+            matches!(
+                b.origin,
+                Some(NirBindingOrigin::EntryFloatRegister {
+                    position: 0,
+                    bits: 64
+                })
+            )
+        })
+        .collect();
+    assert_eq!(
+        entry_floats.len(),
+        1,
+        "split d0 entry pieces must coalesce into one 64-bit EntryFloatRegister: {:?}",
+        flat.bindings
+    );
+    assert_eq!(entry_floats[0].ty, NirType::Float { bits: 64 });
+    let entry_dbg = format!("{:?}", flat.blocks[0].stmts);
+    assert!(
+        !entry_dbg.contains("Shr"),
+        "coalesced float entry param must not emit shift-extract init: {entry_dbg}"
+    );
+}
+
+#[test]
+fn select_call_return_slots_trims_float_lane_and_respects_live_primary() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let namer = RegisterNamer::from_options(&opts);
+    let rax = reg_vn(&opts, "rax", 8);
+    let xmm0 = reg_vn(&opts, "xmm0", 16);
+    let xmm0_lo = Varnode {
+        size: 4,
+        ..xmm0.clone()
+    };
+    let xmm0_hi = Varnode {
+        offset: xmm0.offset + 4,
+        size: 4,
+        ..xmm0.clone()
+    };
+    let xmm1_lo = Varnode {
+        size: 4,
+        ..reg_vn(&opts, "xmm1", 16)
+    };
+    let xmm2_lo = Varnode {
+        size: 4,
+        ..reg_vn(&opts, "xmm2", 16)
+    };
+    let rdx = reg_vn(&opts, "rdx", 8);
+
+    // Positive: rax unused, xmm0[0..4] consumed by FloatMult, xmm0[4..8] only copied/unused -> trim to 4B float.
+    let float_pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::Call,
+                None,
+                vec![call_target(0x2000, 8)],
+            ),
+            op(
+                0x1005,
+                PcodeOpcode::FloatMult,
+                Some(xmm0_lo.clone()),
+                vec![xmm0_lo.clone(), xmm1_lo.clone()],
+            ),
+            op(
+                0x100a,
+                PcodeOpcode::Copy,
+                Some(xmm2_lo.clone()),
+                vec![xmm0_hi.clone()],
+            ),
+            op(0x100f, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let split_f = cfg_split::split_and_normalize_cfg(&float_pcode, &opts, None, None);
+    let (ssa_f, _) = fission_midend_ssa::scalar_ssa::build_scalar_ssa_with_config(
+        &split_f.pcode,
+        &split_f.successors,
+        &split_f.predecessors,
+        &opts,
+        None,
+        &fission_midend_ssa::scalar_ssa::SsaBuildConfig::with_call_effects(),
+    );
+    let sel_f = calls::select_call_return_slots(&split_f.pcode, &ssa_f, &opts, &namer);
+    let call_site = SsaOpSite { block: 0, op: 0 };
+    let chosen_f = sel_f
+        .get(&call_site)
+        .expect("float call return must be selected");
+    assert_eq!(
+        chosen_f.len(),
+        1,
+        "must trim to 4B float lane: {chosen_f:?}"
+    );
+    let chosen_val = ssa_f.value(chosen_f[0].value).unwrap();
+    assert_eq!(chosen_val.storage.offset, xmm0.offset);
+    assert_eq!(chosen_val.storage.size, 4);
+
+    // Negative control: when primary integer return (rax) IS consumed, keep primary slot 0.
+    let int_pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::Call,
+                None,
+                vec![call_target(0x2000, 8)],
+            ),
+            op(
+                0x1005,
+                PcodeOpcode::IntAdd,
+                Some(rdx),
+                vec![rax.clone(), Varnode::constant(1, 8)],
+            ),
+            op(
+                0x1009,
+                PcodeOpcode::FloatMult,
+                Some(xmm0_lo.clone()),
+                vec![xmm0_lo, xmm1_lo],
+            ),
+            op(0x100e, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let split_i = cfg_split::split_and_normalize_cfg(&int_pcode, &opts, None, None);
+    let (ssa_i, _) = fission_midend_ssa::scalar_ssa::build_scalar_ssa_with_config(
+        &split_i.pcode,
+        &split_i.successors,
+        &split_i.predecessors,
+        &opts,
+        None,
+        &fission_midend_ssa::scalar_ssa::SsaBuildConfig::with_call_effects(),
+    );
+    let sel_i = calls::select_call_return_slots(&split_i.pcode, &ssa_i, &opts, &namer);
+    let chosen_i = sel_i.get(&call_site).expect("int call return selected");
+    assert_eq!(
+        ssa_i.value(chosen_i[0].value).unwrap().storage.offset,
+        rax.offset,
+        "live primary rax return must beat float slot: {chosen_i:?}"
+    );
+}
+
+#[test]
+fn cfg_split_resolves_external_cbranch_only_to_existing_tail_branch() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let flag = reg_vn(&opts, "zf", 1);
+    let rax = reg_vn(&opts, "rax", 8);
+
+    // Positive: CBranch resolves to an existing external Branch sub-block for 0x9000.
+    let with_tail = make_func(vec![
+        (
+            0x1000,
+            vec![op(
+                0x1000,
+                PcodeOpcode::CBranch,
+                None,
+                vec![ram_target(0x9000, 8), flag.clone()],
+            )],
+        ),
+        (
+            0x1004,
+            vec![op(
+                0x1004,
+                PcodeOpcode::Copy,
+                Some(rax),
+                vec![Varnode::constant(1, 8)],
+            )],
+        ),
+        (
+            0x1008,
+            vec![op(
+                0x1008,
+                PcodeOpcode::Branch,
+                None,
+                vec![ram_target(0x9000, 8)],
+            )],
+        ),
+    ]);
+    let split_ok = cfg_split::split_and_normalize_cfg(&with_tail, &opts, None, None);
+    let taken = match split_ok.term_targets[0] {
+        SplitTermTarget::Branch { taken, .. } => taken,
+        ref other => panic!("expected Branch to existing tail target, got {other:?}"),
+    };
+    assert_eq!(
+        split_ok.term_targets[taken],
+        SplitTermTarget::TailBranch { addr: 0x9000 }
+    );
+
+    // Negative control: without an explicit external Branch(0x9000), do not fabricate one.
+    let without_tail = make_func(vec![
+        (
+            0x1000,
+            vec![op(
+                0x1000,
+                PcodeOpcode::CBranch,
+                None,
+                vec![ram_target(0x9000, 8), flag],
+            )],
+        ),
+        (0x1004, vec![op(0x1004, PcodeOpcode::Return, None, vec![])]),
+    ]);
+    let split_no_tail = cfg_split::split_and_normalize_cfg(&without_tail, &opts, None, None);
+    assert!(
+        split_no_tail
+            .term_targets
+            .iter()
+            .all(|t| !matches!(t, SplitTermTarget::TailBranch { addr: 0x9000 })),
+        "must not synthesize TailBranch without an existing lifted external Branch: {:?}",
+        split_no_tail.term_targets
+    );
+    assert!(matches!(
+        split_no_tail.term_targets[0],
+        SplitTermTarget::Fallthrough(Some(_))
+    ));
+}
+
+#[test]
+fn thread_redundant_branch_jumps_threads_acyclic_only_and_guards_loops_and_stmts() {
+    let empty_block = |id: u32, term: FlatTerm| FlatBlock {
+        id: BlockId(id),
+        target_key: 0x1000 + u64::from(id) * 0x10,
+        start_address: 0x1000 + u64::from(id) * 0x10,
+        stmts: vec![],
+        term,
+        only_computes: true,
+        is_synthetic_edge_block: false,
+    };
+    let cond = PreHirExpr::Var("c".to_string());
+
+    // Positive: acyclic empty join block `1` whose condition matches block `0`'s edge.
+    let mut acyclic = vec![
+        empty_block(
+            0,
+            FlatTerm::Branch {
+                cond: cond.clone(),
+                origin: StmtOrigin::NONE,
+                then_target: BlockId(1),
+                else_target: BlockId(3),
+            },
+        ),
+        empty_block(
+            1,
+            FlatTerm::Branch {
+                cond: cond.clone(),
+                origin: StmtOrigin::NONE,
+                then_target: BlockId(2),
+                else_target: BlockId(3),
+            },
+        ),
+        empty_block(
+            2,
+            FlatTerm::Return {
+                value: Some(PreHirExpr::Const(1, uint_type(4))),
+                origin: StmtOrigin::NONE,
+            },
+        ),
+        empty_block(
+            3,
+            FlatTerm::Return {
+                value: Some(PreHirExpr::Const(0, uint_type(4))),
+                origin: StmtOrigin::NONE,
+            },
+        ),
+    ];
+    assert!(edge_copies::thread_redundant_branch_jumps(
+        &mut acyclic,
+        &[]
+    ));
+    assert!(matches!(
+        acyclic[0].term,
+        FlatTerm::Branch {
+            then_target: BlockId(2),
+            else_target: BlockId(3),
+            ..
+        }
+    ));
+
+    // Negative control 1: target block `1` has statements -> must not thread past it.
+    let mut with_stmt = acyclic.clone();
+    with_stmt[0].term = FlatTerm::Branch {
+        cond: cond.clone(),
+        origin: StmtOrigin::NONE,
+        then_target: BlockId(1),
+        else_target: BlockId(3),
+    };
+    with_stmt[1].stmts.push(PreHirStmt::Assign {
+        lhs: PreHirLValue::Var("x".to_string()),
+        rhs: PreHirExpr::Const(7, uint_type(4)),
+        origin: StmtOrigin::NONE,
+    });
+    assert!(!edge_copies::thread_redundant_branch_jumps(
+        &mut with_stmt,
+        &[]
+    ));
+    assert!(matches!(
+        with_stmt[0].term,
+        FlatTerm::Branch {
+            then_target: BlockId(1),
+            ..
+        }
+    ));
+
+    // Negative control 2: target block `1` lies on a cycle (`1 -> 2 -> 1`) -> must not bypass loop header.
+    let mut cyclic = vec![
+        empty_block(
+            0,
+            FlatTerm::Branch {
+                cond: cond.clone(),
+                origin: StmtOrigin::NONE,
+                then_target: BlockId(1),
+                else_target: BlockId(3),
+            },
+        ),
+        empty_block(
+            1,
+            FlatTerm::Branch {
+                cond,
+                origin: StmtOrigin::NONE,
+                then_target: BlockId(2),
+                else_target: BlockId(3),
+            },
+        ),
+        empty_block(2, FlatTerm::Jump { target: BlockId(1) }),
+        empty_block(
+            3,
+            FlatTerm::Return {
+                value: Some(PreHirExpr::Const(0, uint_type(4))),
+                origin: StmtOrigin::NONE,
+            },
+        ),
+    ];
+    assert!(!edge_copies::thread_redundant_branch_jumps(
+        &mut cyclic,
+        &[]
+    ));
+    assert!(matches!(
+        cyclic[0].term,
+        FlatTerm::Branch {
+            then_target: BlockId(1),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn cfg_split_evaluates_indirect_ownership_on_unpruned_cfg_and_positional_switch_fallback() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rax = reg_vn(&opts, "rax", 8);
+    let mk_branch_ind = |id: u32, addr: u64, succs: Vec<u32>| PcodeBasicBlock {
+        index: id,
+        start_address: addr,
+        successors: succs,
+        ops: vec![op(addr, PcodeOpcode::BranchInd, None, vec![rax.clone()])],
+    };
+
+    // Negative control: unreachable block 3 overlaps block 0's indirect successors -> not owned.
+    let overlapping = PcodeFunction {
+        blocks: vec![
+            mk_branch_ind(0, 0x1000, vec![1, 2]),
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1010,
+                successors: vec![],
+                ops: vec![op(0x1010, PcodeOpcode::Return, None, vec![])],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1020,
+                successors: vec![],
+                ops: vec![op(0x1020, PcodeOpcode::Return, None, vec![])],
+            },
+            mk_branch_ind(3, 0x1030, vec![1, 2]),
+        ],
+    };
+    let split_overlap = cfg_split::split_and_normalize_cfg(&overlapping, &opts, None, None);
+    assert!(
+        !split_overlap.indirect_dispatch_owns_successors[0],
+        "unpruned overlapping indirect branch must disable sole-owner claim"
+    );
+    // Unresolved multi-target indirect branch must fall back to a positional Switch.
+    let flat = build_and_validate(&overlapping, "fallback_sw", &opts, None);
+    assert!(
+        matches!(&flat.blocks[0].term, FlatTerm::Switch { cases, default: None, .. } if cases.len() == 2 && cases[0].values == vec![0] && cases[1].values == vec![1]),
+        "expected positional fallback switch, got {:?}",
+        flat.blocks[0].term
+    );
+
+    // Positive: disjoint indirect branch targets own their successors.
+    let disjoint = PcodeFunction {
+        blocks: vec![
+            mk_branch_ind(0, 0x1000, vec![1, 2]),
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1010,
+                successors: vec![],
+                ops: vec![op(0x1010, PcodeOpcode::Return, None, vec![])],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x1020,
+                successors: vec![],
+                ops: vec![op(0x1020, PcodeOpcode::Return, None, vec![])],
+            },
+            mk_branch_ind(3, 0x1030, vec![4]),
+            PcodeBasicBlock {
+                index: 4,
+                start_address: 0x1040,
+                successors: vec![],
+                ops: vec![op(0x1040, PcodeOpcode::Return, None, vec![])],
+            },
+        ],
+    };
+    let split_disjoint = cfg_split::split_and_normalize_cfg(&disjoint, &opts, None, None);
+    assert!(
+        split_disjoint.indirect_dispatch_owns_successors[0],
+        "disjoint indirect branch targets must own their successors"
     );
 }

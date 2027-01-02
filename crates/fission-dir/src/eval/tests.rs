@@ -518,3 +518,77 @@ fn a_wide_non_integer_store_is_refused_by_its_width() {
     let err = hir::run_typed_scalar(&function, &[], &World::default()).unwrap_err();
     assert!(err.to_string().contains("wider than 64 bits"), "{err}");
 }
+
+#[test]
+fn field_access_on_indexed_aggregate_uses_element_stride_and_rejects_struct_value() {
+    let agg_ty = NirType::Aggregate {
+        size: 8,
+        fields: Vec::new(),
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let ptr_agg = NirType::Ptr(Box::new(agg_ty.clone()));
+    let locals = vec![
+        NirBinding {
+            name: "arr".to_string(),
+            ty: ptr_agg,
+            surface_type_name: None,
+            origin: None,
+            initializer: Some(HirExpr::Const(0x3000, PTR_U64)),
+        },
+        NirBinding {
+            name: "val".to_string(),
+            ty: agg_ty.clone(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        },
+    ];
+    let elem_field = |offset: u32| HirExpr::FieldAccess {
+        base: Box::new(HirExpr::Index {
+            base: Box::new(HirExpr::Var("arr".to_string())),
+            index: Box::new(HirExpr::Const(2, u32_ty.clone())),
+            elem_ty: agg_ty.clone(),
+        }),
+        field_name: "f".to_string(),
+        offset,
+        ty: u32_ty.clone(),
+    };
+    let body = vec![
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::FieldAccess {
+                base: Box::new(HirExpr::Index {
+                    base: Box::new(HirExpr::Var("arr".to_string())),
+                    index: Box::new(HirExpr::Const(2, u32_ty.clone())),
+                    elem_ty: agg_ty.clone(),
+                }),
+                field_name: "f".to_string(),
+                offset: 4,
+                ty: u32_ty.clone(),
+            },
+            rhs: HirExpr::Const(0x1234_5678, u32_ty.clone()),
+        },
+        HirStmt::Return(Some(elem_field(4)), Default::default()),
+    ];
+    let val = interpret_hir(&body, &[], &locals, &[]).expect("indexed aggregate field access");
+    assert_eq!(val, Some(0x1234_5678));
+
+    let bad_body = vec![HirStmt::Return(
+        Some(HirExpr::FieldAccess {
+            base: Box::new(HirExpr::Var("val".to_string())),
+            field_name: "f".to_string(),
+            offset: 0,
+            ty: u32_ty,
+        }),
+        Default::default(),
+    )];
+    let err = interpret_hir(&bad_body, &[], &locals, &[]).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("member access on a non-pointer base (a struct value)"),
+        "{err}"
+    );
+}
