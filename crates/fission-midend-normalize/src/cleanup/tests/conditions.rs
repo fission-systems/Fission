@@ -1514,3 +1514,42 @@ fn a_rounding_user_operation_is_only_a_value() {
     }
     assert!(expr_has_side_effects(&call(None, "f", vec![x()])));
 }
+
+#[test]
+fn iblock_phi_elimination_with_types_preserves_select_type_for_var_arms() {
+    use crate::cleanup::apply_iblock_phi_elimination_with_types;
+    let assign = |rhs: PreHirExpr| {
+        vec![PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("r".to_string()),
+            rhs,
+        }]
+    };
+    let mut stmts = vec![
+        PreHirStmt::If {
+            origin: Default::default(),
+            cond: PreHirExpr::Var("c".to_string()),
+            then_body: assign(PreHirExpr::Var("a".to_string())).into(),
+            else_body: assign(PreHirExpr::Var("b".to_string())).into(),
+        },
+        PreHirStmt::Return(Some(PreHirExpr::Var("r".to_string())), Default::default()),
+    ];
+    let types = [("r", int(32)), ("a", int(32)), ("b", int(32))]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    assert!(apply_iblock_phi_elimination_with_types(
+        &mut stmts,
+        Some(&types)
+    ));
+    assert!(
+        matches!(
+            &stmts[..],
+            [PreHirStmt::Return(
+                Some(PreHirExpr::Select { ty, .. }),
+                _
+            )] if *ty == int(32)
+        ),
+        "iblock phi elimination must preserve Select.ty from binding_types: {stmts:#?}"
+    );
+}

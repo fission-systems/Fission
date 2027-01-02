@@ -558,6 +558,7 @@ fn names_matching_offsets(options: &MlilPreviewOptions, offsets: &[u64], word: u
 pub(super) fn build_abi_contract(
     options: &MlilPreviewOptions,
     register_namer: &RegisterNamer,
+    type_context: Option<&PreviewTypeContext>,
 ) -> FlatAbiContract {
     let word = options.pointer_size.max(1);
     let mut preserved = names_matching_offsets(options, &options.cspec_unaffected_offsets, word);
@@ -611,7 +612,9 @@ pub(super) fn build_abi_contract(
         is_64bit: options.is_64bit,
         is_big_endian: options.is_big_endian,
         suppress_entry_register_params: false,
-        variadic_fixed_arity: None,
+        variadic_fixed_arity: type_context
+            .and_then(|ctx| ctx.function_hints.as_ref())
+            .and_then(|h| h.variadic_fixed_arity),
         debug_cfa_stack_offset_bias: Some(cfa_stack_offset_bias(options)),
     }
 }
@@ -791,6 +794,55 @@ pub(super) fn stack_arg_base(options: &MlilPreviewOptions) -> i64 {
     })
 }
 
+/// True iff every memory-SSA input piece of `load_site` is the function-entry
+/// memory state (`Input`).
+pub(super) fn is_entry_memory_load(ssa: &NirScalarSsa, load_site: SsaOpSite) -> bool {
+    ssa.memory_operation_inputs
+        .get(&load_site)
+        .is_some_and(|pieces| {
+            !pieces.is_empty()
+                && pieces.iter().all(|piece| {
+                    ssa.memory_value(piece.value)
+                        .is_some_and(|v| v.definition == SsaValueDefinition::Input)
+                })
+        })
+}
+
+/// True iff any memory-SSA state reachable from `load_site`'s inputs (through
+/// `memory_phis`) is the function-entry memory state (`Input`).
+fn memory_load_may_read_input(ssa: &NirScalarSsa, load_site: SsaOpSite) -> bool {
+    let Some(mem_inputs) = ssa.memory_operation_inputs.get(&load_site) else {
+        return false;
+    };
+    if mem_inputs.is_empty() {
+        return false;
+    }
+    let mut visited = BTreeSet::new();
+    let mut stack: Vec<_> = mem_inputs.iter().map(|p| p.value).collect();
+    while let Some(mem_id) = stack.pop() {
+        if !visited.insert(mem_id) {
+            continue;
+        }
+        let Some(mem_val) = ssa.memory_value(mem_id) else {
+            continue;
+        };
+        match mem_val.definition {
+            SsaValueDefinition::Input => return true,
+            SsaValueDefinition::Operation(_) => {}
+            SsaValueDefinition::Phi { block } => {
+                if let Some(phis) = ssa.memory_phis.get(&block)
+                    && let Some(phi) = phis.iter().find(|p| p.output == mem_id)
+                {
+                    for operand in &phi.operands {
+                        stack.push(operand.value);
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Owned storage, binding, parameter, and stack-slot tables for one function.
 pub(super) struct V2Tables {
     pub storages: Vec<FlatStorageEntry>,
@@ -804,6 +856,7 @@ pub(super) struct V2Tables {
     pub pure_piece_extract_vars: BTreeSet<String>,
     pub stack_slot_bindings: BTreeMap<(i64, u32), BindingId>,
     pub stack_offset_lookup: BTreeMap<i64, (u32, BindingId)>,
+    pub mutated_entry_stack_params: BTreeMap<(i64, u32), BindingId>,
     pub entry_inits: Vec<PreHirStmt>,
     next_temp_index: u32,
 }
@@ -832,6 +885,7 @@ impl V2Tables {
             pure_piece_extract_vars: BTreeSet::new(),
             stack_slot_bindings: BTreeMap::new(),
             stack_offset_lookup: BTreeMap::new(),
+            mutated_entry_stack_params: BTreeMap::new(),
             entry_inits: Vec::new(),
             next_temp_index: 0,
         };
@@ -1246,11 +1300,14 @@ impl V2Tables {
         }
 
         // Discover exact stack slots solely from live stack ops and escaped addresses.
+        const MAX_CONTIGUOUS_STACK_PARAM_SLOTS: usize = 32;
         let stack_arg_base = stack_arg_base(options);
         let cfa_bias = cfa_stack_offset_bias(options);
         let word_i64 = i64::from(word.max(1));
         let mut stack_param_by_offset = BTreeMap::<i64, u32>::new();
         let mut stack_local_slots = BTreeSet::<(i64, u32)>::new();
+        let mut written_stack_ranges = Vec::<(i64, u32)>::new();
+        let mut non_entry_input_loads = Vec::<(i64, u32)>::new();
 
         for (&site, &(offset, size)) in &liveness.exact_stack_mem {
             if size == 0 || !liveness.live_ops.contains(&site) {
@@ -1263,22 +1320,23 @@ impl V2Tables {
             else {
                 continue;
             };
-            let is_entry_read = op.opcode == PcodeOpcode::Load
-                && ssa
-                    .memory_operation_inputs
-                    .get(&site)
-                    .is_some_and(|pieces| {
-                        pieces.iter().all(|piece| {
-                            ssa.memory_value(piece.value)
-                                .is_some_and(|v| v.definition == SsaValueDefinition::Input)
-                        })
-                    });
+            if op.opcode == PcodeOpcode::Store {
+                written_stack_ranges.push((offset, size));
+            }
+            let is_entry_read = op.opcode == PcodeOpcode::Load && is_entry_memory_load(ssa, site);
+            if op.opcode == PcodeOpcode::Load
+                && !is_entry_read
+                && memory_load_may_read_input(ssa, site)
+            {
+                non_entry_input_loads.push((offset, size));
+            }
             let rel = offset.saturating_sub(stack_arg_base);
             let slot_delta = rel / word_i64;
             let slot_start = stack_arg_base.saturating_add(slot_delta.saturating_mul(word_i64));
             if offset >= stack_arg_base
                 && is_entry_read
                 && rel >= 0
+                && usize::try_from(slot_delta).is_ok_and(|d| d < MAX_CONTIGUOUS_STACK_PARAM_SLOTS)
                 && i128::from(offset - slot_start) + i128::from(size) <= i128::from(word_i64)
             {
                 let cover_sz = if offset == slot_start { size } else { word };
@@ -1291,6 +1349,19 @@ impl V2Tables {
             }
         }
 
+        let overlaps_range = |ranges: &[(i64, u32)], slot_off: i64, slot_sz: u32| -> bool {
+            let slot_end = i128::from(slot_off) + i128::from(slot_sz);
+            ranges.iter().any(|&(r_off, r_sz)| {
+                let r_end = i128::from(r_off) + i128::from(r_sz);
+                i128::from(r_off) < slot_end && i128::from(slot_off) < r_end
+            })
+        };
+        let overlaps_stack_store =
+            |slot_off: i64, slot_sz: u32| overlaps_range(&written_stack_ranges, slot_off, slot_sz);
+        let overlaps_non_entry_input_load =
+            |slot_off: i64, slot_sz: u32| overlaps_range(&non_entry_input_loads, slot_off, slot_sz);
+
+        let stack_param_sizes = stack_param_by_offset.clone();
         let stack_param_slots: BTreeSet<(i64, u32)> = stack_param_by_offset.into_iter().collect();
 
         for &offset in &liveness.escaped_stack_offsets {
@@ -1302,17 +1373,22 @@ impl V2Tables {
             }
         }
 
-        // Remove any slot that was classified as both param and local from locals.
-        for slot in &stack_param_slots {
-            stack_local_slots.remove(slot);
+        // Remove only read-only stack params from locals so mutated stack
+        // params keep exact-width local slots for their stores/post-store loads.
+        for &(off, sz) in &stack_param_slots {
+            if !overlaps_stack_store(off, sz) {
+                stack_local_slots.remove(&(off, sz));
+            }
         }
 
         // Collapse narrow non-escaped views strictly contained inside a wider
         // scalar slot so partial-overlap reads/writes share one storage slot.
+        // Exclude mutated stack params so narrow stores keep their exact width.
         let all_scalar_slots: Vec<(i64, u32)> = stack_param_slots
             .iter()
-            .chain(stack_local_slots.iter())
             .copied()
+            .filter(|&(off, sz)| !overlaps_stack_store(off, sz))
+            .chain(stack_local_slots.iter().copied())
             .filter(|&(_, sz)| sz <= 8)
             .collect();
         stack_local_slots.retain(|&(off, sz)| {
@@ -1333,45 +1409,106 @@ impl V2Tables {
             })
             .collect();
         let mut fallback_param_locals = Vec::new();
-        for (offset, size) in stack_param_slots {
-            let rel = offset.saturating_sub(stack_arg_base);
-            let Ok(slot_delta) = usize::try_from(rel / word_i64) else {
-                fallback_param_locals.push((offset, size));
-                continue;
-            };
-            let abi_slot = int_param_offsets.len().saturating_add(slot_delta);
-            let param_name = format!("param_{}", abi_slot + 1);
-            if used_param_slots.contains(&abi_slot) || used_names.contains(&param_name) {
-                fallback_param_locals.push((offset, size));
-                continue;
+        let mut mutated_stack_param_inits = BTreeMap::<(i64, u32), BindingId>::new();
+        if !stack_param_slots.is_empty() {
+            // Ensure all register parameter slots exist before stack parameters so
+            // ABI argument indices stay contiguous without gaps.
+            for (slot_idx, &param_off) in int_param_offsets.iter().enumerate() {
+                if used_param_slots.contains(&slot_idx) {
+                    continue;
+                }
+                let param_name = format!("param_{}", slot_idx + 1);
+                if used_names.contains(&param_name) {
+                    continue;
+                }
+                let param_width = register_width_at(param_off, options);
+                let storage = tables.intern_storage(FlatStorage::Register {
+                    space_id: active_reg_space,
+                    offset: param_off,
+                    size: param_width,
+                });
+                used_param_slots.insert(slot_idx);
+                used_names.insert(param_name.clone());
+                let id = tables.alloc_binding(
+                    param_name,
+                    uint_type(param_width),
+                    storage,
+                    Some(NirBindingOrigin::ParamIndex(slot_idx)),
+                    Some((param_off, param_width)),
+                    Vec::new(),
+                );
+                tables.param_ids.push(id);
+                tables
+                    .reg_param_bindings
+                    .push((slot_idx, param_off, param_width, id));
             }
-            used_param_slots.insert(abi_slot);
-            used_names.insert(param_name.clone());
-            let storage = tables.intern_storage(FlatStorage::Stack {
-                offset,
-                size,
-                cfa_offset: offset.checked_sub(cfa_bias),
+            let max_stack_delta = stack_param_slots
+                .iter()
+                .filter_map(|&(offset, _)| {
+                    usize::try_from(offset.saturating_sub(stack_arg_base) / word_i64).ok()
+                })
+                .max();
+            if let Some(max_delta) = max_stack_delta {
+                for slot_delta in 0..=max_delta {
+                    let offset =
+                        stack_arg_base.saturating_add((slot_delta as i64).saturating_mul(word_i64));
+                    let entry_read_size = stack_param_sizes.get(&offset).copied();
+                    let size = entry_read_size.unwrap_or(word);
+                    let abi_slot = int_param_offsets.len().saturating_add(slot_delta);
+                    let param_name = format!("param_{}", abi_slot + 1);
+                    if used_param_slots.contains(&abi_slot) || used_names.contains(&param_name) {
+                        if entry_read_size.is_some() {
+                            fallback_param_locals.push((offset, size));
+                        }
+                        continue;
+                    }
+                    used_param_slots.insert(abi_slot);
+                    used_names.insert(param_name.clone());
+                    let storage = tables.intern_storage(FlatStorage::Stack {
+                        offset,
+                        size,
+                        cfa_offset: offset.checked_sub(cfa_bias),
+                    });
+                    let slot_ty =
+                        if stack_slot_is_float(pcode, ssa, liveness, &float_values, offset, size) {
+                            float_type(size)
+                        } else {
+                            uint_type(size)
+                        };
+                    let id = tables.alloc_binding(
+                        param_name,
+                        slot_ty,
+                        storage,
+                        Some(NirBindingOrigin::ParamIndex(abi_slot)),
+                        None,
+                        Vec::new(),
+                    );
+                    tables.param_ids.push(id);
+                    if entry_read_size.is_some() {
+                        if overlaps_stack_store(offset, size) {
+                            tables.mutated_entry_stack_params.insert((offset, size), id);
+                            if overlaps_non_entry_input_load(offset, size) {
+                                mutated_stack_param_inits.insert((offset, size), id);
+                                fallback_param_locals.push((offset, size));
+                            }
+                        } else {
+                            stack_local_slots.remove(&(offset, size));
+                            tables.stack_slot_bindings.insert((offset, size), id);
+                            tables
+                                .stack_offset_lookup
+                                .entry(offset)
+                                .or_insert((size, id));
+                        }
+                    }
+                }
+            }
+            tables.param_ids.sort_by_key(|&bid| {
+                match tables.bindings.get(bid.0 as usize).and_then(|b| b.origin) {
+                    Some(NirBindingOrigin::ParamIndex(i)) => i,
+                    _ => usize::MAX,
+                }
             });
-            let slot_ty = if stack_slot_is_float(pcode, ssa, liveness, &float_values, offset, size)
-            {
-                float_type(size)
-            } else {
-                uint_type(size)
-            };
-            let id = tables.alloc_binding(
-                param_name,
-                slot_ty,
-                storage,
-                Some(NirBindingOrigin::ParamIndex(abi_slot)),
-                None,
-                Vec::new(),
-            );
-            tables.param_ids.push(id);
-            tables.stack_slot_bindings.insert((offset, size), id);
-            tables
-                .stack_offset_lookup
-                .entry(offset)
-                .or_insert((size, id));
+            tables.reg_param_bindings.sort_by_key(|&(slot, ..)| slot);
         }
         stack_local_slots.extend(fallback_param_locals);
 
@@ -1401,13 +1538,21 @@ impl V2Tables {
                 uint_type(size)
             };
             let id = tables.alloc_binding(
-                name,
+                name.clone(),
                 slot_ty,
                 storage,
                 Some(NirBindingOrigin::StackOffset(offset)),
                 None,
                 Vec::new(),
             );
+            if let Some(&param_id) = mutated_stack_param_inits.get(&(offset, size)) {
+                let param_name = tables.binding_name(param_id).to_string();
+                tables.entry_inits.push(PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    rhs: PreHirExpr::Var(param_name),
+                    origin: StmtOrigin::NONE,
+                });
+            }
             tables.stack_slot_bindings.insert((offset, size), id);
             tables
                 .stack_offset_lookup
@@ -1493,6 +1638,25 @@ impl V2Tables {
 
     pub(super) fn stack_slot_binding(&self, offset: i64, size: u32) -> Option<BindingId> {
         self.stack_slot_bindings.get(&(offset, size)).copied()
+    }
+
+    pub(super) fn mutated_entry_stack_param_for(
+        &self,
+        offset: i64,
+        size: u32,
+    ) -> Option<(i64, u32, BindingId)> {
+        let access_end = i128::from(offset) + i128::from(size);
+        self.mutated_entry_stack_params
+            .iter()
+            .filter_map(|(&(s_off, s_sz), &bid)| {
+                let s_end = i128::from(s_off) + i128::from(s_sz);
+                (s_sz <= 8
+                    && s_sz >= size
+                    && i128::from(s_off) <= i128::from(offset)
+                    && access_end <= s_end)
+                    .then_some((s_off, s_sz, bid))
+            })
+            .min_by_key(|&(_, s_sz, _)| s_sz)
     }
 
     pub(super) fn containing_stack_slot(

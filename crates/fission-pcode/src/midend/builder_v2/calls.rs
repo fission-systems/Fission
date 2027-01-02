@@ -182,7 +182,11 @@ fn filter_abi_args<'a>(
     let proto_summary =
         target_name.and_then(|name| type_context?.call_prototype_summaries.get(name));
     let locked = proto_summary.and_then(|p| p.locked_exact_arity);
-    let proven_min = proto_summary.and_then(|p| p.proven_min_arity).unwrap_or(0);
+    let proven_min = proto_summary.map_or(0, |p| {
+        p.proven_min_arity
+            .unwrap_or(0)
+            .max(p.variadic_fixed_arity.unwrap_or(0))
+    });
     let int_param_offsets: &[u64] =
         if let Some(proto) = proto_summary.filter(|p| !p.param_register_offsets.is_empty()) {
             &proto.param_register_offsets

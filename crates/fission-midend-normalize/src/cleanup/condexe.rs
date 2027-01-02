@@ -918,6 +918,16 @@ fn invalidate_assigned_vars(
 ///
 /// Returns `true` if any transformation was applied.
 pub fn apply_iblock_phi_elimination(stmts: &mut Vec<PreHirStmt>) -> bool {
+    apply_iblock_phi_elimination_with_types(stmts, None)
+}
+
+/// Same as [`apply_iblock_phi_elimination`], preserving the `Select` result
+/// type from `binding_types` (or arm expression types) instead of emitting
+/// `NirType::Unknown`.
+pub fn apply_iblock_phi_elimination_with_types(
+    stmts: &mut Vec<PreHirStmt>,
+    binding_types: Option<&HashMap<String, NirType>>,
+) -> bool {
     let mut changed = false;
     // A diamond on file-scope storage writes it for the callers too.
     let storage = crate::pipeline::storage_calls_change(stmts);
@@ -925,7 +935,7 @@ pub fn apply_iblock_phi_elimination(stmts: &mut Vec<PreHirStmt>) -> bool {
     for _ in 0..8 {
         let mut address_taken: HashSet<String> = storage.iter().cloned().collect();
         collect_address_taken_in_stmts(stmts, &mut address_taken);
-        let pass_changed = iblock_phi_pass(stmts, &address_taken, true);
+        let pass_changed = iblock_phi_pass(stmts, &address_taken, binding_types, true);
         if !pass_changed {
             break;
         }
@@ -933,6 +943,53 @@ pub fn apply_iblock_phi_elimination(stmts: &mut Vec<PreHirStmt>) -> bool {
     }
 
     changed
+}
+
+fn iblock_expr_type(
+    expr: &PreHirExpr,
+    binding_types: Option<&HashMap<String, NirType>>,
+) -> NirType {
+    match expr {
+        PreHirExpr::Var(name) => binding_types
+            .and_then(|m| m.get(name))
+            .cloned()
+            .unwrap_or(NirType::Unknown),
+        PreHirExpr::Const(_, ty)
+        | PreHirExpr::Cast { ty, .. }
+        | PreHirExpr::Unary { ty, .. }
+        | PreHirExpr::Binary { ty, .. }
+        | PreHirExpr::Select { ty, .. }
+        | PreHirExpr::Call { ty, .. }
+        | PreHirExpr::Load { ty, .. }
+        | PreHirExpr::FieldAccess { ty, .. } => ty.clone(),
+        PreHirExpr::Index { elem_ty, .. } => elem_ty.clone(),
+        PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::PtrOffset { .. } => NirType::Ptr(Box::new(NirType::Unknown)),
+        PreHirExpr::AggregateCopy { .. } => NirType::Unknown,
+    }
+}
+
+fn resolve_iblock_select_type(
+    lhs_var: &str,
+    val_true: &PreHirExpr,
+    val_false: &PreHirExpr,
+    binding_types: Option<&HashMap<String, NirType>>,
+) -> NirType {
+    if let Some(ty) = binding_types.and_then(|m| m.get(lhs_var))
+        && !matches!(ty, NirType::Unknown)
+    {
+        return ty.clone();
+    }
+    let true_ty = iblock_expr_type(val_true, binding_types);
+    if !matches!(true_ty, NirType::Unknown) {
+        return true_ty;
+    }
+    let false_ty = iblock_expr_type(val_false, binding_types);
+    if !matches!(false_ty, NirType::Unknown) {
+        return false_ty;
+    }
+    NirType::Unknown
 }
 
 /// Single-pass iblock phi elimination. Scans for:
@@ -946,6 +1003,7 @@ pub fn apply_iblock_phi_elimination(stmts: &mut Vec<PreHirStmt>) -> bool {
 fn iblock_phi_pass(
     stmts: &mut Vec<PreHirStmt>,
     address_taken: &HashSet<String>,
+    binding_types: Option<&HashMap<String, NirType>>,
     is_top_level: bool,
 ) -> bool {
     let mut changed = false;
@@ -958,6 +1016,7 @@ fn iblock_phi_pass(
                 changed |= iblock_phi_pass(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     address_taken,
+                    binding_types,
                     false,
                 );
             }
@@ -969,11 +1028,13 @@ fn iblock_phi_pass(
                 changed |= iblock_phi_pass(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     address_taken,
+                    binding_types,
                     false,
                 );
                 changed |= iblock_phi_pass(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     address_taken,
+                    binding_types,
                     false,
                 );
             }
@@ -983,6 +1044,7 @@ fn iblock_phi_pass(
                 changed |= iblock_phi_pass(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     address_taken,
+                    binding_types,
                     false,
                 );
             }
@@ -991,12 +1053,14 @@ fn iblock_phi_pass(
                     changed |= iblock_phi_pass(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         address_taken,
+                        binding_types,
                         false,
                     );
                 }
                 changed |= iblock_phi_pass(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     address_taken,
+                    binding_types,
                     false,
                 );
             }
@@ -1018,11 +1082,12 @@ fn iblock_phi_pass(
                 address_taken,
                 is_top_level,
             ) {
+                let ty = resolve_iblock_select_type(&lhs_var, &val_true, &val_false, binding_types);
                 let select_expr = PreHirExpr::Select {
                     cond: Box::new(cond),
                     then_expr: Box::new(val_true),
                     else_expr: Box::new(val_false),
-                    ty: NirType::Unknown, // type resolved by downstream normalization
+                    ty,
                 };
 
                 replace_var_in_stmt(&mut stmts[idx + 1 + use_offset], &lhs_var, &select_expr);

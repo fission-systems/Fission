@@ -1170,3 +1170,81 @@ fn call_effects_validator_rejects_corrupted_args_clobbers_legacy_and_reads() {
         "corrupting post-call read to pre-call value must fail validation"
     );
 }
+
+#[test]
+fn variadic_fixed_arity_forces_unobserved_leading_argument_in_call_effects() {
+    use fission_midend_core::ir::NirCallPrototypeSummary;
+    let options = abi_options(CallingConvention::SystemVAmd64, "ELF");
+    let call_site = SsaOpSite { block: 0, op: 0 };
+    let f = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Call,
+                    address: 0x1000,
+                    output: None,
+                    inputs: vec![Varnode {
+                        space_id: 3,
+                        offset: 0x2000,
+                        size: 8,
+                        is_constant: false,
+                        constant_val: 0,
+                    }],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1005,
+                    output: None,
+                    inputs: vec![],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let mut ctx = PreviewTypeContext::default();
+    ctx.call_target_refs.insert(
+        0x2000,
+        CallTargetRef {
+            address: Some(0x2000),
+            symbol: "variadic_fn".to_string(),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Import,
+            confidence: 100,
+        },
+    );
+    ctx.call_prototype_summaries.insert(
+        "variadic_fn".to_string(),
+        NirCallPrototypeSummary {
+            variadic_fixed_arity: Some(3),
+            min_arity: 3,
+            max_arity: 3,
+            ..NirCallPrototypeSummary::default()
+        },
+    );
+    let successors = vec![vec![]];
+    let predecessors = vec![vec![]];
+    let config = SsaBuildConfig::with_call_effects();
+    let (ssa, _) = build_scalar_ssa_with_config(
+        &f,
+        &successors,
+        &predecessors,
+        &options,
+        Some(&ctx),
+        &config,
+    );
+    let effect = ssa
+        .call_effects
+        .get(&call_site)
+        .expect("call effect must exist");
+    assert_eq!(
+        effect.argument_inputs.len(),
+        3,
+        "variadic_fixed_arity=3 must force 3 unobserved leading args: {effect:?}"
+    );
+}
