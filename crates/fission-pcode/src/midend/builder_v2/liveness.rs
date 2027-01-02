@@ -13,7 +13,7 @@ use fission_midend_core::ir::{
     SsaGuardRangePrecision, SsaMemoryRegion, SsaOpSite, SsaStorageKey, SsaUseSite,
     SsaValueDefinition, SsaValueId,
 };
-use fission_midend_ssa::dynamic_guards::PointerResolver;
+use fission_midend_ssa::dynamic_guards::{PointerResolver, is_call_return_address_scaffold_sub};
 use fission_pcode_ir::space::{PcodeSpaceNumbering, is_register_space_id};
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
@@ -376,17 +376,21 @@ fn resolve_stack_offset_value(
                         }
                     }
                     PcodeOpcode::IntSub if op.inputs.len() >= 2 => {
-                        let base = in_stack(0, visiting)?;
-                        let delta = eval_const_varnode(
-                            pcode,
-                            ssa,
-                            def_site,
-                            1,
-                            &op.inputs[1],
-                            depth + 1,
-                            &mut BTreeSet::new(),
-                        )?;
-                        base.checked_sub(delta)
+                        if is_call_return_address_scaffold_sub(pcode, options, def_site, op) {
+                            in_stack(0, visiting)
+                        } else {
+                            let base = in_stack(0, visiting)?;
+                            let delta = eval_const_varnode(
+                                pcode,
+                                ssa,
+                                def_site,
+                                1,
+                                &op.inputs[1],
+                                depth + 1,
+                                &mut BTreeSet::new(),
+                            )?;
+                            base.checked_sub(delta)
+                        }
                     }
                     _ => None,
                 }
@@ -397,12 +401,29 @@ fn resolve_stack_offset_value(
     res
 }
 
+fn exact_stack_offset_for_value(
+    val_id: SsaValueId,
+    exact_stack_offsets: &BTreeMap<SsaValueId, i64>,
+    resolver: &mut PointerResolver<'_>,
+) -> Option<i64> {
+    if let Some(&off) = exact_stack_offsets.get(&val_id) {
+        return Some(off);
+    }
+    let range = resolver.value(val_id)?;
+    (range.exact && range.region == SsaMemoryRegion::Stack)
+        .then(|| i64::try_from(range.maximum).ok())
+        .flatten()
+}
+
 /// Resolve a `Load`/`Store` pointer operand to an exact signed stack offset,
-/// using `ssa.dynamic_guards` first and falling back to bounded constant-folded
-/// stack arithmetic (e.g. multi-register save-area offset formulas).
+/// using `ssa.dynamic_guards` first, then the loop-invariant fixed-point map
+/// `exact_stack_offsets`, and falling back to bounded constant-folded stack
+/// arithmetic (e.g. multi-register save-area offset formulas).
+#[allow(clippy::too_many_arguments)]
 fn resolve_exact_stack_offset(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
+    exact_stack_offsets: &BTreeMap<SsaValueId, i64>,
     options: &MlilPreviewOptions,
     register_namer: &RegisterNamer,
     site: SsaOpSite,
@@ -427,6 +448,9 @@ fn resolve_exact_stack_offset(
     let pieces = ssa.operation_inputs.get(&use_site)?;
     if pieces.len() != 1 {
         return None;
+    }
+    if let Some(&off) = exact_stack_offsets.get(&pieces[0].value) {
+        return Some(off);
     }
     resolve_stack_offset_value(
         pcode,
@@ -661,6 +685,7 @@ pub(super) fn compute_live_slice(
     resolved_branch_inds: &BTreeMap<usize, ResolvedBranchInd>,
     tail_calls: &BTreeMap<usize, RecoveredTailCall>,
     ssa: &NirScalarSsa,
+    exact_stack_offsets: &BTreeMap<SsaValueId, i64>,
     numbering: PcodeSpaceNumbering,
     options: &MlilPreviewOptions,
     type_context: Option<&PreviewTypeContext>,
@@ -698,6 +723,7 @@ pub(super) fn compute_live_slice(
                     if let Some(off) = resolve_exact_stack_offset(
                         pcode,
                         ssa,
+                        exact_stack_offsets,
                         options,
                         register_namer,
                         site,
@@ -715,6 +741,7 @@ pub(super) fn compute_live_slice(
                     if let Some(off) = resolve_exact_stack_offset(
                         pcode,
                         ssa,
+                        exact_stack_offsets,
                         options,
                         register_namer,
                         site,
@@ -894,10 +921,8 @@ pub(super) fn compute_live_slice(
                         if live_values.insert(val_id) {
                             worklist.push(val_id);
                         }
-                        if let Some(range) = resolver.value(val_id)
-                            && range.exact
-                            && range.region == SsaMemoryRegion::Stack
-                            && let Ok(off) = i64::try_from(range.maximum)
+                        if let Some(off) =
+                            exact_stack_offset_for_value(val_id, exact_stack_offsets, &mut resolver)
                             && off != 0
                         {
                             escaped_stack_offsets.insert(off);
@@ -964,11 +989,11 @@ pub(super) fn compute_live_slice(
                             if live_values.insert(piece.value) {
                                 worklist.push(piece.value);
                             }
-                            if let Some(range) = resolver.value(piece.value)
-                                && range.exact
-                                && range.region == SsaMemoryRegion::Stack
-                                && let Ok(off) = i64::try_from(range.maximum)
-                                && off != 0
+                            if let Some(off) = exact_stack_offset_for_value(
+                                piece.value,
+                                exact_stack_offsets,
+                                &mut resolver,
+                            ) && off != 0
                             {
                                 escaped_stack_offsets.insert(off);
                                 let escape_size = escape_size_for(off);
@@ -1082,11 +1107,11 @@ pub(super) fn compute_live_slice(
                     };
                     if let Some(pieces) = ssa.operation_inputs.get(&use_site) {
                         for piece in pieces {
-                            if let Some(range) = resolver.value(piece.value)
-                                && range.exact
-                                && range.region == SsaMemoryRegion::Stack
-                                && let Ok(off) = i64::try_from(range.maximum)
-                                && off != 0
+                            if let Some(off) = exact_stack_offset_for_value(
+                                piece.value,
+                                exact_stack_offsets,
+                                &mut resolver,
+                            ) && off != 0
                             {
                                 escaped_stack_offsets.insert(off);
                                 let escape_size = escape_size_for(off);
@@ -1166,10 +1191,8 @@ pub(super) fn compute_live_slice(
                         | PcodeOpcode::Store
                         | PcodeOpcode::Call
                         | PcodeOpcode::CallInd
-                ) && let Some(range) = resolver.value(val_id)
-                    && range.exact
-                    && range.region == SsaMemoryRegion::Stack
-                    && let Ok(off) = i64::try_from(range.maximum)
+                ) && let Some(off) =
+                    exact_stack_offset_for_value(val_id, exact_stack_offsets, &mut resolver)
                     && off != 0
                 {
                     escaped_stack_offsets.insert(off);

@@ -325,3 +325,213 @@ pub(super) fn place_edge_copies(
     }
     blocks.extend(synthetic_blocks);
 }
+
+fn collect_expr_vars(expr: &PreHirExpr, out: &mut BTreeSet<String>) {
+    match expr {
+        PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
+            out.insert(name.clone());
+        }
+        PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(..) => {}
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => collect_expr_vars(expr, out),
+        PreHirExpr::Binary { lhs, rhs, .. }
+        | PreHirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            collect_expr_vars(lhs, out);
+            collect_expr_vars(rhs, out);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_expr_vars(cond, out);
+            collect_expr_vars(then_expr, out);
+            collect_expr_vars(else_expr, out);
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                collect_expr_vars(arg, out);
+            }
+        }
+    }
+}
+
+fn collect_stmt_vars(stmt: &PreHirStmt, include_lhs_var: bool, out: &mut BTreeSet<String>) {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            match lhs {
+                PreHirLValue::Var(name) => {
+                    if include_lhs_var {
+                        out.insert(name.clone());
+                    }
+                }
+                PreHirLValue::Deref { ptr, .. } => collect_expr_vars(ptr, out),
+                PreHirLValue::Index { base, index, .. } => {
+                    collect_expr_vars(base, out);
+                    collect_expr_vars(index, out);
+                }
+                PreHirLValue::FieldAccess { base, .. } => collect_expr_vars(base, out),
+            }
+            collect_expr_vars(rhs, out);
+        }
+        PreHirStmt::Expr(expr, _) => collect_expr_vars(expr, out),
+        PreHirStmt::VaStart { va_list, .. } => collect_expr_vars(va_list, out),
+        PreHirStmt::Return(expr, _) => {
+            if let Some(expr) = expr {
+                collect_expr_vars(expr, out);
+            }
+        }
+        PreHirStmt::Block(body) => {
+            for s in body.iter() {
+                collect_stmt_vars(s, include_lhs_var, out);
+            }
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_expr_vars(cond, out);
+            for s in then_body.iter().chain(else_body.iter()) {
+                collect_stmt_vars(s, include_lhs_var, out);
+            }
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            collect_expr_vars(expr, out);
+            for case in cases {
+                for s in case.body.iter() {
+                    collect_stmt_vars(s, include_lhs_var, out);
+                }
+            }
+            for s in default.iter() {
+                collect_stmt_vars(s, include_lhs_var, out);
+            }
+        }
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
+            collect_expr_vars(cond, out);
+            for s in body.iter() {
+                collect_stmt_vars(s, include_lhs_var, out);
+            }
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            if let Some(init) = init {
+                collect_stmt_vars(init, include_lhs_var, out);
+            }
+            if let Some(cond) = cond {
+                collect_expr_vars(cond, out);
+            }
+            if let Some(update) = update {
+                collect_stmt_vars(update, include_lhs_var, out);
+            }
+            for s in body.iter() {
+                collect_stmt_vars(s, include_lhs_var, out);
+            }
+        }
+        PreHirStmt::Label(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {}
+    }
+}
+
+fn collect_term_vars(term: &FlatTerm, include_lhs_var: bool, out: &mut BTreeSet<String>) {
+    match term {
+        FlatTerm::Jump { .. } => {}
+        FlatTerm::Branch { cond, .. } => collect_expr_vars(cond, out),
+        FlatTerm::Switch {
+            selector,
+            fallback_stmt,
+            ..
+        } => {
+            collect_expr_vars(selector, out);
+            if let Some(stmt) = fallback_stmt {
+                collect_stmt_vars(stmt, include_lhs_var, out);
+            }
+        }
+        FlatTerm::Return { value, .. } => {
+            if let Some(expr) = value {
+                collect_expr_vars(expr, out);
+            }
+        }
+        FlatTerm::Leave { stmt } => collect_stmt_vars(stmt, include_lhs_var, out),
+        FlatTerm::Trap { stmt } => {
+            if let Some(stmt) = stmt {
+                collect_stmt_vars(stmt, include_lhs_var, out);
+            }
+        }
+    }
+}
+
+/// Drop dead assignments to pure sub-piece extracts (`tables.pure_piece_extract_vars`)
+/// once all whole-value shortcuts and edge copies have been placed, then compact
+/// `tables.bindings` and remap `BindingId`s densely.
+pub(super) fn prune_unused_piece_extracts(tables: &mut V2Tables, blocks: &mut [FlatBlock]) {
+    if tables.pure_piece_extract_vars.is_empty() {
+        return;
+    }
+    let mut read_vars = BTreeSet::new();
+    for block in blocks.iter() {
+        for stmt in &block.stmts {
+            collect_stmt_vars(stmt, false, &mut read_vars);
+        }
+        collect_term_vars(&block.term, false, &mut read_vars);
+    }
+    for block in blocks.iter_mut() {
+        block.stmts.retain(|stmt| {
+            !matches!(
+                stmt,
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    ..
+                } if tables.pure_piece_extract_vars.contains(name) && !read_vars.contains(name)
+            )
+        });
+    }
+
+    let mut referenced = BTreeSet::new();
+    for block in blocks.iter() {
+        for stmt in &block.stmts {
+            collect_stmt_vars(stmt, true, &mut referenced);
+        }
+        collect_term_vars(&block.term, true, &mut referenced);
+    }
+    let param_set: BTreeSet<BindingId> = tables.param_ids.iter().copied().collect();
+    let old_bindings = std::mem::take(&mut tables.bindings);
+    let mut old_to_new: BTreeMap<BindingId, BindingId> = BTreeMap::new();
+    for mut binding in old_bindings {
+        let keep = param_set.contains(&binding.id)
+            || !tables.pure_piece_extract_vars.contains(&binding.name)
+            || referenced.contains(&binding.name);
+        if !keep {
+            continue;
+        }
+        let old_id = binding.id;
+        let new_id = BindingId(tables.bindings.len() as u32);
+        binding.id = new_id;
+        old_to_new.insert(old_id, new_id);
+        tables.bindings.push(binding);
+    }
+    tables.param_ids = tables
+        .param_ids
+        .iter()
+        .filter_map(|old| old_to_new.get(old).copied())
+        .collect();
+}
