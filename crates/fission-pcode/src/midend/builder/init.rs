@@ -293,18 +293,21 @@ fn infer_frame_layout(
             type_context,
             successors,
         );
+    let entry_layout = |gated| {
+        entry_analysis::infer_entry_stack_layout_with_namer(
+            pcode,
+            options,
+            type_context,
+            gated,
+            register_namer,
+        )
+    };
     let (
         stack_frame_size,
         entry_frame_pointer_established,
         rbp_frame_bias,
         mut rsp_prologue_delta_table,
-    ) = entry_analysis::infer_entry_stack_layout_with_namer(
-        pcode,
-        options,
-        type_context,
-        stack_pointer_walk_gated,
-        register_namer,
-    );
+    ) = entry_layout(stack_pointer_walk_gated);
     let frame_pointer_holds_frame =
         entry_analysis::frame_pointer_holds_frame_with_namer(pcode, options, register_namer);
     // `mov rsp, rbp` returns to the frame only while `rbp` holds it: the
@@ -333,14 +336,7 @@ fn infer_frame_layout(
     // included, as an unproven pop does.
     if block_stack_pointer_table.lost_before_a_read {
         stack_pointer_walk_gated = true;
-        rsp_prologue_delta_table = entry_analysis::infer_entry_stack_layout_with_namer(
-            pcode,
-            options,
-            type_context,
-            true,
-            register_namer,
-        )
-        .3;
+        rsp_prologue_delta_table = entry_layout(true).3;
     }
     super::state::FrameLayoutState {
         stack_frame_size,
