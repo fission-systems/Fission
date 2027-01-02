@@ -408,6 +408,27 @@ fn is_scalar_nonzero_const(expr: &PreHirExpr) -> bool {
     )
 }
 
+fn simplify_bool_select(
+    cond: &PreHirExpr,
+    then_expr: &PreHirExpr,
+    else_expr: &PreHirExpr,
+) -> Option<PreHirExpr> {
+    if !matches!(expr_type(cond), NirType::Bool) || expr_has_side_effects(cond) {
+        return None;
+    }
+    let then_false = is_bool_false_expr(then_expr) || is_scalar_zero_const(then_expr);
+    let then_true = is_bool_true_expr(then_expr) || is_scalar_nonzero_const(then_expr);
+    let else_false = is_bool_false_expr(else_expr) || is_scalar_zero_const(else_expr);
+    let else_true = is_bool_true_expr(else_expr) || is_scalar_nonzero_const(else_expr);
+    if then_false && else_true {
+        Some(negate_expr(cond.clone()))
+    } else if then_true && else_false {
+        Some(cond.clone())
+    } else {
+        None
+    }
+}
+
 fn normalize_boolean_logic_core(expr: &PreHirExpr) -> Option<PreHirExpr> {
     match expr {
         PreHirExpr::Binary {
@@ -466,11 +487,39 @@ fn normalize_boolean_logic_core(expr: &PreHirExpr) -> Option<PreHirExpr> {
             // `0 == (a < 0)` → `!(a < 0)` → further folds to `a >= 0`
             Some(negate_expr((**rhs).clone()))
         }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ty: NirType::Bool,
+        } => simplify_bool_select(cond, then_expr, else_expr),
+        PreHirExpr::Cast {
+            ty: NirType::Bool,
+            expr: inner,
+        } if matches!(inner.as_ref(), PreHirExpr::Select { .. }) => {
+            if let PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } = inner.as_ref()
+            {
+                simplify_bool_select(cond, then_expr, else_expr)
+            } else {
+                None
+            }
+        }
         PreHirExpr::Unary {
             op: PreHirUnaryOp::Not,
             expr,
             ..
         } => match expr.as_ref() {
+            PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => simplify_bool_select(cond, then_expr, else_expr).map(negate_expr),
             PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
                 expr: inner,
@@ -1530,6 +1579,77 @@ mod unsigned_compare_tests {
             ty: NirType::Bool,
         };
         assert!(normalize_boolean_logic(&non_bool_or).is_none());
+    }
+
+    #[test]
+    fn simplifies_boolean_select_with_zero_and_nonzero_arms() {
+        let a = PreHirExpr::Var("a".into());
+        let ne_zero = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(a.clone()),
+            rhs: Box::new(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Bool,
+        };
+        let eq_zero = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(a),
+            rhs: Box::new(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Bool,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let select_inv_int = PreHirExpr::Select {
+            cond: Box::new(ne_zero.clone()),
+            then_expr: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+            else_expr: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        let cast_inv = PreHirExpr::Cast {
+            ty: NirType::Bool,
+            expr: Box::new(select_inv_int.clone()),
+        };
+        let cast_step = normalize_boolean_logic(&cast_inv).expect("cast(bool, select) simplifies");
+        assert_eq!(
+            normalize_boolean_logic(&cast_step),
+            Some(eq_zero),
+            "fixed-point boolean normalization must collapse to a == 0: {cast_step:?}"
+        );
+
+        let not_inv = PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: Box::new(select_inv_int.clone()),
+            ty: NirType::Bool,
+        };
+        let not_step = normalize_boolean_logic(&not_inv).expect("!(select) simplifies");
+        assert_eq!(
+            not_step, ne_zero,
+            "!(a != 0 ? 0 : 1) must collapse directly to a != 0"
+        );
+
+        let bool_select = PreHirExpr::Select {
+            cond: Box::new(ne_zero.clone()),
+            then_expr: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+            else_expr: Box::new(PreHirExpr::Const(0, u32_ty)),
+            ty: NirType::Bool,
+        };
+        assert_eq!(normalize_boolean_logic(&bool_select), Some(ne_zero));
+
+        // Negative control: integer-typed Select without Bool cast or Not must stay intact.
+        assert_eq!(normalize_boolean_logic(&select_inv_int), None);
     }
 }
 

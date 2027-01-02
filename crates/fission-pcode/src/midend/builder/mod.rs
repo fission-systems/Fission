@@ -15,7 +15,7 @@ use state::RegisterParamWidthUndo;
 
 mod callee_summaries;
 mod calls;
-use callee_summaries::seed_callee_summaries_from_type_context;
+pub(in crate::midend) use callee_summaries::seed_callee_summaries_from_type_context;
 mod control;
 mod debug;
 mod entry_analysis;

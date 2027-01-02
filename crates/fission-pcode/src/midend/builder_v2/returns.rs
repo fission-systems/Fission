@@ -616,6 +616,165 @@ fn walk_return_dominator_tree(
     }
 }
 
+fn is_all_ones_for_size(raw: i64, size: u32) -> bool {
+    size > 0
+        && size <= 8
+        && super::liveness::mask_to_bytes(raw as u64, size)
+            == super::liveness::mask_to_bytes(u64::MAX, size)
+}
+
+fn phi_is_provably_all_ones(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    numbering: PcodeSpaceNumbering,
+    block: u32,
+    val_id: SsaValueId,
+    is_big_endian: bool,
+    depth: usize,
+    visiting: &mut BTreeSet<SsaValueId>,
+) -> bool {
+    let Some(phi) = ssa
+        .phis
+        .get(&block)
+        .and_then(|phis| phis.iter().find(|p| p.output == val_id))
+    else {
+        return false;
+    };
+    let mut non_self = phi
+        .operands
+        .iter()
+        .filter(|op| op.value != val_id)
+        .peekable();
+    non_self.peek().is_some()
+        && non_self.all(|op| {
+            value_is_provably_all_ones(
+                pcode,
+                ssa,
+                numbering,
+                op.value,
+                is_big_endian,
+                depth + 1,
+                visiting,
+            )
+        })
+}
+
+fn value_is_provably_all_ones(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    numbering: PcodeSpaceNumbering,
+    val_id: SsaValueId,
+    is_big_endian: bool,
+    depth: usize,
+    visiting: &mut BTreeSet<SsaValueId>,
+) -> bool {
+    if depth >= 12 || !visiting.insert(val_id) {
+        return false;
+    }
+    let all_ones = ssa.value(val_id).is_some_and(|val| match val.definition {
+        SsaValueDefinition::Input => false,
+        SsaValueDefinition::Phi { block } => phi_is_provably_all_ones(
+            pcode,
+            ssa,
+            numbering,
+            block,
+            val_id,
+            is_big_endian,
+            depth,
+            visiting,
+        ),
+        SsaValueDefinition::Operation(def_site) => {
+            let Some(op) = pcode
+                .blocks
+                .get(def_site.block as usize)
+                .and_then(|b| b.ops.get(def_site.op as usize))
+            else {
+                return false;
+            };
+            if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
+                && let Some(pieces) = ssa.operation_inputs.get(&SsaUseSite {
+                    block: def_site.block,
+                    op: def_site.op,
+                    input: 0,
+                })
+                && pieces.len() == 1
+                && ssa
+                    .value(pieces[0].value)
+                    .is_some_and(|in_val| in_val.storage.size == val.storage.size)
+            {
+                return value_is_provably_all_ones(
+                    pcode,
+                    ssa,
+                    numbering,
+                    pieces[0].value,
+                    is_big_endian,
+                    depth + 1,
+                    visiting,
+                );
+            }
+            ssa.operation_outputs
+                .get(&def_site)
+                .is_some_and(|p| p.len() == 1)
+                && eval_const_value(pcode, ssa, val_id, 0, &mut BTreeSet::new())
+                    .is_some_and(|raw| is_all_ones_for_size(raw, val.storage.size))
+        }
+    });
+    visiting.remove(&val_id);
+    all_ones
+}
+
+fn trim_nan_boxed_float_return_msbs(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    is_big_endian: bool,
+    out: &mut BTreeMap<usize, ReturnReaching>,
+) {
+    let numbering = PcodeSpaceNumbering::detect(pcode);
+    loop {
+        let mut saw_any = false;
+        let can_trim = out
+            .values()
+            .filter_map(|e| e.float_run.as_ref())
+            .all(|run| {
+                saw_any = true;
+                if run.len() < 2 {
+                    return false;
+                }
+                let (msb, rest) = if is_big_endian {
+                    (run.first(), &run[1..])
+                } else {
+                    (run.last(), &run[..run.len() - 1])
+                };
+                let remaining_bytes: u32 = rest.iter().map(|(s, _)| s.size).sum();
+                remaining_bytes >= 2
+                    && matches!(remaining_bytes, 2 | 4 | 8)
+                    && msb.is_some_and(|&(_, vid)| {
+                        value_is_provably_all_ones(
+                            pcode,
+                            ssa,
+                            numbering,
+                            vid,
+                            is_big_endian,
+                            0,
+                            &mut BTreeSet::new(),
+                        )
+                    })
+            });
+        if !saw_any || !can_trim {
+            break;
+        }
+        for entry in out.values_mut() {
+            if let Some(run) = entry.float_run.as_mut() {
+                if is_big_endian {
+                    run.remove(0);
+                } else {
+                    run.pop();
+                }
+            }
+        }
+    }
+}
+
 fn trim_provably_zero_return_msbs(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
@@ -792,6 +951,12 @@ pub(super) fn compute_return_reaching_values(
     }
     if !hint_declares_wide_return(hint_ret) && out.values().any(|e| e.primary_run.is_some()) {
         trim_provably_zero_return_msbs(pcode, ssa, options.is_big_endian, &mut out);
+    }
+    if !hint_ret
+        .is_some_and(|t| t.eq_ignore_ascii_case("double") || t.eq_ignore_ascii_case("long double"))
+        && out.values().any(|e| e.float_run.is_some())
+    {
+        trim_nan_boxed_float_return_msbs(pcode, ssa, options.is_big_endian, &mut out);
     }
     out
 }
