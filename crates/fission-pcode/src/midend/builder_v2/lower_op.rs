@@ -218,9 +218,18 @@ fn coerce_float_operand(expr: PreHirExpr, vn: &Varnode) -> PreHirExpr {
     expr
 }
 
+pub(super) fn is_pure_intrinsic_target(target: &str) -> bool {
+    matches!(
+        target,
+        "__carry" | "__scarry" | "__sborrow" | "__popcount" | "__lzcnt" | "__isnan"
+    )
+}
+
 fn expr_contains_call(expr: &PreHirExpr) -> bool {
     match expr {
-        PreHirExpr::Call { .. } => true,
+        PreHirExpr::Call { target, args, .. } => {
+            !is_pure_intrinsic_target(target) || args.iter().any(expr_contains_call)
+        }
         PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } => expr_contains_call(expr),
         PreHirExpr::Binary { lhs, rhs, .. } => expr_contains_call(lhs) || expr_contains_call(rhs),
         PreHirExpr::Select {
@@ -610,6 +619,123 @@ pub(super) fn compute_tail_call_reaching_values(
     out
 }
 
+fn value_is_provably_zero(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    numbering: PcodeSpaceNumbering,
+    val_id: SsaValueId,
+    is_big_endian: bool,
+    depth: usize,
+    visiting: &mut BTreeSet<SsaValueId>,
+) -> bool {
+    if depth >= 12 || !visiting.insert(val_id) {
+        return false;
+    }
+    let zero = (|| {
+        let val = ssa.value(val_id)?;
+        let ok = match val.definition {
+            SsaValueDefinition::Input => false,
+            SsaValueDefinition::Phi { block } => ssa
+                .phis
+                .get(&block)
+                .and_then(|phis| phis.iter().find(|p| p.output == val_id))
+                .is_some_and(|phi| {
+                    !phi.operands.is_empty()
+                        && phi.operands.iter().all(|op| {
+                            value_is_provably_zero(
+                                pcode,
+                                ssa,
+                                numbering,
+                                op.value,
+                                is_big_endian,
+                                depth + 1,
+                                visiting,
+                            )
+                        })
+                }),
+            SsaValueDefinition::Operation(def_site) => {
+                let op = pcode
+                    .blocks
+                    .get(def_site.block as usize)?
+                    .ops
+                    .get(def_site.op as usize)?;
+                if op.opcode == PcodeOpcode::IntZExt
+                    && let Some(out) = op.output.as_ref()
+                    && let Some(in_vn) = op.inputs.first()
+                    && in_vn.size < out.size
+                {
+                    let upper_half = if is_big_endian {
+                        val.storage
+                            .offset
+                            .saturating_add(u64::from(val.storage.size))
+                            <= out.offset.saturating_add(u64::from(out.size - in_vn.size))
+                    } else {
+                        val.storage.offset >= out.offset.saturating_add(u64::from(in_vn.size))
+                    };
+                    if upper_half {
+                        return Some(true);
+                    }
+                }
+                if is_self_cancelling_int_op(ssa, numbering, def_site, op) {
+                    return Some(true);
+                }
+                if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
+                    && let Some(in_vn) = op.inputs.first()
+                {
+                    if in_vn.is_constant && const_u64(in_vn) == 0 {
+                        return Some(true);
+                    }
+                    let use_site = SsaUseSite {
+                        block: def_site.block,
+                        op: def_site.op,
+                        input: 0,
+                    };
+                    if let Some(pieces) = ssa.operation_inputs.get(&use_site)
+                        && !pieces.is_empty()
+                        && pieces.iter().all(|p| {
+                            value_is_provably_zero(
+                                pcode,
+                                ssa,
+                                numbering,
+                                p.value,
+                                is_big_endian,
+                                depth + 1,
+                                visiting,
+                            )
+                        })
+                    {
+                        return Some(true);
+                    }
+                }
+                ssa.operation_outputs
+                    .get(&def_site)
+                    .is_some_and(|p| p.len() == 1)
+                    && eval_const_value(pcode, ssa, val_id, 0, &mut BTreeSet::new()) == Some(0)
+            }
+        };
+        Some(ok)
+    })()
+    .unwrap_or(false);
+    visiting.remove(&val_id);
+    zero
+}
+
+fn hint_declares_wide_return(hint_ret: Option<&str>) -> bool {
+    let Some(t) = hint_ret.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    t.contains('*')
+        || t.contains("64")
+        || t.contains("long long")
+        || t.eq_ignore_ascii_case("long")
+        || t.eq_ignore_ascii_case("unsigned long")
+        || t.eq_ignore_ascii_case("size_t")
+        || t.eq_ignore_ascii_case("ssize_t")
+        || t.eq_ignore_ascii_case("intptr_t")
+        || t.eq_ignore_ascii_case("uintptr_t")
+        || t.eq_ignore_ascii_case("ptrdiff_t")
+}
+
 /// Snapshot of reaching primary and optional float ABI return register values
 /// plus their resolved function-consistent return runs.
 #[derive(Debug, Default, Clone)]
@@ -877,6 +1003,47 @@ pub(super) fn compute_return_reaching_values(
     if require_float_all_paths && any_float_missing {
         for entry in out.values_mut() {
             entry.float_run = None;
+        }
+    }
+    if !hint_declares_wide_return(hint_ret) && out.values().any(|e| e.primary_run.is_some()) {
+        let numbering = PcodeSpaceNumbering::detect(pcode);
+        loop {
+            let can_trim = out
+                .values()
+                .filter_map(|e| e.primary_run.as_ref())
+                .all(|run| {
+                    if run.len() < 2 {
+                        return false;
+                    }
+                    let msb = if options.is_big_endian {
+                        run.first()
+                    } else {
+                        run.last()
+                    };
+                    msb.is_some_and(|&(_, vid)| {
+                        value_is_provably_zero(
+                            pcode,
+                            ssa,
+                            numbering,
+                            vid,
+                            options.is_big_endian,
+                            0,
+                            &mut BTreeSet::new(),
+                        )
+                    })
+                });
+            if !can_trim {
+                break;
+            }
+            for entry in out.values_mut() {
+                if let Some(run) = entry.primary_run.as_mut() {
+                    if options.is_big_endian {
+                        run.remove(0);
+                    } else {
+                        run.pop();
+                    }
+                }
+            }
         }
     }
     out
@@ -1456,6 +1623,21 @@ impl<'a> OpLowerer<'a> {
         )
     }
 
+    fn varnode_is_bool(&self, site: SsaOpSite, input_index: usize, vn: &Varnode) -> bool {
+        if vn.is_constant || vn.size != 1 {
+            return false;
+        }
+        let use_site = SsaUseSite {
+            block: site.block,
+            op: site.op,
+            input: input_index as u32,
+        };
+        self.ssa
+            .operation_inputs
+            .get(&use_site)
+            .is_some_and(|pieces| pieces.len() == 1 && self.tables.value_is_bool(pieces[0].value))
+    }
+
     fn write_access_pieces(
         &mut self,
         site: SsaOpSite,
@@ -1463,6 +1645,7 @@ impl<'a> OpLowerer<'a> {
         base_offset: u64,
         total_bytes: u32,
         rhs: PreHirExpr,
+        zext_source_bytes: Option<u32>,
         origin: StmtOrigin,
         stmts: &mut Vec<PreHirStmt>,
     ) {
@@ -1490,12 +1673,96 @@ impl<'a> OpLowerer<'a> {
             });
             return;
         }
-        let full_ty = uint_type(total_bytes);
         let matched_whole = self
             .tables
             .lookup_whole_op_output(site)
             .filter(|w| w.base_offset == base_offset && w.total_bytes == total_bytes)
             .map(|w| w.binding);
+        if let Some(src_bytes) = zext_source_bytes
+            && src_bytes > 0
+            && src_bytes < total_bytes
+        {
+            let mut low_pieces = Vec::new();
+            let mut zero_pieces = Vec::new();
+            for item in active {
+                let rel_off = item.0.offset.saturating_sub(base_offset);
+                let shift_bytes = if self.options.is_big_endian {
+                    u64::from(total_bytes)
+                        .saturating_sub(rel_off)
+                        .saturating_sub(u64::from(item.0.size))
+                } else {
+                    rel_off
+                };
+                if shift_bytes >= u64::from(src_bytes) {
+                    zero_pieces.push(item);
+                } else {
+                    low_pieces.push((item, shift_bytes));
+                }
+            }
+            if matched_whole.is_none()
+                && low_pieces.len() == 1
+                && low_pieces[0].1 == 0
+                && low_pieces[0].0.0.size == src_bytes
+            {
+                let lhs_name = self.tables.binding_name(low_pieces[0].0.2).to_string();
+                stmts.push(PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(lhs_name),
+                    rhs: cast_expr(rhs, uint_type(src_bytes)),
+                    origin,
+                });
+                for (storage, _, bid) in zero_pieces {
+                    let piece_name = self.tables.binding_name(bid).to_string();
+                    stmts.push(PreHirStmt::Assign {
+                        lhs: PreHirLValue::Var(piece_name),
+                        rhs: PreHirExpr::Const(0, uint_type(storage.size)),
+                        origin,
+                    });
+                }
+                return;
+            }
+            let full_ty = uint_type(total_bytes);
+            let tmp = matched_whole
+                .unwrap_or_else(|| self.tables.alloc_temp(total_bytes, full_ty.clone()));
+            let tmp_name = self.tables.binding_name(tmp).to_string();
+            stmts.push(PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(tmp_name.clone()),
+                rhs: cast_expr(rhs, full_ty.clone()),
+                origin,
+            });
+            for ((storage, _, bid), shift_bytes) in low_pieces {
+                let mut val = PreHirExpr::Var(tmp_name.clone());
+                if shift_bytes > 0 {
+                    val = PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Shr,
+                        lhs: Box::new(val),
+                        rhs: Box::new(PreHirExpr::Const((shift_bytes * 8) as i64, full_ty.clone())),
+                        ty: full_ty.clone(),
+                    };
+                }
+                val = cast_expr(val, uint_type(storage.size));
+                let piece_name = self.tables.binding_name(bid).to_string();
+                if matched_whole.is_some() {
+                    self.tables
+                        .pure_piece_extract_vars
+                        .insert(piece_name.clone());
+                }
+                stmts.push(PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(piece_name),
+                    rhs: val,
+                    origin,
+                });
+            }
+            for (storage, _, bid) in zero_pieces {
+                let piece_name = self.tables.binding_name(bid).to_string();
+                stmts.push(PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(piece_name),
+                    rhs: PreHirExpr::Const(0, uint_type(storage.size)),
+                    origin,
+                });
+            }
+            return;
+        }
+        let full_ty = uint_type(total_bytes);
         let tmp =
             matched_whole.unwrap_or_else(|| self.tables.alloc_temp(total_bytes, full_ty.clone()));
         let tmp_name = self.tables.binding_name(tmp).to_string();
@@ -1566,6 +1833,9 @@ impl<'a> OpLowerer<'a> {
         if self.control.is_hard_control_varnode(output) {
             return;
         }
+        let zext_source_bytes = (op.opcode == PcodeOpcode::IntZExt)
+            .then(|| op.inputs.first().map(|v| v.size))
+            .flatten();
         if let Some(pieces) = self.ssa.operation_outputs.get(&site).cloned() {
             self.write_access_pieces(
                 site,
@@ -1573,6 +1843,7 @@ impl<'a> OpLowerer<'a> {
                 output.offset,
                 output.size,
                 rhs,
+                zext_source_bytes,
                 origin,
                 stmts,
             );
@@ -1961,6 +2232,70 @@ impl<'a> OpLowerer<'a> {
             | PcodeOpcode::IntNotEqual
             | PcodeOpcode::IntLess
             | PcodeOpcode::IntLessEqual => {
+                if matches!(op.opcode, PcodeOpcode::IntEqual | PcodeOpcode::IntNotEqual)
+                    && op.inputs[0].size == 1
+                    && op.inputs[1].size == 1
+                {
+                    let b0 = self.varnode_is_bool(site, 0, &op.inputs[0]);
+                    let b1 = self.varnode_is_bool(site, 1, &op.inputs[1]);
+                    if b0 && b1 {
+                        let lhs = self.read_varnode(site, 0, &op.inputs[0])?;
+                        let rhs = self.read_varnode(site, 1, &op.inputs[1])?;
+                        let cmp = if op.opcode == PcodeOpcode::IntEqual {
+                            PreHirBinaryOp::Eq
+                        } else {
+                            PreHirBinaryOp::Ne
+                        };
+                        self.write_op_output(
+                            site,
+                            op,
+                            PreHirExpr::Binary {
+                                op: cmp,
+                                lhs: Box::new(lhs),
+                                rhs: Box::new(rhs),
+                                ty: NirType::Bool,
+                            },
+                            origin,
+                            stmts,
+                        );
+                        return Ok(());
+                    }
+                    let simplify_bool_const =
+                        |b_expr: PreHirExpr, k: u64, is_eq: bool| -> Option<PreHirExpr> {
+                            match (k, is_eq) {
+                                (0, false) | (1, true) => Some(b_expr),
+                                (0, true) | (1, false) => Some(PreHirExpr::Unary {
+                                    op: PreHirUnaryOp::Not,
+                                    expr: Box::new(b_expr),
+                                    ty: NirType::Bool,
+                                }),
+                                _ => None,
+                            }
+                        };
+                    let is_eq = op.opcode == PcodeOpcode::IntEqual;
+                    if b0
+                        && op.inputs[1].is_constant
+                        && let Some(expr) = simplify_bool_const(
+                            self.read_varnode(site, 0, &op.inputs[0])?,
+                            const_u64(&op.inputs[1]),
+                            is_eq,
+                        )
+                    {
+                        self.write_op_output(site, op, expr, origin, stmts);
+                        return Ok(());
+                    }
+                    if b1
+                        && op.inputs[0].is_constant
+                        && let Some(expr) = simplify_bool_const(
+                            self.read_varnode(site, 1, &op.inputs[1])?,
+                            const_u64(&op.inputs[0]),
+                            is_eq,
+                        )
+                    {
+                        self.write_op_output(site, op, expr, origin, stmts);
+                        return Ok(());
+                    }
+                }
                 let width = op.inputs[0].size.max(op.inputs[1].size);
                 let ty = uint_type(width);
                 let lhs = cast_expr(self.read_varnode(site, 0, &op.inputs[0])?, ty.clone());
@@ -2010,134 +2345,33 @@ impl<'a> OpLowerer<'a> {
                 );
                 Ok(())
             }
-            PcodeOpcode::IntCarry => {
+            PcodeOpcode::IntCarry | PcodeOpcode::IntSCarry | PcodeOpcode::IntSBorrow => {
                 let width = op.inputs[0].size.max(op.inputs[1].size);
-                let ty = uint_type(width);
+                let ty = if op.opcode == PcodeOpcode::IntCarry {
+                    uint_type(width)
+                } else {
+                    sint_type(width)
+                };
                 let a = cast_expr(self.read_varnode(site, 0, &op.inputs[0])?, ty.clone());
-                let b = cast_expr(self.read_varnode(site, 1, &op.inputs[1])?, ty.clone());
-                let sum = PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(a.clone()),
-                    rhs: Box::new(b),
-                    ty: ty.clone(),
+                let b = cast_expr(self.read_varnode(site, 1, &op.inputs[1])?, ty);
+                let target = match op.opcode {
+                    PcodeOpcode::IntCarry => "__carry",
+                    PcodeOpcode::IntSCarry => "__scarry",
+                    PcodeOpcode::IntSBorrow => "__sborrow",
+                    _ => unreachable!(),
                 };
                 self.write_op_output(
                     site,
                     op,
-                    PreHirExpr::Binary {
-                        op: PreHirBinaryOp::Lt,
-                        lhs: Box::new(sum),
-                        rhs: Box::new(a),
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: target.to_string(),
+                        args: vec![a, b],
                         ty: NirType::Bool,
                     },
                     origin,
                     stmts,
                 );
-                Ok(())
-            }
-            PcodeOpcode::IntSCarry | PcodeOpcode::IntSBorrow => {
-                let width = op.inputs[0].size.max(op.inputs[1].size);
-                if width == 0 || width > 8 {
-                    return Err(MlilPreviewError::UnsupportedPattern("wide_signed_flag"));
-                }
-                let ty = uint_type(width);
-                let msb_shift = (width * 8 - 1) as i64;
-                let a_in = cast_expr(self.read_varnode(site, 0, &op.inputs[0])?, ty.clone());
-                let b_in = cast_expr(self.read_varnode(site, 1, &op.inputs[1])?, ty.clone());
-                let is_leaf = |expr: &PreHirExpr| match expr {
-                    PreHirExpr::Var(_) | PreHirExpr::Const(..) => true,
-                    PreHirExpr::Cast { expr: inner, .. } => {
-                        matches!(inner.as_ref(), PreHirExpr::Var(_) | PreHirExpr::Const(..))
-                    }
-                    _ => false,
-                };
-                let a_expr = if is_leaf(&a_in) {
-                    a_in
-                } else {
-                    let a = self.tables.alloc_temp(width, ty.clone());
-                    let a_name = self.tables.binding_name(a).to_string();
-                    stmts.push(PreHirStmt::Assign {
-                        lhs: PreHirLValue::Var(a_name.clone()),
-                        rhs: a_in,
-                        origin,
-                    });
-                    PreHirExpr::Var(a_name)
-                };
-                let b_expr = if is_leaf(&b_in) {
-                    b_in
-                } else {
-                    let b = self.tables.alloc_temp(width, ty.clone());
-                    let b_name = self.tables.binding_name(b).to_string();
-                    stmts.push(PreHirStmt::Assign {
-                        lhs: PreHirLValue::Var(b_name.clone()),
-                        rhs: b_in,
-                        origin,
-                    });
-                    PreHirExpr::Var(b_name)
-                };
-                let r = self.tables.alloc_temp(width, ty.clone());
-                let r_name = self.tables.binding_name(r).to_string();
-                let arith_op = if op.opcode == PcodeOpcode::IntSCarry {
-                    PreHirBinaryOp::Add
-                } else {
-                    PreHirBinaryOp::Sub
-                };
-                stmts.push(PreHirStmt::Assign {
-                    lhs: PreHirLValue::Var(r_name.clone()),
-                    rhs: PreHirExpr::Binary {
-                        op: arith_op,
-                        lhs: Box::new(a_expr.clone()),
-                        rhs: Box::new(b_expr.clone()),
-                        ty: ty.clone(),
-                    },
-                    origin,
-                });
-                let ab_xor = PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Xor,
-                    lhs: Box::new(a_expr.clone()),
-                    rhs: Box::new(b_expr),
-                    ty: ty.clone(),
-                };
-                let left_term = if op.opcode == PcodeOpcode::IntSCarry {
-                    PreHirExpr::Unary {
-                        op: PreHirUnaryOp::BitNot,
-                        expr: Box::new(ab_xor),
-                        ty: ty.clone(),
-                    }
-                } else {
-                    ab_xor
-                };
-                let ar_xor = PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Xor,
-                    lhs: Box::new(a_expr),
-                    rhs: Box::new(PreHirExpr::Var(r_name)),
-                    ty: ty.clone(),
-                };
-                let sign_bits = PreHirExpr::Binary {
-                    op: PreHirBinaryOp::And,
-                    lhs: Box::new(left_term),
-                    rhs: Box::new(ar_xor),
-                    ty: ty.clone(),
-                };
-                let shifted = PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Shr,
-                    lhs: Box::new(sign_bits),
-                    rhs: Box::new(PreHirExpr::Const(msb_shift, ty.clone())),
-                    ty: ty.clone(),
-                };
-                let masked = PreHirExpr::Binary {
-                    op: PreHirBinaryOp::And,
-                    lhs: Box::new(shifted),
-                    rhs: Box::new(PreHirExpr::Const(1, ty.clone())),
-                    ty: ty.clone(),
-                };
-                let flag = PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Ne,
-                    lhs: Box::new(masked),
-                    rhs: Box::new(PreHirExpr::Const(0, ty)),
-                    ty: NirType::Bool,
-                };
-                self.write_op_output(site, op, flag, origin, stmts);
                 Ok(())
             }
             PcodeOpcode::BoolNegate => {
@@ -2605,7 +2839,9 @@ impl<'a> OpLowerer<'a> {
                 args,
                 ty: ret_ty,
             };
-            self.write_access_pieces(site, pieces, ret_base, ret_bytes, call_expr, origin, stmts);
+            self.write_access_pieces(
+                site, pieces, ret_base, ret_bytes, call_expr, None, origin, stmts,
+            );
         } else {
             stmts.push(PreHirStmt::Expr(
                 PreHirExpr::Call {
