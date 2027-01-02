@@ -276,6 +276,85 @@ fn index_definitions<'a>(
     }
 }
 
+/// Keep the fixed-frame and block walks on the same unpruned CFG and
+/// callee facts. Only the block walk can recover after losing a coordinate.
+fn infer_frame_layout(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    register_namer: &RegisterNamer,
+    type_context: Option<&PreviewTypeContext>,
+    successors: &[Vec<usize>],
+) -> super::state::FrameLayoutState {
+    let mut stack_pointer_walk_gated =
+        entry_analysis::unproven_call_pop_reaches_stack_pointer_with_namer(
+            pcode,
+            options,
+            register_namer,
+            type_context,
+            successors,
+        );
+    let (
+        stack_frame_size,
+        entry_frame_pointer_established,
+        rbp_frame_bias,
+        mut rsp_prologue_delta_table,
+    ) = entry_analysis::infer_entry_stack_layout_with_namer(
+        pcode,
+        options,
+        type_context,
+        stack_pointer_walk_gated,
+        register_namer,
+    );
+    let frame_pointer_holds_frame =
+        entry_analysis::frame_pointer_holds_frame_with_namer(pcode, options, register_namer);
+    // `mov rsp, rbp` returns to the frame only while `rbp` holds it: the
+    // same fact the block walk and the `[rbp+k]` slots read.
+    let rsp_frame_coordinate_table = entry_analysis::infer_frame_relative_rsp_offsets_with_namer(
+        pcode,
+        options,
+        register_namer,
+        type_context,
+        successors,
+        stack_frame_size,
+        (entry_frame_pointer_established && frame_pointer_holds_frame).then_some(rbp_frame_bias),
+    );
+    let block_stack_pointer_table = entry_analysis::infer_block_stack_pointer_table_with_namer(
+        pcode,
+        options,
+        register_namer,
+        type_context,
+        successors,
+        stack_frame_size,
+        entry_frame_pointer_established.then_some(rbp_frame_bias),
+        stack_pointer_walk_gated,
+    );
+    // A walk lost before a stack-pointer read keeps the old reading in
+    // the whole function, the entry block's table and the argument rules
+    // included, as an unproven pop does.
+    if block_stack_pointer_table.lost_before_a_read {
+        stack_pointer_walk_gated = true;
+        rsp_prologue_delta_table = entry_analysis::infer_entry_stack_layout_with_namer(
+            pcode,
+            options,
+            type_context,
+            true,
+            register_namer,
+        )
+        .3;
+    }
+    super::state::FrameLayoutState {
+        stack_frame_size,
+        entry_frame_pointer_established,
+        rbp_frame_bias,
+        rsp_prologue_delta_table,
+        rsp_frame_coordinate_table,
+        block_stack_pointer_deltas: block_stack_pointer_table.deltas,
+        stack_pointer_walk_gated,
+        stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
+        frame_pointer_holds_frame,
+    }
+}
+
 impl<'a> PreviewBuilder<'a> {
     pub(crate) fn new(
         pcode: &'a PcodeFunction,
@@ -361,65 +440,13 @@ impl<'a> PreviewBuilder<'a> {
         let mut register_param_aliases =
             entry_analysis::collect_entry_register_param_aliases(pcode, &register_namer);
         register_param_aliases.retain(|_, idx| *idx < entry_arity);
-        let mut stack_pointer_walk_gated =
-            entry_analysis::unproven_call_pop_reaches_stack_pointer_with_namer(
-                pcode,
-                options,
-                &register_namer,
-                type_context,
-                &heritage_successors,
-            );
-        let (
-            stack_frame_size,
-            entry_frame_pointer_established,
-            rbp_frame_bias,
-            mut rsp_prologue_delta_table,
-        ) = entry_analysis::infer_entry_stack_layout_with_namer(
-            pcode,
-            options,
-            type_context,
-            stack_pointer_walk_gated,
-            &register_namer,
-        );
-        let frame_pointer_holds_frame =
-            entry_analysis::frame_pointer_holds_frame_with_namer(pcode, options, &register_namer);
-        // `mov rsp, rbp` returns to the frame only while `rbp` holds it: the
-        // same fact the block walk and the `[rbp+k]` slots read.
-        let rsp_frame_coordinate_table =
-            entry_analysis::infer_frame_relative_rsp_offsets_with_namer(
-                pcode,
-                options,
-                &register_namer,
-                type_context,
-                &heritage_successors,
-                stack_frame_size,
-                (entry_frame_pointer_established && frame_pointer_holds_frame)
-                    .then_some(rbp_frame_bias),
-            );
-        let block_stack_pointer_table = entry_analysis::infer_block_stack_pointer_table_with_namer(
+        let frame = infer_frame_layout(
             pcode,
             options,
             &register_namer,
             type_context,
             &heritage_successors,
-            stack_frame_size,
-            entry_frame_pointer_established.then_some(rbp_frame_bias),
-            stack_pointer_walk_gated,
         );
-        // A walk lost before a stack-pointer read keeps the old reading in
-        // the whole function, the entry block's table and the argument rules
-        // included, as an unproven pop does.
-        if block_stack_pointer_table.lost_before_a_read {
-            stack_pointer_walk_gated = true;
-            rsp_prologue_delta_table = entry_analysis::infer_entry_stack_layout_with_namer(
-                pcode,
-                options,
-                type_context,
-                true,
-                &register_namer,
-            )
-            .3;
-        }
         if preview_builder_diag_enabled() {
             let duplicate_starts = duplicate_block_start_count(pcode);
             if duplicate_starts > 0 {
@@ -520,17 +547,7 @@ impl<'a> PreviewBuilder<'a> {
             declared_variadic_fixed_arity,
             suppress_entry_register_params: false,
             stack_frame_backing: None,
-            frame: super::state::FrameLayoutState {
-                stack_frame_size,
-                entry_frame_pointer_established,
-                rbp_frame_bias,
-                rsp_prologue_delta_table,
-                rsp_frame_coordinate_table,
-                block_stack_pointer_deltas: block_stack_pointer_table.deltas,
-                stack_pointer_walk_gated,
-                stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
-                frame_pointer_holds_frame,
-            },
+            frame,
             structuring: super::state::StructuringState::default(),
             dispatch: super::state::DispatchState::default(),
             jump_targets_cache: None,
