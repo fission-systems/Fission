@@ -20,10 +20,10 @@ use fission_pcode_ir::{PcodeFunction, PcodeOpcode, Varnode};
 
 use super::liveness::LiveSlice;
 
-/// Unsigned integer [`NirType`] for `bytes` byte width (`1..=16`).
+/// Unsigned integer [`NirType`] for `bytes` byte width (`1..=64`).
 pub(super) fn uint_type(bytes: u32) -> NirType {
     match bytes {
-        1..=16 => NirType::Int {
+        1..=64 => NirType::Int {
             bits: bytes * 8,
             signed: false,
         },
@@ -31,10 +31,10 @@ pub(super) fn uint_type(bytes: u32) -> NirType {
     }
 }
 
-/// Signed integer [`NirType`] for `bytes` byte width (`1..=16`).
+/// Signed integer [`NirType`] for `bytes` byte width (`1..=64`).
 pub(super) fn sint_type(bytes: u32) -> NirType {
     match bytes {
-        1..=16 => NirType::Int {
+        1..=64 => NirType::Int {
             bits: bytes * 8,
             signed: true,
         },
@@ -118,6 +118,7 @@ fn can_carry_float_value(pcode: &PcodeFunction, ssa: &NirScalarSsa, val_id: SsaV
                             | PcodeOpcode::Call
                             | PcodeOpcode::CallInd
                             | PcodeOpcode::CallOther
+                            | PcodeOpcode::ValueUserOp
                     )
             }),
     }
@@ -294,6 +295,7 @@ fn input_value_used_as_int_bits(
                 PcodeOpcode::Call
                 | PcodeOpcode::CallInd
                 | PcodeOpcode::CallOther
+                | PcodeOpcode::ValueUserOp
                 | PcodeOpcode::Return
                 | PcodeOpcode::MultiEqual
                 | PcodeOpcode::Indirect => {}
@@ -312,6 +314,7 @@ fn infer_float_values(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     liveness: &LiveSlice,
+    options: &MlilPreviewOptions,
     float_abi: Option<&fission_midend_core::AbiState>,
     register_namer: &RegisterNamer,
 ) -> BTreeSet<SsaValueId> {
@@ -335,7 +338,8 @@ fn infer_float_values(
         else {
             continue;
         };
-        if is_float_producing_op(op.opcode)
+        if (is_float_producing_op(op.opcode)
+            || super::semantics::userop_produces_float(op, options))
             && let Some(pieces) = ssa.operation_outputs.get(&site)
             && pieces.len() == 1
         {
@@ -583,7 +587,7 @@ pub(super) fn build_abi_contract(
     preserved.sort();
     preserved.dedup();
     let mut return_values = Vec::new();
-    if let Some(ret_off) = super::lower_op::primary_return_offset(options, register_namer) {
+    if let Some(ret_off) = super::returns::primary_return_offset(options, register_namer) {
         return_values = names_matching_offsets(options, &[ret_off], word);
     }
     let thread_pointer: Vec<String> = register_namer
@@ -1142,8 +1146,14 @@ impl V2Tables {
         }
 
         let float_abi = float_bank_abi(options);
-        let float_values =
-            infer_float_values(pcode, ssa, liveness, float_abi.as_ref(), register_namer);
+        let float_values = infer_float_values(
+            pcode,
+            ssa,
+            liveness,
+            options,
+            float_abi.as_ref(),
+            register_namer,
+        );
 
         // Allocate bindings for all demand-live non-tracked-constant SSA values.
         // PC, hidden shadow, and return-target registers remain lowerable when

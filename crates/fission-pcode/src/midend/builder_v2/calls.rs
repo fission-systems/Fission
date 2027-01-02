@@ -11,7 +11,7 @@ use fission_midend_core::ir::{
     SsaCallSiteEffect, SsaValueDefinition, SsaValueId,
 };
 
-use super::lower_op::value_is_written;
+use super::returns::value_is_written;
 
 /// One effective argument selected for a call, supervisor call, or tail call.
 #[derive(Debug, Clone, Copy)]
