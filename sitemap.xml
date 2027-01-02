@@ -997,6 +997,22 @@
          <lastmod>2027-01-02</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/proposals/2027-01-02-compiler-fixed-frame-call-cleanup/</loc>
+         <lastmod>2027-01-02</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2027-01-02-compiler-roundtrip-entry-calls/</loc>
+         <lastmod>2027-01-02</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2027-01-02-compiler-scalar-division-helpers/</loc>
+         <lastmod>2027-01-02</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2027-01-02-fission-compiler-comp09/</loc>
+         <lastmod>2027-01-02</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/reports/2026-10-05-ssa-value-emission/</loc>
          <lastmod>2027-01-02</lastmod>
     </url>
