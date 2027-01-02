@@ -19,10 +19,10 @@ use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
 use super::calls::{EffectiveCallArg, effective_call_args};
 use super::cfg_split::SplitTermTarget;
-use super::lower_op::{
-    RecoveredTailCall, ReturnReaching, TailCallArg, const_u64, float_return_reaching_run,
-    return_reaching_run,
-};
+use super::lower_op::{RecoveredTailCall, TailCallArg};
+use super::pieces::const_u64;
+use super::returns::{ReturnReaching, float_return_reaching_run, return_reaching_run};
+use super::semantics::{UseropEffectKind, classify_userop_effect};
 use super::storage::{
     ControlRegs, float_bank_abi, is_float_producing_op, register_width_at, stack_arg_base,
 };
@@ -1473,15 +1473,24 @@ pub(super) fn compute_live_slice(
                 continue;
             }
 
-            // 4. Observable `CallOther` (skip terminal mode-bookkeeping artifacts).
-            if op.opcode == PcodeOpcode::CallOther {
-                if !is_terminal_callother_artifact(
-                    pcode,
-                    term_targets,
-                    resolved_branch_inds,
-                    block_idx,
-                    op_idx,
-                ) {
+            // 4. Observable `CallOther` / `ValueUserOp` (pure values are demand-driven;
+            // architectural-state writers stay observable without clobbering ABI regs).
+            if matches!(op.opcode, PcodeOpcode::CallOther | PcodeOpcode::ValueUserOp) {
+                let kind = classify_userop_effect(op, options);
+                let is_observable = match kind {
+                    UseropEffectKind::PureValue => false,
+                    UseropEffectKind::ArchStateWrite => true,
+                    UseropEffectKind::Ordered | UseropEffectKind::OpaqueCall => {
+                        !is_terminal_callother_artifact(
+                            pcode,
+                            term_targets,
+                            resolved_branch_inds,
+                            block_idx,
+                            op_idx,
+                        )
+                    }
+                };
+                if is_observable {
                     live_ops.insert(site);
                     for in_idx in 1..op.inputs.len() {
                         push_use_inputs(ssa, site, in_idx, &mut live_values, &mut worklist);
@@ -1660,7 +1669,7 @@ pub(super) fn compute_live_slice(
                         &mut worklist,
                         &mut activated_spills,
                     );
-                } else if op.opcode == PcodeOpcode::CallOther {
+                } else if matches!(op.opcode, PcodeOpcode::CallOther | PcodeOpcode::ValueUserOp) {
                     for in_idx in 1..op.inputs.len() {
                         push_use_inputs(ssa, def_site, in_idx, &mut live_values, &mut worklist);
                     }

@@ -5361,3 +5361,341 @@ fn narrowed_register_param_honors_signed_scalar_hint_and_float_slot_skipping() {
         "int slot 1 must skip leading double hint and bind to declared param 2 ('unsigned int')"
     );
 }
+
+#[test]
+fn extract_and_insert_bitfield_opcodes_lower_without_error() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let edi = reg_vn(&opts, "edi", 4);
+    let esi = reg_vn(&opts, "esi", 4);
+    let ecx = reg_vn(&opts, "ecx", 4);
+    let eax = reg_vn(&opts, "eax", 4);
+    let byte = uniq(0x20, 1);
+    let ext = uniq(0x24, 4);
+    let ins_const = uniq(0x28, 4);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::Extract,
+                Some(byte.clone()),
+                vec![
+                    edi.clone(),
+                    Varnode::constant(8, 4),
+                    Varnode::constant(5, 4),
+                ],
+            ),
+            op(0x1004, PcodeOpcode::IntZExt, Some(ext.clone()), vec![byte]),
+            op(
+                0x1008,
+                PcodeOpcode::Insert,
+                Some(ins_const.clone()),
+                vec![
+                    ext,
+                    esi.clone(),
+                    Varnode::constant(8, 4),
+                    Varnode::constant(8, 4),
+                ],
+            ),
+            op(
+                0x100c,
+                PcodeOpcode::Insert,
+                Some(eax),
+                vec![ins_const, esi, ecx, Varnode::constant(8, 4)],
+            ),
+            op(0x1010, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "bitfield_ops", &opts, None);
+    let dbg = format!("{:?}", flat.blocks[0]);
+    assert!(dbg.contains("Shr"), "Extract must emit right shift: {dbg}");
+    assert!(
+        dbg.contains("Const(31,"),
+        "5-bit Extract must mask to 0x1f: {dbg}"
+    );
+    assert!(
+        dbg.contains("BitNot") && dbg.contains("Shl"),
+        "runtime Insert must emit clear-mask and shift: {dbg}"
+    );
+    assert!(
+        dbg.contains("Const(255,"),
+        "8-bit Insert must mask source with 0xff: {dbg}"
+    );
+}
+
+#[test]
+fn segment_cpoolref_and_new_opcodes_lower_to_canonical_intrinsics() {
+    let opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    let rdi = reg_vn(&opts, "rdi", 8);
+    let rsi = reg_vn(&opts, "rsi", 8);
+    let rax = reg_vn(&opts, "rax", 8);
+    let seg = uniq(0x30, 8);
+    let cp = uniq(0x38, 8);
+    let nw = uniq(0x40, 8);
+    let sum = uniq(0x48, 8);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::SegmentOp,
+                Some(seg.clone()),
+                vec![Varnode::constant(3, 4), rdi.clone(), rsi.clone()],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::CPoolRef,
+                Some(cp.clone()),
+                vec![rdi, Varnode::constant(1, 8)],
+            ),
+            op(
+                0x1008,
+                PcodeOpcode::New,
+                Some(nw.clone()),
+                vec![Varnode::constant(16, 8)],
+            ),
+            op(
+                0x100c,
+                PcodeOpcode::IntAdd,
+                Some(sum.clone()),
+                vec![seg, cp],
+            ),
+            op(0x1010, PcodeOpcode::IntAdd, Some(rax), vec![sum, nw]),
+            op(0x1014, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "managed_seg_ops", &opts, None);
+    let dbg = format!("{:?}", flat.blocks[0]);
+    for name in ["__segment", "__cpoolref", "__new"] {
+        assert!(dbg.contains(name), "missing intrinsic {name}: {dbg}");
+    }
+}
+
+#[test]
+fn semantics_registry_dispatches_family_universal_and_wide_ops() {
+    // 1. Hexagon `min` / `minu` -> Select (no Call)
+    let mut hex_opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    hex_opts.language_id = Some("Hexagon:LE:32:default".to_string());
+    hex_opts.userops.insert(1, "min".to_string());
+    let edi = reg_vn(&hex_opts, "edi", 4);
+    let esi = reg_vn(&hex_opts, "esi", 4);
+    let eax = reg_vn(&hex_opts, "eax", 4);
+    let hex_pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::ValueUserOp,
+                Some(eax.clone()),
+                vec![Varnode::constant(1, 4), edi.clone(), esi.clone()],
+            ),
+            op(0x1004, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let hex_flat = build_and_validate(&hex_pcode, "hexagon_min", &hex_opts, None);
+    let hex_dbg = format!("{:?}", hex_flat.blocks[0]);
+    assert!(
+        hex_dbg.contains("Select") && !hex_dbg.contains("Call {"),
+        "Hexagon min must lower to Select without Call: {hex_dbg}"
+    );
+
+    // 2. AArch64 `NEON_fpmuladd` -> float Add(Mul) (no Call)
+    let mut a64_opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    a64_opts.language_id = Some("AARCH64:LE:64:v8A".to_string());
+    a64_opts.userops.insert(2, "NEON_fpmuladd".to_string());
+    let a = uniq(0x10, 4);
+    let b = uniq(0x14, 4);
+    let c = uniq(0x18, 4);
+    let a64_pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(a.clone()),
+                vec![edi.clone()],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::Copy,
+                Some(b.clone()),
+                vec![esi.clone()],
+            ),
+            op(
+                0x1008,
+                PcodeOpcode::Copy,
+                Some(c.clone()),
+                vec![edi.clone()],
+            ),
+            op(
+                0x100c,
+                PcodeOpcode::ValueUserOp,
+                Some(eax),
+                vec![Varnode::constant(2, 4), a, b, c],
+            ),
+            op(0x1010, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let a64_flat = build_and_validate(&a64_pcode, "neon_fma", &a64_opts, None);
+    let a64_dbg = format!("{:?}", a64_flat.blocks[0]);
+    assert!(
+        a64_dbg.contains("Mul") && a64_dbg.contains("Add") && !a64_dbg.contains("Call {"),
+        "NEON_fpmuladd must lower to float Add(Mul) without Call: {a64_dbg}"
+    );
+    assert_eq!(
+        a64_flat.return_type,
+        NirType::Float { bits: 32 },
+        "NEON_fpmuladd must propagate float return type"
+    );
+
+    // 3. x86 AVX-512 `vaddps_avx512vl` (32B) and `vdivpd_avx512f` (64B) -> Vector types
+    let mut x86_opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    x86_opts.language_id = Some("x86:LE:64:default".to_string());
+    x86_opts.userops.insert(3, "vaddps_avx512vl".to_string());
+    x86_opts.userops.insert(4, "vdivpd_avx512f".to_string());
+    let va = uniq(0x100, 32);
+    let vb = uniq(0x120, 32);
+    let vo = uniq(0x140, 32);
+    let za = uniq(0x200, 64);
+    let zb = uniq(0x240, 64);
+    let zo = uniq(0x280, 64);
+    let x86_pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::CallOther,
+                Some(vo.clone()),
+                vec![Varnode::constant(3, 4), va, vb],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::CallOther,
+                Some(zo.clone()),
+                vec![Varnode::constant(4, 4), za, zb],
+            ),
+            op(
+                0x1008,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(0, 4), reg_vn(&x86_opts, "rdi", 8), vo],
+            ),
+            op(
+                0x100c,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(0, 4), reg_vn(&x86_opts, "rsi", 8), zo],
+            ),
+            op(0x1010, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let x86_flat = build_and_validate(&x86_pcode, "avx512_vec", &x86_opts, None);
+    let x86_dbg = format!("{:?}", x86_flat.blocks[0]);
+    assert!(
+        x86_dbg.contains("Vector(VectorType { lane: F32, lanes: 8 })")
+            && x86_dbg.contains("Vector(VectorType { lane: F64, lanes: 8 })"),
+        "AVX-512 packed FP userops must carry Vector types: {x86_dbg}"
+    );
+
+    // 4. ADR 0036 `ExtendedOp` (`lane_add` on 32B) + `rounds_to_integral` (`roundeven`)
+    let mut univ_opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    univ_opts.userops.insert(5, "lane_add".to_string());
+    univ_opts.userops.insert(6, "roundeven".to_string());
+    let la = uniq(0x300, 32);
+    let lb = uniq(0x320, 32);
+    let lo = uniq(0x340, 32);
+    let ro = uniq(0x380, 8);
+    let univ_pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::ValueUserOp,
+                Some(lo.clone()),
+                vec![Varnode::constant(5, 4), la, lb, Varnode::constant(4, 1)],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(0, 4), reg_vn(&univ_opts, "rdi", 8), lo],
+            ),
+            op(
+                0x1008,
+                PcodeOpcode::ValueUserOp,
+                Some(ro.clone()),
+                vec![Varnode::constant(6, 4), reg_vn(&univ_opts, "rsi", 8)],
+            ),
+            op(
+                0x100c,
+                PcodeOpcode::Copy,
+                Some(reg_vn(&univ_opts, "rax", 8)),
+                vec![ro],
+            ),
+            op(0x1010, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let univ_flat = build_and_validate(&univ_pcode, "universal_userops", &univ_opts, None);
+    let univ_dbg = format!("{:?}", univ_flat.blocks[0]);
+    assert!(
+        univ_dbg.contains("lane_add") && univ_dbg.contains("Int { bits: 256, signed: false }"),
+        "32B lane_add must carry 256-bit integer type: {univ_dbg}"
+    );
+    assert!(
+        univ_flat.blocks[0].stmts.len() == 1,
+        "pure lane_add must fold directly into Store without call-barrier temp: {:?}",
+        univ_flat.blocks[0].stmts
+    );
+    assert_eq!(
+        univ_flat.return_type,
+        NirType::Float { bits: 64 },
+        "roundeven must return Float(64)"
+    );
+}
+
+#[test]
+fn arch_state_write_value_userop_stays_live_while_dead_pure_userop_drops() {
+    let mut opts = abi_options(CallingConvention::SystemVAmd64, "ELF", true, false);
+    opts.userops.insert(1, "vsetvl".to_string());
+    opts.userops.insert(2, "lane_add".to_string());
+    let edi = reg_vn(&opts, "edi", 4);
+    let esi = reg_vn(&opts, "esi", 4);
+    let dead_vl = uniq(0x50, 8);
+    let dead_lane = uniq(0x60, 8);
+    let pcode = make_func(vec![(
+        0x1000,
+        vec![
+            op(
+                0x1000,
+                PcodeOpcode::ValueUserOp,
+                Some(dead_vl),
+                vec![
+                    Varnode::constant(1, 4),
+                    edi.clone(),
+                    Varnode::constant(208, 4),
+                ],
+            ),
+            op(
+                0x1004,
+                PcodeOpcode::ValueUserOp,
+                Some(dead_lane),
+                vec![Varnode::constant(2, 4), edi, esi, Varnode::constant(4, 1)],
+            ),
+            op(0x1008, PcodeOpcode::Return, None, vec![]),
+        ],
+    )]);
+    let flat = build_and_validate(&pcode, "arch_state_liveness", &opts, None);
+    let dbg = format!("{:?}", flat.blocks[0]);
+    assert!(
+        dbg.contains("vsetvl"),
+        "ArchStateWrite vsetvl must stay observable even with dead output: {dbg}"
+    );
+    assert!(
+        !dbg.contains("lane_add"),
+        "dead pure lane_add must be eliminated by demand liveness: {dbg}"
+    );
+    assert!(
+        !flat.blocks[0].only_computes,
+        "block containing ArchStateWrite must not be marked only_computes"
+    );
+}

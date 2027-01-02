@@ -12,6 +12,9 @@ mod fold;
 mod literals;
 mod liveness;
 mod lower_op;
+mod pieces;
+mod returns;
+mod semantics;
 mod storage;
 mod switch;
 
@@ -41,10 +44,9 @@ use self::cfg_split::{SplitTermTarget, split_and_normalize_cfg};
 use self::edge_copies::{place_edge_copies, prune_unused_piece_extracts};
 use self::literals::LiteralResolver;
 use self::liveness::compute_live_slice;
-use self::lower_op::{
-    OpLowerer, TailCallArg, compute_return_reaching_values, compute_tail_call_reaching_values,
-    recover_return_expr,
-};
+use self::lower_op::{OpLowerer, TailCallArg, compute_tail_call_reaching_values};
+use self::returns::{compute_return_reaching_values, recover_return_expr};
+use self::semantics::{UseropEffectKind, classify_userop_effect};
 use self::storage::{ControlRegs, V2Tables, build_abi_contract};
 use self::switch::{ResolvedBranchInd, resolve_indirect_branches};
 
@@ -229,13 +231,17 @@ pub fn build_flat_prehir(
             }
             fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
             MlilPreviewError::work_budget_checkpoint()?;
-            if matches!(
+            let is_effectful_userop =
+                matches!(op.opcode, PcodeOpcode::CallOther | PcodeOpcode::ValueUserOp)
+                    && !matches!(
+                        classify_userop_effect(op, options),
+                        UseropEffectKind::PureValue
+                    );
+            if (matches!(
                 op.opcode,
-                PcodeOpcode::Store
-                    | PcodeOpcode::Call
-                    | PcodeOpcode::CallInd
-                    | PcodeOpcode::CallOther
-            ) && !(op.opcode == PcodeOpcode::Store && !ssa.dynamic_guards.contains_key(&site))
+                PcodeOpcode::Store | PcodeOpcode::Call | PcodeOpcode::CallInd
+            ) || is_effectful_userop)
+                && !(op.opcode == PcodeOpcode::Store && !ssa.dynamic_guards.contains_key(&site))
             {
                 only_computes = false;
             }
