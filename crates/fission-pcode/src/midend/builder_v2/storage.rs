@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fission_cspec::RegisterNamer;
+use fission_loader::loader::LoadedBinary;
 use fission_midend_core::AbiRegisterNames;
 use fission_midend_core::ir::{
     BindingId, MlilPreviewOptions, NirBindingOrigin, NirScalarSsa, NirType, PreviewFunctionHints,
@@ -560,10 +561,35 @@ fn names_matching_offsets(options: &MlilPreviewOptions, offsets: &[u64], word: u
     out.into_iter().collect()
 }
 
+/// Suppress register parameter discovery for compiler runtime/TLS startup
+/// helpers, cspec alloca probe targets, and the binary entry point.
+pub(super) fn should_suppress_entry_register_params(
+    name: &str,
+    address: u64,
+    options: &MlilPreviewOptions,
+    binary: Option<&LoadedBinary>,
+) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("crtstartup") || lower.contains("__dyn_tls_") {
+        return true;
+    }
+    let normalized_name = name.trim_start_matches('_');
+    let is_cspec_alloca_probe_target = options.cspec_alloca_probe_targets.iter().any(|target| {
+        target
+            .trim_start_matches('_')
+            .eq_ignore_ascii_case(normalized_name)
+    });
+    if is_cspec_alloca_probe_target {
+        return true;
+    }
+    binary.is_some_and(|b| b.entry_point != 0 && b.entry_point == address)
+}
+
 pub(super) fn build_abi_contract(
     options: &MlilPreviewOptions,
     register_namer: &RegisterNamer,
     type_context: Option<&PreviewTypeContext>,
+    suppress_entry_register_params: bool,
 ) -> FlatAbiContract {
     let word = options.pointer_size.max(1);
     let mut preserved = names_matching_offsets(options, &options.cspec_unaffected_offsets, word);
@@ -616,7 +642,7 @@ pub(super) fn build_abi_contract(
         },
         is_64bit: options.is_64bit,
         is_big_endian: options.is_big_endian,
-        suppress_entry_register_params: false,
+        suppress_entry_register_params,
         variadic_fixed_arity: type_context
             .and_then(|ctx| ctx.function_hints.as_ref())
             .and_then(|h| h.variadic_fixed_arity),
@@ -958,6 +984,47 @@ fn param_hint_implies_wide(type_name: Option<&str>) -> bool {
         || lower == "void"
 }
 
+fn is_valid_c_ident(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn smallest_enclosing_sla_register(
+    options: &MlilPreviewOptions,
+    control: &ControlRegs,
+    register_namer: &RegisterNamer,
+    active_reg_space: u64,
+    offset: u64,
+    size: u32,
+) -> Option<(u64, u32, String)> {
+    let map = options.sla_register_map.as_ref()?;
+    let end = offset.saturating_add(u64::from(size));
+    map.iter()
+        .filter_map(|(&(r_off, r_sz), name)| {
+            if r_sz <= size || r_sz > 16 {
+                return None;
+            }
+            let r_end = r_off.saturating_add(u64::from(r_sz));
+            if offset < r_off || end > r_end {
+                return None;
+            }
+            if control.is_control_storage(
+                SsaStorageKey {
+                    space_id: active_reg_space,
+                    offset: r_off,
+                    size: r_sz,
+                },
+                register_namer,
+            ) {
+                return None;
+            }
+            let lower = name.to_ascii_lowercase();
+            is_valid_c_ident(&lower).then_some((r_off, r_sz, lower))
+        })
+        .min_by(|a, b| (a.1, a.0, &a.2).cmp(&(b.1, b.0, &b.2)))
+}
+
 /// Owned storage, binding, parameter, and stack-slot tables for one function.
 pub(super) struct V2Tables {
     pub storages: Vec<FlatStorageEntry>,
@@ -967,6 +1034,7 @@ pub(super) struct V2Tables {
     pub param_ids: Vec<BindingId>,
     pub active_reg_space: u64,
     pub reg_param_bindings: Vec<(usize, u64, u32, BindingId)>,
+    pub enclosing_hw_inputs: Vec<(u64, u32, BindingId)>,
     pub whole_op_outputs: BTreeMap<SsaOpSite, WholeOutput>,
     pub pure_piece_extract_vars: BTreeSet<String>,
     pub stack_slot_bindings: BTreeMap<(i64, u32), BindingId>,
@@ -987,6 +1055,7 @@ impl V2Tables {
         register_namer: &RegisterNamer,
         control: &ControlRegs,
         min_reg_param_arity: usize,
+        suppress_entry_register_params: bool,
     ) -> Self {
         let mut tables = Self {
             storages: Vec::new(),
@@ -996,6 +1065,7 @@ impl V2Tables {
             param_ids: Vec::new(),
             active_reg_space: 0,
             reg_param_bindings: Vec::new(),
+            enclosing_hw_inputs: Vec::new(),
             whole_op_outputs: BTreeMap::new(),
             pure_piece_extract_vars: BTreeSet::new(),
             stack_slot_bindings: BTreeMap::new(),
@@ -1016,51 +1086,56 @@ impl V2Tables {
         let mut used_names = BTreeSet::<String>::new();
 
         // Discover register parameter slots solely from demand-live `Input` values.
-        let mut max_param_slot: Option<usize> = None;
-        for &val_id in &liveness.live_values {
-            let Some(value) = ssa.value(val_id) else {
-                continue;
-            };
-            if value.definition != SsaValueDefinition::Input
-                || !is_register_space_id(value.storage.space_id)
-                || control.is_control_storage(value.storage, register_namer)
-            {
-                continue;
+        // Skip unread leading slots while preserving each slot's ABI `ParamIndex`.
+        // Under `suppress_entry_register_params`, keep only proven pass-through
+        // tail-call argument slots.
+        let mut reg_param_bindings: Vec<(usize, u64, u32, BindingId)> = Vec::new();
+        let mut active_reg_slots = BTreeSet::<usize>::new();
+        if !suppress_entry_register_params {
+            for &val_id in &liveness.live_values {
+                let Some(value) = ssa.value(val_id) else {
+                    continue;
+                };
+                if value.definition != SsaValueDefinition::Input
+                    || !is_register_space_id(value.storage.space_id)
+                    || control.is_control_storage(value.storage, register_namer)
+                {
+                    continue;
+                }
+                let val_end = value
+                    .storage
+                    .offset
+                    .saturating_add(u64::from(value.storage.size));
+                for (slot_idx, &param_off) in int_param_offsets.iter().enumerate() {
+                    let param_width = register_width_at(param_off, options);
+                    let param_end = param_off.saturating_add(u64::from(param_width));
+                    if value.storage.offset >= param_off && val_end <= param_end {
+                        active_reg_slots.insert(slot_idx);
+                        break;
+                    }
+                }
             }
-            let val_end = value
-                .storage
-                .offset
-                .saturating_add(u64::from(value.storage.size));
-            for (slot_idx, &param_off) in int_param_offsets.iter().enumerate() {
-                let param_width = register_width_at(param_off, options);
-                let param_end = param_off.saturating_add(u64::from(param_width));
-                if value.storage.offset >= param_off && val_end <= param_end {
-                    max_param_slot = Some(max_param_slot.map_or(slot_idx, |m| m.max(slot_idx)));
-                    break;
+            // Respect debug/type-context fixed arity hint only when it stays within modeled slots.
+            if let Some(hints) = type_context.and_then(|ctx| ctx.function_hints.as_ref()) {
+                let hint_count = hints.param_names.len().max(hints.param_type_names.len());
+                if hint_count > 0 && hint_count <= int_param_offsets.len() {
+                    active_reg_slots.extend(0..hint_count);
                 }
             }
         }
-        // Respect debug/type-context fixed arity hint only when it stays within modeled slots.
-        if let Some(hints) = type_context.and_then(|ctx| ctx.function_hints.as_ref()) {
-            let hint_count = hints.param_names.len().max(hints.param_type_names.len());
-            if hint_count > 0 && hint_count <= int_param_offsets.len() {
-                let hint_max = hint_count - 1;
-                max_param_slot = Some(max_param_slot.map_or(hint_max, |m| m.max(hint_max)));
-            }
-        }
-        // Keep formal bindings for pass-through tail-call argument slots.
+        // Keep formal bindings for pass-through tail-call argument slots even when
+        // entry register params are otherwise suppressed.
         if min_reg_param_arity > 0 {
             let capped = min_reg_param_arity.min(int_param_offsets.len());
-            if capped > 0 {
-                let tail_max = capped - 1;
-                max_param_slot = Some(max_param_slot.map_or(tail_max, |m| m.max(tail_max)));
-            }
+            active_reg_slots.extend(0..capped);
         }
 
-        let mut reg_param_bindings: Vec<(usize, u64, u32, BindingId)> = Vec::new();
-        if let Some(max_slot) = max_param_slot {
-            let hints = type_context.and_then(|ctx| ctx.function_hints.as_ref());
-            for (slot_idx, &param_off) in int_param_offsets.iter().enumerate().take(max_slot + 1) {
+        if !active_reg_slots.is_empty() {
+            let hints = (!suppress_entry_register_params)
+                .then(|| type_context.and_then(|ctx| ctx.function_hints.as_ref()))
+                .flatten();
+            for slot_idx in active_reg_slots {
+                let param_off = int_param_offsets[slot_idx];
                 let full_width = register_width_at(param_off, options);
                 let full_end = param_off.saturating_add(u64::from(full_width));
                 let declared_idx = hints.map_or(slot_idx, |h| {
@@ -1155,6 +1230,84 @@ impl V2Tables {
             register_namer,
         );
 
+        // Recover one enclosing canonical SLA register binding whenever a
+        // demand-live non-parameter register `Input` is split into an unnamed
+        // sub-piece (e.g. the upper half of a 64-bit register under
+        // `suppress_entry_register_params`), so verifiers and downstream reads
+        // bind the real hardware register name instead of an anonymous `v_N`.
+        let mut enclosing_candidates: BTreeMap<(u64, u32), String> = BTreeMap::new();
+        for value in &ssa.values {
+            if !liveness.live_values.contains(&value.id)
+                || value.definition != SsaValueDefinition::Input
+                || !is_register_space_id(value.storage.space_id)
+                || control.is_hard_control_storage(value.storage)
+            {
+                continue;
+            }
+            let val_end = value
+                .storage
+                .offset
+                .saturating_add(u64::from(value.storage.size));
+            let in_reg_param = reg_param_bindings.iter().any(|&(_, off, sz, _)| {
+                value.storage.offset >= off && val_end <= off.saturating_add(u64::from(sz))
+            });
+            if in_reg_param {
+                continue;
+            }
+            if options
+                .sla_register_map
+                .as_ref()
+                .and_then(|m| m.get(&(value.storage.offset, value.storage.size)))
+                .is_some_and(|n| is_valid_c_ident(&n.to_ascii_lowercase()))
+            {
+                continue;
+            }
+            let Some((r_off, r_sz, lower)) = smallest_enclosing_sla_register(
+                options,
+                control,
+                register_namer,
+                active_reg_space,
+                value.storage.offset,
+                value.storage.size,
+            ) else {
+                continue;
+            };
+            let r_end = r_off.saturating_add(u64::from(r_sz));
+            let overlaps_param = reg_param_bindings
+                .iter()
+                .any(|&(_, off, sz, _)| r_off < off.saturating_add(u64::from(sz)) && off < r_end);
+            if !overlaps_param {
+                enclosing_candidates.entry((r_off, r_sz)).or_insert(lower);
+            }
+        }
+        let candidate_spans: Vec<(u64, u32)> = enclosing_candidates.keys().copied().collect();
+        enclosing_candidates.retain(|&(off_a, sz_a), _| {
+            let end_a = off_a.saturating_add(u64::from(sz_a));
+            !candidate_spans.iter().any(|&(off_b, sz_b)| {
+                let end_b = off_b.saturating_add(u64::from(sz_b));
+                (off_a, sz_a) != (off_b, sz_b) && off_a >= off_b && end_a <= end_b
+            })
+        });
+        for ((r_off, r_sz), lower) in enclosing_candidates {
+            if !used_names.insert(lower.clone()) {
+                continue;
+            }
+            let storage = tables.intern_storage(FlatStorage::Register {
+                space_id: active_reg_space,
+                offset: r_off,
+                size: r_sz,
+            });
+            let bid = tables.alloc_binding(
+                lower,
+                uint_type(r_sz),
+                storage,
+                Some(NirBindingOrigin::Temp),
+                Some((r_off, r_sz)),
+                Vec::new(),
+            );
+            tables.enclosing_hw_inputs.push((r_off, r_sz, bid));
+        }
+
         // Allocate bindings for all demand-live non-tracked-constant SSA values.
         // PC, hidden shadow, and return-target registers remain lowerable when
         // demand-live (e.g. x86-16 `ret` popping `IP`, Hexagon `R*.new`, LR spills).
@@ -1175,6 +1328,17 @@ impl V2Tables {
                 tables.ssa_value_binding[value.id.0 as usize] = Some(param_id);
                 continue;
             }
+            // Bind exact-width split-input root values directly to their enclosing SLA register.
+            if value.definition == SsaValueDefinition::Input
+                && is_register_space_id(value.storage.space_id)
+                && let Some(&(_, _, hw_bid)) = tables
+                    .enclosing_hw_inputs
+                    .iter()
+                    .find(|&&(off, sz, _)| off == value.storage.offset && sz == value.storage.size)
+            {
+                tables.ssa_value_binding[value.id.0 as usize] = Some(hw_bid);
+                continue;
+            }
 
             let is_reg = is_register_space_id(value.storage.space_id);
             let containing_param = if value.definition == SsaValueDefinition::Input && is_reg {
@@ -1186,6 +1350,25 @@ impl V2Tables {
                             .saturating_add(u64::from(value.storage.size))
                             <= off.saturating_add(u64::from(sz))
                 })
+            } else {
+                None
+            };
+            let containing_hw_input = if containing_param.is_none()
+                && value.definition == SsaValueDefinition::Input
+                && is_reg
+            {
+                tables
+                    .enclosing_hw_inputs
+                    .iter()
+                    .find(|&&(off, sz, _)| {
+                        value.storage.offset >= off
+                            && value
+                                .storage
+                                .offset
+                                .saturating_add(u64::from(value.storage.size))
+                                <= off.saturating_add(u64::from(sz))
+                    })
+                    .copied()
             } else {
                 None
             };
@@ -1213,9 +1396,11 @@ impl V2Tables {
                 SsaValueDefinition::Input | SsaValueDefinition::Phi { .. } => Vec::new(),
             };
 
-            let entry_float_info = if value.definition == SsaValueDefinition::Input
+            let entry_float_info = if !suppress_entry_register_params
+                && value.definition == SsaValueDefinition::Input
                 && is_reg
                 && containing_param.is_none()
+                && containing_hw_input.is_none()
                 && matches!(value.storage.size, 2 | 4 | 8)
                 && let Some(abi) = float_abi.as_ref()
                 && let Some(hw) =
@@ -1270,12 +1455,11 @@ impl V2Tables {
             } else if value.definition == SsaValueDefinition::Input
                 && is_reg
                 && containing_param.is_none()
+                && containing_hw_input.is_none()
                 && let Some(hw) = register_namer
                     .hw_name_at(value.storage.offset, value.storage.size)
                     .map(|n| n.to_ascii_lowercase())
-                && !hw.is_empty()
-                && hw.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !hw.starts_with(|c: char| c.is_ascii_digit())
+                && is_valid_c_ident(&hw)
                 && used_names.insert(hw.clone())
             {
                 hw
@@ -1320,33 +1504,37 @@ impl V2Tables {
                 tables.alloc_binding(name, val_ty, storage, origin, register_origin, instr_addrs);
             tables.ssa_value_binding[value.id.0 as usize] = Some(id);
 
-            // If this Input value is a sub-piece of a formal parameter register,
-            // extract it at entry honoring target endianness.
-            if let Some(&(_, param_off, param_width, param_id)) = containing_param {
-                let byte_off = value.storage.offset - param_off;
+            // If this Input value is a sub-piece of a formal parameter register
+            // or enclosing canonical SLA register, extract it at entry honoring
+            // target endianness.
+            if let Some((parent_off, parent_width, parent_id)) = containing_param
+                .map(|&(_, o, w, b)| (o, w, b))
+                .or(containing_hw_input)
+            {
+                let byte_off = value.storage.offset - parent_off;
                 let shift_bytes = if options.is_big_endian {
-                    u64::from(param_width)
+                    u64::from(parent_width)
                         .saturating_sub(byte_off)
                         .saturating_sub(u64::from(value.storage.size))
                 } else {
                     byte_off
                 };
-                let param_ty = uint_type(param_width);
-                let param_expr = PreHirExpr::Var(tables.binding_name(param_id).to_string());
+                let parent_ty = uint_type(parent_width);
+                let parent_expr = PreHirExpr::Var(tables.binding_name(parent_id).to_string());
                 let shifted = if shift_bytes > 0 {
                     PreHirExpr::Binary {
                         op: PreHirBinaryOp::Shr,
-                        lhs: Box::new(param_expr),
+                        lhs: Box::new(parent_expr),
                         rhs: Box::new(PreHirExpr::Const(
                             (shift_bytes * 8) as i64,
-                            param_ty.clone(),
+                            parent_ty.clone(),
                         )),
-                        ty: param_ty,
+                        ty: parent_ty,
                     }
                 } else {
-                    param_expr
+                    parent_expr
                 };
-                let rhs = if value.storage.size < param_width {
+                let rhs = if value.storage.size < parent_width {
                     PreHirExpr::Cast {
                         ty: uint_type(value.storage.size),
                         expr: Box::new(shifted),
@@ -1598,34 +1786,36 @@ impl V2Tables {
         if !stack_param_slots.is_empty() {
             // Ensure all register parameter slots exist before stack parameters so
             // ABI argument indices stay contiguous without gaps.
-            for (slot_idx, &param_off) in int_param_offsets.iter().enumerate() {
-                if used_param_slots.contains(&slot_idx) {
-                    continue;
+            if !suppress_entry_register_params {
+                for (slot_idx, &param_off) in int_param_offsets.iter().enumerate() {
+                    if used_param_slots.contains(&slot_idx) {
+                        continue;
+                    }
+                    let param_name = format!("param_{}", slot_idx + 1);
+                    if used_names.contains(&param_name) {
+                        continue;
+                    }
+                    let param_width = register_width_at(param_off, options);
+                    let storage = tables.intern_storage(FlatStorage::Register {
+                        space_id: active_reg_space,
+                        offset: param_off,
+                        size: param_width,
+                    });
+                    used_param_slots.insert(slot_idx);
+                    used_names.insert(param_name.clone());
+                    let id = tables.alloc_binding(
+                        param_name,
+                        uint_type(param_width),
+                        storage,
+                        Some(NirBindingOrigin::ParamIndex(slot_idx)),
+                        Some((param_off, param_width)),
+                        Vec::new(),
+                    );
+                    tables.param_ids.push(id);
+                    tables
+                        .reg_param_bindings
+                        .push((slot_idx, param_off, param_width, id));
                 }
-                let param_name = format!("param_{}", slot_idx + 1);
-                if used_names.contains(&param_name) {
-                    continue;
-                }
-                let param_width = register_width_at(param_off, options);
-                let storage = tables.intern_storage(FlatStorage::Register {
-                    space_id: active_reg_space,
-                    offset: param_off,
-                    size: param_width,
-                });
-                used_param_slots.insert(slot_idx);
-                used_names.insert(param_name.clone());
-                let id = tables.alloc_binding(
-                    param_name,
-                    uint_type(param_width),
-                    storage,
-                    Some(NirBindingOrigin::ParamIndex(slot_idx)),
-                    Some((param_off, param_width)),
-                    Vec::new(),
-                );
-                tables.param_ids.push(id);
-                tables
-                    .reg_param_bindings
-                    .push((slot_idx, param_off, param_width, id));
             }
             let max_stack_delta = stack_param_slots
                 .iter()

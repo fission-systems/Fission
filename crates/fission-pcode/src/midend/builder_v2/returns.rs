@@ -11,7 +11,7 @@ use fission_midend_core::ir::{
     SsaUseSite, SsaValueDefinition, SsaValueId,
 };
 use fission_pcode_ir::space::PcodeSpaceNumbering;
-use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode};
+use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
 use super::calls::is_call_clobber_value;
 use super::cfg_split::SplitTermTarget;
@@ -292,12 +292,48 @@ fn is_zext_upper_half_piece(op: &PcodeOp, storage: SsaStorageKey, is_big_endian:
     }
 }
 
+fn const_slice_is_zero(
+    out: &Varnode,
+    raw: u64,
+    storage: SsaStorageKey,
+    is_big_endian: bool,
+) -> bool {
+    if raw == 0 {
+        return true;
+    }
+    if out.size > 8
+        || storage.size == 0
+        || storage.size > out.size
+        || storage.offset < out.offset
+        || storage.offset.saturating_add(u64::from(storage.size))
+            > out.offset.saturating_add(u64::from(out.size))
+    {
+        return false;
+    }
+    let shift_bytes = super::pieces::piece_shift_bytes(
+        out.offset,
+        out.size,
+        storage.offset,
+        storage.size,
+        is_big_endian,
+    );
+    let piece_bits = storage.size.saturating_mul(8);
+    let mask = if piece_bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << piece_bits) - 1
+    };
+    shift_bytes < 8 && ((raw >> (shift_bytes * 8)) & mask) == 0
+}
+
+#[allow(clippy::too_many_arguments)]
 fn copy_defines_zero_piece(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     numbering: PcodeSpaceNumbering,
     def_site: SsaOpSite,
     op: &PcodeOp,
+    storage: SsaStorageKey,
     is_big_endian: bool,
     depth: usize,
     visiting: &mut BTreeSet<SsaValueId>,
@@ -308,8 +344,12 @@ fn copy_defines_zero_piece(
     let Some(in_vn) = op.inputs.first() else {
         return false;
     };
-    if in_vn.is_constant && super::pieces::const_u64(in_vn) == 0 {
-        return true;
+    if in_vn.is_constant {
+        let raw = super::pieces::const_u64(in_vn);
+        return match op.output.as_ref() {
+            Some(out) => const_slice_is_zero(out, raw, storage, is_big_endian),
+            None => raw == 0,
+        };
     }
     let use_site = SsaUseSite {
         block: def_site.block,
@@ -319,20 +359,65 @@ fn copy_defines_zero_piece(
     let Some(pieces) = ssa.operation_inputs.get(&use_site) else {
         return false;
     };
-    !pieces.is_empty()
-        && pieces.iter().all(|p| {
-            value_is_provably_zero(
-                pcode,
-                ssa,
-                numbering,
-                p.value,
-                is_big_endian,
-                depth + 1,
-                visiting,
-            )
-        })
+    if pieces.is_empty() {
+        return false;
+    }
+    if let Some(out) = op.output.as_ref()
+        && out.size == in_vn.size
+        && storage.size > 0
+        && storage.size < out.size
+        && storage.offset >= out.offset
+        && storage.offset.saturating_add(u64::from(storage.size))
+            <= out.offset.saturating_add(u64::from(out.size))
+    {
+        let slice_start = in_vn.offset.saturating_add(storage.offset - out.offset);
+        let slice_end = slice_start.saturating_add(u64::from(storage.size));
+        let mut overlapping = Vec::new();
+        for p in pieces {
+            let Some(val) = ssa.value(p.value) else {
+                return false;
+            };
+            let p_start = in_vn.offset.saturating_add(u64::from(p.byte_offset));
+            let p_end = p_start.saturating_add(u64::from(val.storage.size));
+            if p_start < slice_end && p_end > slice_start {
+                overlapping.push((p_start, p_end, p.value));
+            }
+        }
+        overlapping.sort_by_key(|&(s, e, _)| (s, e));
+        let mut cursor = slice_start;
+        for &(p_start, p_end, _) in &overlapping {
+            if p_start > cursor {
+                return false;
+            }
+            cursor = cursor.max(p_end);
+        }
+        return cursor >= slice_end
+            && overlapping.iter().all(|&(_, _, vid)| {
+                value_is_provably_zero(
+                    pcode,
+                    ssa,
+                    numbering,
+                    vid,
+                    is_big_endian,
+                    depth + 1,
+                    visiting,
+                )
+            });
+    }
+    pieces.iter().all(|p| {
+        value_is_provably_zero(
+            pcode,
+            ssa,
+            numbering,
+            p.value,
+            is_big_endian,
+            depth + 1,
+            visiting,
+        )
+    })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn op_defines_zero_piece(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
@@ -359,6 +444,7 @@ fn op_defines_zero_piece(
             numbering,
             def_site,
             op,
+            storage,
             is_big_endian,
             depth,
             visiting,
@@ -372,7 +458,7 @@ fn op_defines_zero_piece(
         && eval_const_value(pcode, ssa, val_id, 0, &mut BTreeSet::new()) == Some(0)
 }
 
-fn value_is_provably_zero(
+pub(super) fn value_is_provably_zero(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     numbering: PcodeSpaceNumbering,

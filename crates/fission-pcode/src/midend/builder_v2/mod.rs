@@ -178,15 +178,35 @@ pub fn build_flat_prehir(
         &control,
         &return_reaching,
     );
+    let int_param_offsets: &[u64] = options
+        .cspec_param_offsets
+        .as_deref()
+        .unwrap_or(&register_namer.int_param_offsets);
     let min_reg_param_arity = tail_calls
         .values()
-        .flat_map(|tc| tc.args.iter())
-        .filter_map(|arg| match arg {
+        .flat_map(|tc| tc.args.iter().enumerate())
+        .filter_map(|(arg_idx, arg)| match arg {
             TailCallArg::EntryParamSlot(slot) => Some(slot + 1),
+            TailCallArg::Ssa(pieces) if !pieces.is_empty() => {
+                let &param_off = int_param_offsets.get(arg_idx)?;
+                let param_end = param_off
+                    .saturating_add(u64::from(storage::register_width_at(param_off, options)));
+                let all_entry_in_slot = pieces.iter().all(|&(s, vid)| {
+                    s.space_id == active_reg_space
+                        && s.offset >= param_off
+                        && s.offset.saturating_add(u64::from(s.size)) <= param_end
+                        && ssa.value(vid).is_some_and(|v| {
+                            v.definition == fission_midend_core::ir::SsaValueDefinition::Input
+                        })
+                });
+                all_entry_in_slot.then_some(arg_idx + 1)
+            }
             TailCallArg::Ssa(_) => None,
         })
         .max()
         .unwrap_or(0);
+    let suppress_entry_register_params =
+        storage::should_suppress_entry_register_params(name, address, options, binary);
     let mut tables = V2Tables::build(
         &split.pcode,
         &ssa,
@@ -196,6 +216,7 @@ pub fn build_flat_prehir(
         &register_namer,
         &control,
         min_reg_param_arity,
+        suppress_entry_register_params,
     );
     let entry_inits = std::mem::take(&mut tables.entry_inits);
 
@@ -338,7 +359,7 @@ pub fn build_flat_prehir(
                         selector,
                         origin,
                         cases,
-                        default: None,
+                        default: sw.default.map(|d| BlockId(d as u32)),
                         fallback_stmt: None,
                     }
                 }
@@ -417,7 +438,12 @@ pub fn build_flat_prehir(
     });
     let surface_return_type_name =
         (has_bare_return && !has_value_return).then(|| "void".to_string());
-    let abi = build_abi_contract(options, &register_namer, type_context);
+    let abi = build_abi_contract(
+        options,
+        &register_namer,
+        type_context,
+        suppress_entry_register_params,
+    );
     Ok(FlatPreHirFunction {
         name: resolved_hir_function_name(name, address, type_context),
         entry: BlockId(0),

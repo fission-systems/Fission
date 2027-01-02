@@ -81,11 +81,11 @@ fn unsigned_compare_operand(expr: &PreHirExpr, bits: u32) -> PreHirExpr {
     }
 }
 
-/// `(x == 0 || x < 0)` → `x <= 0`, `(x == 0 || x > 0)` → `x >= 0` in either
-/// operand order. `x == 0` may already have been condition-canonicalized to
-/// `!x`. The weak bound keeps the operand's signed/unsigned/float comparison
-/// domain; NaN stays false on both sides because it is neither zero nor
-/// ordered below/above zero.
+/// `(x == k || x < k)` → `x <= k`, `(x == k || x > k)` → `x >= k` in either
+/// operand order. For `k == 0`, `x == 0` may already have been
+/// condition-canonicalized to `!x`, and NaN stays false on both sides because
+/// it is neither zero nor ordered below/above zero. Non-zero bounds require
+/// integer (non-float) constants and operands.
 fn fold_zero_or_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
     let PreHirExpr::Binary {
         op: PreHirBinaryOp::LogicalOr | PreHirBinaryOp::Or,
@@ -96,14 +96,16 @@ fn fold_zero_or_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
     else {
         return None;
     };
-    let (x, bound_op, zero) = match (
-        is_zero_test_of(lhs.as_ref()),
-        ordered_zero_bound_of(rhs.as_ref()),
-        is_zero_test_of(rhs.as_ref()),
-        ordered_zero_bound_of(lhs.as_ref()),
+    let (x, bound_op, k_expr) = match (
+        ordered_const_bound_of(rhs.as_ref()),
+        ordered_const_bound_of(lhs.as_ref()),
     ) {
-        (Some(x), Some((op, y, zero)), None, None) if x == y => (x, op, zero),
-        (None, None, Some(y), Some((op, x, zero))) if x == y => (y, op, zero),
+        (Some((op, x, k_expr, k)), None) if is_eq_const_of(lhs.as_ref(), &x, &k_expr, k) => {
+            (x, op, k_expr)
+        }
+        (None, Some((op, x, k_expr, k))) if is_eq_const_of(rhs.as_ref(), &x, &k_expr, k) => {
+            (x, op, k_expr)
+        }
         _ => return None,
     };
     let op = match bound_op {
@@ -119,13 +121,13 @@ fn fold_zero_or_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
     Some(PreHirExpr::Binary {
         op,
         lhs: Box::new(x),
-        rhs: Box::new(zero),
+        rhs: Box::new(k_expr),
         ty: NirType::Bool,
     })
 }
 
 /// Fold short-circuit flag-recovery forms into one comparison:
-/// `(x != 0) && (x >= 0)` → `x > 0`, `(x != 0) && (x <= 0)` → `x < 0`.
+/// `(x != k) && (x >= k)` → `x > k`, `(x != k) && (x <= k)` → `x < k`.
 fn fold_nonzero_and_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
     let PreHirExpr::Binary {
         op: PreHirBinaryOp::LogicalAnd,
@@ -137,7 +139,7 @@ fn fold_nonzero_and_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
         return None;
     };
     for (test, bound) in [(lhs.as_ref(), rhs.as_ref()), (rhs.as_ref(), lhs.as_ref())] {
-        let Some((bound_op, x, zero)) = ordered_zero_bound_of(bound) else {
+        let Some((bound_op, x, k_expr, k)) = ordered_const_bound_of(bound) else {
             continue;
         };
         let op = match bound_op {
@@ -147,7 +149,7 @@ fn fold_nonzero_and_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
             PreHirBinaryOp::SLe => PreHirBinaryOp::SLt,
             _ => continue,
         };
-        if !is_nonzero_test_of(test, &x)
+        if !is_ne_const_of(test, &x, &k_expr, k)
             || !ordered_zero_combine_supported(&x)
             || expr_has_side_effects(&x)
             || expr_reads_memory(&x)
@@ -157,17 +159,19 @@ fn fold_nonzero_and_ordered_bound(expr: &PreHirExpr) -> Option<PreHirExpr> {
         return Some(PreHirExpr::Binary {
             op,
             lhs: Box::new(x),
-            rhs: Box::new(zero),
+            rhs: Box::new(k_expr),
             ty: NirType::Bool,
         });
     }
     None
 }
 
-/// The ordered comparison against zero, as `(op, operand, zero)`; `zero` is the
-/// original constant so a fold keeps its width even when `expr_type(operand)`
-/// is `Unknown` (a bare `Var`).
-fn ordered_zero_bound_of(expr: &PreHirExpr) -> Option<(PreHirBinaryOp, PreHirExpr, PreHirExpr)> {
+/// The ordered comparison against a constant, as `(op, operand, const_expr, val)`.
+/// `const_expr` keeps the original width/signedness. Zero permits float
+/// operands (matching IEEE 754 NaN behavior); non-zero requires non-float.
+fn ordered_const_bound_of(
+    expr: &PreHirExpr,
+) -> Option<(PreHirBinaryOp, PreHirExpr, PreHirExpr, i64)> {
     let PreHirExpr::Binary {
         op:
             op @ (PreHirBinaryOp::Lt
@@ -185,10 +189,48 @@ fn ordered_zero_bound_of(expr: &PreHirExpr) -> Option<(PreHirBinaryOp, PreHirExp
     else {
         return None;
     };
-    if !is_zero_const(rhs.as_ref()) {
+    let PreHirExpr::Const(k, k_ty) = rhs.as_ref() else {
+        return None;
+    };
+    if *k != 0
+        && (matches!(k_ty, NirType::Float { .. })
+            || matches!(expr_type(lhs.as_ref()), NirType::Float { .. }))
+    {
         return None;
     }
-    Some((*op, (**lhs).clone(), (**rhs).clone()))
+    Some((*op, (**lhs).clone(), (**rhs).clone(), *k))
+}
+
+fn const_matches_bound(candidate: &PreHirExpr, bound_k_expr: &PreHirExpr, bound_k: i64) -> bool {
+    if bound_k == 0 {
+        return is_zero_const(candidate);
+    }
+    let PreHirExpr::Const(c, c_ty) = candidate else {
+        return false;
+    };
+    if *c != bound_k || matches!(c_ty, NirType::Float { .. }) {
+        return false;
+    }
+    let PreHirExpr::Const(_, b_ty) = bound_k_expr else {
+        return false;
+    };
+    if c_ty == b_ty {
+        return true;
+    }
+    match (c_ty, b_ty) {
+        (
+            NirType::Int {
+                bits: b1,
+                signed: s1,
+            },
+            NirType::Int {
+                bits: b2,
+                signed: s2,
+            },
+        ) => b1 == b2 && (s1 == s2 || bound_k >= 0),
+        (NirType::Unknown, _) | (_, NirType::Unknown) => bound_k >= 0,
+        _ => false,
+    }
 }
 
 fn ordered_zero_combine_supported(x: &PreHirExpr) -> bool {
@@ -198,8 +240,8 @@ fn ordered_zero_combine_supported(x: &PreHirExpr) -> bool {
     )
 }
 
-fn is_nonzero_test_of(test: &PreHirExpr, x: &PreHirExpr) -> bool {
-    if test == x {
+fn is_ne_const_of(test: &PreHirExpr, x: &PreHirExpr, bound_k_expr: &PreHirExpr, k: i64) -> bool {
+    if k == 0 && test == x {
         return true;
     }
     match test {
@@ -209,43 +251,38 @@ fn is_nonzero_test_of(test: &PreHirExpr, x: &PreHirExpr) -> bool {
             rhs,
             ..
         } => {
-            (is_zero_const(rhs.as_ref()) && lhs.as_ref() == x)
-                || (is_zero_const(lhs.as_ref()) && rhs.as_ref() == x)
+            (const_matches_bound(rhs.as_ref(), bound_k_expr, k) && lhs.as_ref() == x)
+                || (const_matches_bound(lhs.as_ref(), bound_k_expr, k) && rhs.as_ref() == x)
         }
         _ => false,
     }
 }
 
-/// A truthiness test of zero: either explicit `x == 0` (before condition
-/// canonicalization) or `!x` (after it turns the comparison into a logical
-/// negation). Both mean "x is zero".
-fn is_zero_test_of(expr: &PreHirExpr) -> Option<PreHirExpr> {
-    is_eq_zero_of(expr).or_else(|| match expr {
-        PreHirExpr::Unary {
+/// A truthiness test of `x == k`: for `k == 0`, either explicit `x == 0`
+/// (before condition canonicalization) or `!x` (after it turns the comparison
+/// into a logical negation).
+fn is_eq_const_of(expr: &PreHirExpr, x: &PreHirExpr, bound_k_expr: &PreHirExpr, k: i64) -> bool {
+    if k == 0
+        && let PreHirExpr::Unary {
             op: PreHirUnaryOp::Not,
-            expr,
+            expr: inner,
             ..
-        } => Some((**expr).clone()),
-        _ => None,
-    })
-}
-
-fn is_eq_zero_of(expr: &PreHirExpr) -> Option<PreHirExpr> {
-    let PreHirExpr::Binary {
-        op: PreHirBinaryOp::Eq,
-        lhs,
-        rhs,
-        ..
-    } = expr
-    else {
-        return None;
-    };
-    if is_zero_const(rhs.as_ref()) {
-        Some((**lhs).clone())
-    } else if is_zero_const(lhs.as_ref()) {
-        Some((**rhs).clone())
-    } else {
-        None
+        } = expr
+        && inner.as_ref() == x
+    {
+        return true;
+    }
+    match expr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs,
+            rhs,
+            ..
+        } => {
+            (const_matches_bound(rhs.as_ref(), bound_k_expr, k) && lhs.as_ref() == x)
+                || (const_matches_bound(lhs.as_ref(), bound_k_expr, k) && rhs.as_ref() == x)
+        }
+        _ => false,
     }
 }
 
@@ -994,6 +1031,105 @@ mod unsigned_compare_tests {
                 ty: NirType::Bool,
             })
         );
+    }
+
+    #[test]
+    fn folds_nonzero_ordered_integer_bounds_and_rejects_mismatched_or_float() {
+        let u32_ty = int(32, false);
+        let f32_ty = NirType::Float { bits: 32 };
+        let v = PreHirExpr::Var("v".to_string());
+
+        // (v >= 5 && v != 5) => v > 5
+        let ge_and_ne = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ge,
+                lhs: Box::new(v.clone()),
+                rhs: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ne,
+                lhs: Box::new(v.clone()),
+                rhs: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            fold_nonzero_and_ordered_bound(&ge_and_ne),
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Gt,
+                lhs: Box::new(v.clone()),
+                rhs: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
+                ty: NirType::Bool,
+            })
+        );
+
+        // (v < 6 || v == 6) => v <= 6
+        let lt_or_eq = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalOr,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Lt,
+                lhs: Box::new(v.clone()),
+                rhs: Box::new(PreHirExpr::Const(6, u32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Eq,
+                lhs: Box::new(v.clone()),
+                rhs: Box::new(PreHirExpr::Const(6, u32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            fold_zero_or_ordered_bound(&lt_or_eq),
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Le,
+                lhs: Box::new(v.clone()),
+                rhs: Box::new(PreHirExpr::Const(6, u32_ty.clone())),
+                ty: NirType::Bool,
+            })
+        );
+
+        // Mismatched constants (v >= 5 && v != 6) must not fold.
+        let mismatched = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ge,
+                lhs: Box::new(v.clone()),
+                rhs: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ne,
+                lhs: Box::new(v.clone()),
+                rhs: Box::new(PreHirExpr::Const(6, u32_ty)),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert!(fold_nonzero_and_ordered_bound(&mismatched).is_none());
+
+        // Non-zero float bound (v >= 5.0 && v != 5.0) must not fold.
+        let float_nonzero = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ge,
+                lhs: Box::new(v.clone()),
+                rhs: Box::new(PreHirExpr::Const(5, f32_ty.clone())),
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Ne,
+                lhs: Box::new(v),
+                rhs: Box::new(PreHirExpr::Const(5, f32_ty)),
+                ty: NirType::Bool,
+            }),
+            ty: NirType::Bool,
+        };
+        assert!(fold_nonzero_and_ordered_bound(&float_nonzero).is_none());
     }
 }
 
